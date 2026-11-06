@@ -4,7 +4,7 @@ Runpod Progress Module
 
 import asyncio
 import threading
-from typing import Any, Dict
+from typing import Any
 
 from runpod.http_client import AsyncClientSession
 from runpod.serverless.modules.rp_logger import RunPodLogger
@@ -23,7 +23,7 @@ async def _async_progress_update(session, job, progress):
     await send_result(session, job_data, job)
 
 
-def _thread_target(job: Dict[str, Any], progress: Any):
+def _thread_target(job: dict[str, Any], progress: Any):
     """
     A wrapper around _async_progress_update to handle the event loop.
     """
@@ -44,7 +44,7 @@ def _thread_target(job: Dict[str, Any], progress: Any):
         loop.close()
 
 
-def progress_update(job: Dict[str, Any], progress: Any) -> None:
+def progress_update(job: dict[str, Any], progress: Any) -> None:
     """
     Updates the progress of a currently running job in a separate thread.
     """

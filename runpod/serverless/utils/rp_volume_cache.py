@@ -40,17 +40,29 @@ from runpod.serverless.modules.rp_logger import RunPodLogger
 log = RunPodLogger()
 
 _MTIME_TOLERANCE = 2.0  # seconds; tolerate coarse (NFS) mtime granularity
-_JOIN_TIMEOUT_SECONDS = 30.0  # bound the atexit wait so stalled volume I/O can't hang shutdown
-_SMALL_FILE_THRESHOLD = 256 * 1024  # bytes; <-threshold packs into one tar (metadata collapse)
+# Extracted small files keep rwx for the owner and rx for group/other; no setuid,
+# setgid, sticky or group/other write bits, and the owner can always read/write.
+_EXTRACT_MODE_MASK = 0o755
+_OWNER_RW = 0o600
+_JOIN_TIMEOUT_SECONDS = (
+    30.0  # bound the atexit wait so stalled volume I/O can't hang shutdown
+)
+_SMALL_FILE_THRESHOLD = (
+    256 * 1024
+)  # bytes; <-threshold packs into one tar (metadata collapse)
 _FORMAT_VERSION = 1
 _MANIFEST_NAME = "manifest.json"
 _SMALL_ARCHIVE_NAME = "small.tar"
 _BIG_SUBDIR = "big"
-# Hydrate copies big files in ranges. Bytes in flight (workers x chunk, 512 MiB
-# here) is what matters: on Global Store's geesefs mount, 64 x 8 MiB reaches the
-# host NIC (~1.1 GiB/s), and much past ~1 GiB in flight fails reads with ENOMEM.
-_HYDRATE_WORKERS = 64
-_HYDRATE_CHUNK_SIZE = 8 * 1024 * 1024
+# Hydrate copies big files in ranges. Bytes in flight (workers x chunk) is what
+# matters: Global Store's geesefs mount fails reads with ENOMEM much past ~1 GiB
+# in flight, so the default chunk is sized to keep the pool within the budget.
+# At 512 MiB, 8 x 64 MiB measured 2-2.8x faster than 64 x 8 MiB on a network
+# volume (7B: ~1420 vs ~730 MiB/s; 3B: ~1000 vs ~360) and within run-to-run
+# noise on Global Store, with no ENOMEM even on a busy 8-GPU host.
+_HYDRATE_WORKERS = 8
+_HYDRATE_BYTES_IN_FLIGHT = 512 * 1024 * 1024
+_HYDRATE_MAX_CHUNK_SIZE = 64 * 1024 * 1024
 # Transient errors an object-store FUSE mount returns under load; retried with
 # jittered exponential backoff (up to ~6s in total) before the file is given up
 # on. Jitter keeps ranges that failed together from retrying in lockstep.
@@ -58,7 +70,97 @@ _RANGE_RETRY_ERRNOS = frozenset({errno.ENOMEM, errno.EIO, errno.EAGAIN})
 _RANGE_MAX_ATTEMPTS = 8
 _RANGE_RETRY_BASE_SECONDS = 0.05
 
+
+# A hydrate warns once its range retries pass this count. Isolated retries are
+# expected and stay at debug level. 64 is one retry for every range in flight
+# with a 64-worker pool, or eight rounds with an 8-worker pool. Past that, the
+# mount is under sustained pressure (e.g. geesefs ENOMEM) and backoff is
+# slowing the hydrate down.
+_HYDRATE_RETRY_WARN_THRESHOLD = 64
+
 _RangedFile = collections.namedtuple("_RangedFile", "src dst tmp size mtime identity")
+
+
+class _HydrateStats:
+    """Retry counters for one hydrate, safe to update from the range worker pool.
+
+    ``range_retries`` counts retried range attempts. ``ranges_given_up``
+    counts ranges that failed for good, either because their retries ran out
+    or because the error was not transient. The other ranges of a failed
+    file are skipped, and are not counted. ``as_dict()`` is the shape the
+    summary log reports.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.range_retries = 0
+        self.ranges_given_up = 0
+
+    def record_retry(self):
+        """Count one retry and return the hydrate's running total."""
+        with self._lock:
+            self.range_retries += 1
+            return self.range_retries
+
+    def record_given_up(self, count):
+        """Count ``count`` files given up for good (one per failed file)."""
+        if count <= 0:
+            return
+        with self._lock:
+            self.ranges_given_up += count
+
+    def as_dict(self):
+        with self._lock:
+            return {
+                "range_retries": self.range_retries,
+                "ranges_given_up": self.ranges_given_up,
+            }
+
+
+class _MetadataPolicy:
+    """Metadata stamping state for one sync or hydrate.
+
+    FUSE object stores such as Global Store reject utime and chmod with EPERM.
+    Denial is tracked per operation: once utime (or chmod) is rejected with
+    EPERM, later files skip that operation, but the other operation keeps
+    running. A volume that accepts utime but rejects chmod must still restore
+    each file's manifest mtime, or later files keep copy-time mtimes and churn
+    syncs. The rejection is logged once for the whole operation instead of two
+    failing syscalls and a debug line per file. Other errors are still logged
+    per file, because they may not repeat.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._utime_denied = False
+        self._chmod_denied = False
+        self._logged = False
+
+    @property
+    def utime_denied(self):
+        return self._utime_denied
+
+    @property
+    def chmod_denied(self):
+        return self._chmod_denied
+
+    def note_failure(self, dst, op, kept, exc):
+        """Record a failed metadata op (``op`` is ``"utime"`` or ``"chmod"``)."""
+        if exc.errno != errno.EPERM:
+            log.debug(f"VolumeCache: kept {kept} on {dst}: {exc}")
+            return
+        with self._lock:
+            if op == "utime":
+                self._utime_denied = True
+            else:
+                self._chmod_denied = True
+            should_log = not self._logged
+            self._logged = True
+        if should_log:
+            log.debug(
+                f"VolumeCache: metadata update rejected with EPERM on {dst}; "
+                "skipping the rejected operation for the rest of this operation"
+            )
 
 
 class VolumeCache:
@@ -86,9 +188,11 @@ class VolumeCache:
             Defaults to ``min(32, (os.cpu_count() or 4) * 4)`` (I/O-bound, so
             oversubscribing the CPU count is fine).
         hydrate_workers: Concurrent range reads on hydrate. Defaults to
-            ``max_workers`` when that is set, else 64.
-        hydrate_chunk_size: Bytes per hydrate range. Defaults to 8 MiB. Peak
-            hydrate memory is about ``hydrate_workers * hydrate_chunk_size``.
+            ``max_workers`` when that is set, else 8.
+        hydrate_chunk_size: Bytes per hydrate range. Defaults to 512 MiB
+            divided by ``hydrate_workers``, capped at 64 MiB (64 MiB with the
+            default 8 workers). Peak hydrate memory is about
+            ``hydrate_workers * hydrate_chunk_size``.
 
     Example:
         >>> with VolumeCache(dirs=["/root/.cache/huggingface"]):
@@ -142,7 +246,9 @@ class VolumeCache:
             "hydrate_workers", hydrate_workers, max_workers or _HYDRATE_WORKERS
         )
         self._hydrate_chunk_size = _positive_or_default(
-            "hydrate_chunk_size", hydrate_chunk_size, _HYDRATE_CHUNK_SIZE
+            "hydrate_chunk_size",
+            hydrate_chunk_size,
+            _default_chunk_size(self._hydrate_workers),
         )
 
     @property
@@ -213,7 +319,13 @@ class VolumeCache:
         tmp = _tmp_path(self._manifest_path)
         with open(tmp, "w") as fh:
             json.dump(payload, fh)
+            # The manifest is the commit record of a mirror: make its bytes
+            # durable before the rename publishes it, or a crash can leave a
+            # truncated manifest that hydrate treats as absent.
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, self._manifest_path)
+        _fsync_dir(self._mirror_root)
 
     def _read_manifest(self):
         try:
@@ -233,14 +345,21 @@ class VolumeCache:
             st = os.stat(meta["path"])
         except OSError:
             return False
-        return st.st_size == meta["size"] and st.st_mtime >= meta["mtime"] - _MTIME_TOLERANCE
+        return (
+            st.st_size == meta["size"]
+            and st.st_mtime >= meta["mtime"] - _MTIME_TOLERANCE
+        )
 
     def _changed_vs_manifest(self, metas, manifest, key):
         prior = {e["path"]: e for e in (manifest.get(key, []) if manifest else [])}
         changed = []
         for m in metas:
             p = prior.get(m["path"])
-            if p is None or p["size"] != m["size"] or m["mtime"] > p["mtime"] + _MTIME_TOLERANCE:
+            if (
+                p is None
+                or p["size"] != m["size"]
+                or m["mtime"] > p["mtime"] + _MTIME_TOLERANCE
+            ):
                 changed.append(m)
         return changed
 
@@ -283,18 +402,27 @@ class VolumeCache:
         # a sibling that downloaded identical bytes at a different time; recopying
         # there churns every big file across workers and can overwrite newer
         # mirror bytes with older ones.
-        return prior["size"] != s.st_size or s.st_mtime > prior["mtime"] + _MTIME_TOLERANCE
+        return (
+            prior["size"] != s.st_size or s.st_mtime > prior["mtime"] + _MTIME_TOLERANCE
+        )
 
     def _is_safe_dest(self, dst_abs):
         target = os.path.realpath(dst_abs)
         return any(target == d or target.startswith(d + os.sep) for d in self._dirs)
 
-    def _copy_file(self, src, dst):
+    def _copy_file(self, src, dst, *, metadata=None):
         tmp = _tmp_path(dst)
         try:
             os.makedirs(os.path.dirname(dst), exist_ok=True)
+            # Pin src's identity around the copy. A write landing between the
+            # byte copy and the metadata stamp would leave old bytes under the
+            # new mtime, which later compares equal to src and is never
+            # recopied. Abort instead; the next sync copies the settled file.
+            identity = _file_identity(os.stat(src))
             shutil.copyfile(src, tmp)
-            _copy_metadata(src, tmp)
+            _copy_metadata(src, tmp, policy=metadata)
+            if _file_identity(os.stat(src)) != identity:
+                raise OSError("source changed during copy")
             os.replace(tmp, dst)  # atomic; last-writer-wins under concurrency
             return True
         except OSError as exc:
@@ -325,6 +453,7 @@ class VolumeCache:
         at that instant, so no re-stat is needed to confirm it.
         """
         needs_copy = needs_copy or self._needs_copy
+        metadata = _MetadataPolicy()
         todo = [(s, d) for s, d in pairs if needs_copy(s, d)]
         current = {s for s, _ in pairs} - {s for s, _ in todo}
         if not todo:
@@ -333,11 +462,13 @@ class VolumeCache:
             # pool.map preserves input order, so zip pairs each result with its
             # source. This holds one path per copied file (unavoidable: per-file
             # identity is required to keep failed copies out of the manifest).
-            results = pool.map(lambda sd: self._copy_file(sd[0], sd[1]), todo)
-            copied = {s for (s, _), ok in zip(todo, results) if ok}
+            results = pool.map(
+                lambda sd: self._copy_file(sd[0], sd[1], metadata=metadata), todo
+            )
+            copied = {s for (s, _), ok in zip(todo, results, strict=True) if ok}
         return copied, current
 
-    def _hydrate_ranged(self, entries):
+    def _hydrate_ranged(self, entries, stats):
         """Restore ``(src, dst, manifest_entry)`` triples with concurrent range reads.
 
         Every file is split into ``hydrate_chunk_size`` ranges, and one pool of
@@ -351,7 +482,8 @@ class VolumeCache:
         renamed into place only once every range copied, stamped with the
         manifest's source mtime, so a failure leaves the local file untouched.
 
-        Returns the set of sources restored.
+        Retries and given-up ranges are counted in ``stats``. Returns the set
+        of sources restored.
         """
         # Temp paths are fixed before any is created so an interrupt (e.g.
         # Ctrl-C) in preparation, copying or finalization removes every one.
@@ -360,10 +492,15 @@ class VolumeCache:
         # already published temp is a no-op.
         tmps = [_tmp_path(dst) for _src, dst, _entry in entries]
         try:
-            prepared = (self._prepare_ranged(*e, tmp) for e, tmp in zip(entries, tmps))
+            prepared = (self._prepare_ranged(*e, tmp) for e, tmp in zip(entries, tmps, strict=True))
             files = [f for f in prepared if f]
-            failed = self._copy_ranges(files)
-            return {f.src for i, f in enumerate(files) if self._finish_ranged(f, i in failed)}
+            failed = self._copy_ranges(files, stats)
+            metadata = _MetadataPolicy()
+            return {
+                f.src
+                for i, f in enumerate(files)
+                if self._finish_ranged(f, i in failed, metadata)
+            }
         except BaseException:
             for tmp in tmps:
                 _silent_remove(tmp)
@@ -375,7 +512,9 @@ class VolumeCache:
             if st.st_size != entry["size"]:
                 # A sync replaced the mirror file after the manifest was read;
                 # copying entry["size"] bytes of it would publish a truncated file.
-                raise OSError(f"mirror size {st.st_size} != manifest size {entry['size']}")
+                raise OSError(
+                    f"mirror size {st.st_size} != manifest size {entry['size']}"
+                )
             identity = _file_identity(st)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             with open(tmp, "wb") as fh:
@@ -386,7 +525,7 @@ class VolumeCache:
             return None
         return _RangedFile(src, dst, tmp, entry["size"], entry["mtime"], identity)
 
-    def _copy_ranges(self, files):
+    def _copy_ranges(self, files, stats):
         """Copy every range of ``files`` into their temp files; return indexes that failed."""
         failed = set()
 
@@ -395,22 +534,41 @@ class VolumeCache:
             if i in failed:
                 return
             f = files[i]
+
+            def on_retry(exc, attempt):
+                _note_range_retry(stats, f.src, off, exc, attempt)
+
             try:
-                _with_range_retry(_copy_range, f.src, f.tmp, off, length, f.identity)
+                _with_range_retry(
+                    _copy_range,
+                    f.src,
+                    f.tmp,
+                    off,
+                    length,
+                    f.identity,
+                    on_retry=on_retry,
+                )
             except OSError as exc:
                 failed.add(i)
-                log.warn(f"VolumeCache: failed to hydrate {f.src} at offset {off}: {exc}")
+                log.warn(
+                    f"VolumeCache: failed to hydrate {f.src} at offset {off}: {exc}"
+                )
 
-        _run_bounded(_iter_ranges(files, self._hydrate_chunk_size), run, self._hydrate_workers)
+        _run_bounded(
+            _iter_ranges(files, self._hydrate_chunk_size), run, self._hydrate_workers
+        )
+        # Count once per failed file: concurrent ranges of one file can each
+        # raise, but the file is given up only once. ``failed`` is drained.
+        stats.record_given_up(len(failed))
         return failed
 
     @staticmethod
-    def _finish_ranged(f, failed):
+    def _finish_ranged(f, failed, metadata):
         if failed:
             _silent_remove(f.tmp)
             return False
         try:
-            _copy_metadata(f.src, f.tmp, f.mtime)
+            _copy_metadata(f.src, f.tmp, f.mtime, policy=metadata)
             os.replace(f.tmp, f.dst)
             return True
         except OSError as exc:
@@ -448,7 +606,17 @@ class VolumeCache:
                     with open(listing, "w") as fh:
                         fh.write("\n".join(rels))
                     subprocess.run(
-                        ["tar", "-C", "/", "-c", "--no-recursion", "-f", tmp, "-T", listing],
+                        [
+                            "tar",
+                            "-C",
+                            "/",
+                            "-c",
+                            "--no-recursion",
+                            "-f",
+                            tmp,
+                            "-T",
+                            listing,
+                        ],
                         check=True,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
@@ -459,7 +627,7 @@ class VolumeCache:
                     _silent_remove(listing)
             else:
                 with tarfile.open(tmp, "w") as tf:
-                    for f, rel in zip(files, rels):
+                    for f, rel in zip(files, rels, strict=True):
                         tf.add(f, arcname=rel, recursive=False)
             os.replace(tmp, self._small_archive_path)
             return True
@@ -478,7 +646,9 @@ class VolumeCache:
             try:
                 members = tf.getmembers()
             except (OSError, tarfile.TarError) as exc:
-                log.debug(f"VolumeCache: corrupt archive {self._small_archive_path}: {exc}")
+                log.debug(
+                    f"VolumeCache: corrupt archive {self._small_archive_path}: {exc}"
+                )
                 return extracted
             for member in members:
                 # Skip non-files (directories, symlinks, etc.)
@@ -506,12 +676,32 @@ class VolumeCache:
 
     @staticmethod
     def _extract_member(tf, member):
-        # Extract to "/" using the data filter when available (3.12+ path-traversal
-        # hardening); the per-member _is_safe_dest check above is the portable guard.
-        if hasattr(tarfile, "data_filter"):
-            tf.extract(member, "/", filter="data")
-        else:
-            tf.extract(member, "/")
+        """Write one regular-file member via temp file + rename.
+
+        Extracting in place would leave a truncated or half-written file behind
+        (and visible to readers) if the process dies or the disk fills mid-write.
+        Only regular files reach here, and the caller has already confined the
+        destination to the configured dirs, so tarfile's path filters are not
+        needed. Mode is limited to rwx for owner and rx for group/other. The
+        temp file is created exclusively ("xb"), so a pre-existing file or
+        symlink at the temp path fails the extract instead of being written
+        through.
+        """
+        dst = os.path.join("/", member.name)
+        tmp = _tmp_path(dst)
+        source = tf.extractfile(member)
+        try:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(tmp, "xb") as out:
+                shutil.copyfileobj(source, out)
+            os.chmod(tmp, (member.mode & _EXTRACT_MODE_MASK) | _OWNER_RW)
+            os.utime(tmp, (member.mtime, member.mtime))
+            os.replace(tmp, dst)
+        except BaseException:
+            _silent_remove(tmp)
+            raise
+        finally:
+            source.close()
 
     # ----------------------------------------------------------------- #
     # hydrate / sync
@@ -551,9 +741,15 @@ class VolumeCache:
                 and not self._meta_satisfied_by_local(entry)
             ):
                 todo.append((src, dst, entry))
-        restored += len(self._hydrate_ranged(todo))
-        if restored:
-            log.info(f"VolumeCache: hydrated {restored} file(s) from {self._mirror_root}")
+        stats = _HydrateStats()
+        restored += len(self._hydrate_ranged(todo, stats))
+        counts = stats.as_dict()
+        if restored or any(counts.values()):
+            log.info(
+                f"VolumeCache: hydrated {restored} file(s) from {self._mirror_root} "
+                f"(range retries: {counts['range_retries']}, "
+                f"ranges given up: {counts['ranges_given_up']})"
+            )
         return restored
 
     def sync(self, *, background=True):
@@ -567,7 +763,9 @@ class VolumeCache:
         if not self.available:
             return
         if background:
-            t = threading.Thread(target=lambda: self._guard(self._do_sync, 0), daemon=True)
+            t = threading.Thread(
+                target=lambda: self._guard(self._do_sync, 0), daemon=True
+            )
             _register_pending(t)
             t.start()
         else:
@@ -585,7 +783,9 @@ class VolumeCache:
         small_transferred = 0
         if small_meta:
             changed = self._changed_vs_manifest(small_meta, manifest, "small")
-            prior_small = {e["path"] for e in (manifest.get("small", []) if manifest else [])}
+            prior_small = {
+                e["path"] for e in (manifest.get("small", []) if manifest else [])
+            }
             deleted = bool(prior_small - {m["path"] for m in small_meta})
             if changed or deleted:
                 # Repack on any small-set change, including deletions. small.tar
@@ -607,11 +807,22 @@ class VolumeCache:
             # crash can't leave manifest.small=[] with a live archive.
             _silent_remove(self._small_archive_path)
 
-        big_pairs = [(f, os.path.join(self._big_root, os.path.relpath(f, "/"))) for f in big_files]
-        prior_big = {e["path"]: e for e in (manifest.get("big", []) if manifest else [])}
+        big_pairs = [
+            (f, os.path.join(self._big_root, os.path.relpath(f, "/")))
+            for f in big_files
+        ]
+        # Stat BEFORE copying: this is the state the mirror copy is made from.
+        # A stat taken afterwards would label bytes copied earlier with the
+        # metadata of a later write.
+        pre_copy_meta = {f: self._file_meta(f) for f in big_files}
+        prior_big = {
+            e["path"]: e for e in (manifest.get("big", []) if manifest else [])
+        }
         copied, current = self._copy_parallel(
             big_pairs,
-            needs_copy=lambda src, dst: self._sync_needs_copy(src, dst, prior_big.get(src)),
+            needs_copy=lambda src, dst: self._sync_needs_copy(
+                src, dst, prior_big.get(src)
+            ),
         )
         # Record only sources the volume actually holds a current copy of.
         # A big file whose copy failed is in neither set, so it is omitted and
@@ -619,7 +830,9 @@ class VolumeCache:
         # than restoring stale bytes left by the failed overwrite.
         mirrored = copied | current
         big_meta = [
-            m for m in (self._file_meta(f) for f in big_files) if m and m["path"] in mirrored
+            m
+            for f, m in pre_copy_meta.items()
+            if m and f in mirrored and self._file_meta(f) == m
         ]
         big_copied = len(copied)
 
@@ -647,7 +860,7 @@ class VolumeCache:
 # ----------------------------------------------------------------------- #
 
 
-def _copy_metadata(src, dst, mtime=None):
+def _copy_metadata(src, dst, mtime=None, *, policy=None):
     """Stamp dst with an mtime and src's permission bits, each best-effort.
 
     The mtime is ``mtime`` when given (hydrate passes the manifest's source
@@ -656,19 +869,34 @@ def _copy_metadata(src, dst, mtime=None):
     valid then: reconciliation compares against the manifest's recorded
     source metadata, not the mirror file's copy-time mtime. Only the
     permission bits are lost on such a volume.
+
+    ``policy`` carries EPERM detection across one sync or hydrate: once the
+    filesystem has rejected utime (or chmod) with EPERM, later files skip that
+    operation. Denial is per operation, so a volume that rejects chmod but
+    accepts utime still restores every file's mtime. Without a policy, each
+    call detects EPERM on its own.
     """
-    try:
-        if mtime is None:
-            st = os.stat(src)
-            os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
-        else:
-            os.utime(dst, (mtime, mtime))
-    except OSError as exc:
-        log.debug(f"VolumeCache: kept copy-time mtime on {dst}: {exc}")
+    policy = policy or _MetadataPolicy()
+    if not policy.utime_denied:
+        try:
+            if mtime is None:
+                st = os.stat(src)
+                os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
+            else:
+                os.utime(dst, (mtime, mtime))
+        except OSError as exc:
+            policy.note_failure(dst, "utime", "copy-time mtime", exc)
+    if policy.chmod_denied:
+        return
     try:
         shutil.copymode(src, dst)
     except OSError as exc:
-        log.debug(f"VolumeCache: kept default mode on {dst}: {exc}")
+        policy.note_failure(dst, "chmod", "default mode", exc)
+
+
+def _default_chunk_size(workers):
+    # Larger pools get smaller ranges so bytes in flight stay within budget.
+    return max(1, min(_HYDRATE_MAX_CHUNK_SIZE, _HYDRATE_BYTES_IN_FLIGHT // workers))
 
 
 def _positive_or_default(name, value, default):
@@ -694,7 +922,9 @@ def _iter_ranges(files, chunk):
     drop out once exhausted, so the cost is O(ranges + files) and nothing is
     materialized up front.
     """
-    active = sorted((i for i, f in enumerate(files) if f.size > 0), key=lambda i: files[i].src)
+    active = sorted(
+        (i for i, f in enumerate(files) if f.size > 0), key=lambda i: files[i].src
+    )
     offset = 0
     while active:
         for i in active:
@@ -738,8 +968,12 @@ def _run_bounded(items, fn, workers):
             raise
 
 
-def _with_range_retry(fn, *args):
-    """Call fn, retrying transient FUSE errors with jittered exponential backoff."""
+def _with_range_retry(fn, *args, on_retry=None):
+    """Call fn, retrying transient FUSE errors with jittered exponential backoff.
+
+    ``on_retry(exc, attempt)`` is called before each retry with the error and
+    the 1-based number of the attempt that failed.
+    """
     for attempt in range(_RANGE_MAX_ATTEMPTS - 1):
         try:
             fn(*args)
@@ -747,8 +981,28 @@ def _with_range_retry(fn, *args):
         except OSError as exc:
             if exc.errno not in _RANGE_RETRY_ERRNOS:
                 raise
+            if on_retry is not None:
+                on_retry(exc, attempt + 1)
             time.sleep(random.uniform(0, _RANGE_RETRY_BASE_SECONDS * 2**attempt))
     fn(*args)  # final attempt: any error propagates
+
+
+def _note_range_retry(stats, src, offset, exc, attempt):
+    """Count and log one range retry. Never raises: instrumentation must not fail a hydrate."""
+    try:
+        total = stats.record_retry()
+        log.debug(
+            f"VolumeCache: retrying {src} at offset {offset} after "
+            f"{errno.errorcode.get(exc.errno, exc.errno)} "
+            f"(attempt {attempt}/{_RANGE_MAX_ATTEMPTS})"
+        )
+        if total == _HYDRATE_RETRY_WARN_THRESHOLD + 1:
+            log.warn(
+                f"VolumeCache: hydrate passed {_HYDRATE_RETRY_WARN_THRESHOLD} range retries; "
+                "the volume mount is under sustained pressure and hydrate is slowing down"
+            )
+    except Exception:  # noqa: BLE001 - instrumentation is best-effort by design
+        pass
 
 
 def _file_identity(st):
@@ -784,7 +1038,9 @@ def _copy_range(src, dst, offset, length, identity):
             while done < length:
                 buf = os.pread(src_fd, length - done, offset + done)
                 if not buf:
-                    raise OSError(f"short read: {done} of {length} bytes at offset {offset}")
+                    raise OSError(
+                        f"short read: {done} of {length} bytes at offset {offset}"
+                    )
                 _pwrite_all(dst_fd, buf, offset + done)
                 done += len(buf)
         finally:
@@ -806,6 +1062,26 @@ def _silent_remove(path):
     except OSError:
         # best-effort cleanup; a leftover temp is overwritten or ignored next run
         pass
+
+
+def _fsync_dir(path):
+    """Persist a rename into ``path`` by fsyncing the directory entry.
+
+    Best effort: some filesystems (FUSE mounts, Windows) cannot open or fsync
+    a directory. A lost rename only makes hydrate treat the mirror as absent
+    until the next sync, so failures are logged at debug and ignored.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError as exc:
+        log.debug(f"VolumeCache: cannot open dir {path} for fsync: {exc}")
+        return
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        log.debug(f"VolumeCache: dir fsync {path} failed: {exc}")
+    finally:
+        os.close(fd)
 
 
 # ----------------------------------------------------------------------- #

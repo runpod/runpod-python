@@ -5,16 +5,16 @@ initialization. Only tests registration, execution, and error handling of
 fitness checks. Does NOT test integration with worker startup.
 """
 
-import pytest
 from unittest.mock import patch
 
+import pytest
+
 from runpod.serverless.modules.rp_fitness import (
+    _fitness_checks,
+    clear_fitness_checks,
     register_fitness_check,
     run_fitness_checks,
-    clear_fitness_checks,
-    _fitness_checks,
 )
-
 
 # ============================================================================
 # Registration Tests

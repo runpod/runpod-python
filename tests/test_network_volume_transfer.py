@@ -4,7 +4,7 @@ import hashlib
 import io
 import json
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -13,8 +13,8 @@ from click.testing import CliRunner
 
 import runpod
 import runpod._volume_transfer_utils as utils
-import runpod.network_volume_transfer as nvt
 import runpod.error
+import runpod.network_volume_transfer as nvt
 
 
 def _client_error(code, status, op="Op"):
@@ -53,7 +53,7 @@ class FakeS3:
                 raise exc
 
     def put(self, key, data, modified=None):
-        self.objects[key] = (data, modified or datetime.now(timezone.utc))
+        self.objects[key] = (data, modified or datetime.now(UTC))
         self.multipart_etags.pop(key, None)
 
     def object_etag(self, key):
@@ -365,8 +365,8 @@ def test_folder_upload_skips_unchanged(tmp_path):
     (root / "a.txt").write_bytes(b"aaa")
     (root / "b" / "c.txt").write_bytes(b"cccc")
     (root / "d.txt").write_bytes(b"dd")
-    future = datetime.now(timezone.utc) + timedelta(hours=1)
-    past = datetime.now(timezone.utc) - timedelta(days=1)
+    future = datetime.now(UTC) + timedelta(hours=1)
+    past = datetime.now(UTC) - timedelta(days=1)
     fake.put("models/a.txt", b"xyz", future)  # same size, newer: skip
     fake.put("models/d.txt", b"zz", past)  # same size, older: upload
 
@@ -419,7 +419,7 @@ def test_single_file_upload_skips_unchanged(tmp_path):
     fake = FakeS3()
     src = tmp_path / "f.txt"
     src.write_bytes(b"abc")
-    fake.put("f.txt", b"abc", datetime.now(timezone.utc) + timedelta(hours=1))
+    fake.put("f.txt", b"abc", datetime.now(UTC) + timedelta(hours=1))
     summary = _transfer(fake, tmp_path).upload(src, None)
     assert summary["files_skipped"] == 1
     assert not fake.ops("put_object")
@@ -500,7 +500,7 @@ def test_download_stops_when_remote_replaced_midway(tmp_path):
 
 def test_downloaded_folder_uploads_back_as_unchanged(tmp_path):
     fake = FakeS3()
-    old = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    old = datetime(2024, 1, 1, tzinfo=UTC)
     fake.put("data/a.bin", DATA, modified=old)
     fake.put("data/sub/b.txt", b"b", modified=old)
     local = tmp_path / "data"
@@ -691,7 +691,9 @@ def test_make_transfer_requires_s3_keys(monkeypatch):
     monkeypatch.delenv(nvt.SECRET_KEY_ENV, raising=False)
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "aws")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws")
-    monkeypatch.setattr(nvt, "_resolve_volume", lambda volume: ("vol", "EU-RO-1"))
+    monkeypatch.setattr(
+        nvt, "_resolve_volume", lambda volume, **kwargs: ("vol", "EU-RO-1")
+    )
     with pytest.raises(nvt.NetworkVolumeTransferError, match="RUNPOD_S3_ACCESS_KEY"):
         nvt._make_transfer("vol", None, None, None, 4, None)
 
@@ -769,8 +771,8 @@ def test_network_volume_methods_delegate():
         "T",
         (),
         {
-            "upload": lambda self, l, r: ("up", l, r),
-            "download": lambda self, r, l: ("down", r, l),
+            "upload": lambda self, loc, r: ("up", loc, r),
+            "download": lambda self, r, loc: ("down", r, loc),
         },
     )()
 
@@ -781,7 +783,7 @@ def test_network_volume_methods_delegate():
     volume = runpod.NetworkVolume("models", create=False)
     located = []
 
-    def locate(reference, endpoint_url=None):
+    def locate(reference, endpoint_url=None, **kwargs):
         located.append(reference)
         return ("vol123", "EU-RO-1", "https://s3api-eu-ro-1.runpod.io/")
 
@@ -798,7 +800,9 @@ def test_network_volume_methods_delegate():
 def test_network_volume_download_keeps_trailing_slash(tmp_path, monkeypatch):
     fake = FakeS3()
     fake.put("w.bin", b"w")
-    monkeypatch.setattr(nvt, "_locate", lambda *a: ("vol", "EU-RO-1", "https://x/"))
+    monkeypatch.setattr(
+        nvt, "_locate", lambda *a, **k: ("vol", "EU-RO-1", "https://x/")
+    )
     monkeypatch.setattr(
         nvt, "_make_transfer", lambda *a, **k: _transfer(fake, tmp_path)
     )
@@ -907,7 +911,7 @@ def test_failed_complete_does_not_accept_an_old_object(tmp_path, error):
     src.write_bytes(DATA)
     # an older object of the same size already sits at the key
     fake.put(
-        "big.bin", b"o" * len(DATA), modified=datetime(2020, 1, 1, tzinfo=timezone.utc)
+        "big.bin", b"o" * len(DATA), modified=datetime(2020, 1, 1, tzinfo=UTC)
     )
     fake.fail = lambda op, kw: error if op == "complete_multipart_upload" else None
     with pytest.raises(ClientError):
@@ -957,7 +961,7 @@ def test_download_refetches_newer_same_size_remote(tmp_path):
     fake.put(
         "f.txt",
         b"version-2",
-        modified=datetime.now(timezone.utc) + timedelta(minutes=1),
+        modified=datetime.now(UTC) + timedelta(minutes=1),
     )
     summary = _transfer(fake, tmp_path).download("f.txt", dest)
     assert summary["files_transferred"] == 1
@@ -1023,7 +1027,7 @@ def test_ambiguous_complete_without_verifiable_etag_fails(tmp_path):
     src = tmp_path / "big.bin"
     src.write_bytes(DATA)
     fake.put(
-        "big.bin", b"o" * len(DATA), modified=datetime(2020, 1, 1, tzinfo=timezone.utc)
+        "big.bin", b"o" * len(DATA), modified=datetime(2020, 1, 1, tzinfo=UTC)
     )
     fake.fail = lambda op, kw: (
         _client_error("InternalError", 524)
@@ -1237,7 +1241,7 @@ def test_folder_upload_skips_download_leftovers(tmp_path):
 
 def test_skip_rule_compares_whole_seconds(tmp_path):
     fake = FakeS3()
-    stamp = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    stamp = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
     fake.put("f.txt", b"abc", modified=stamp)
     local = tmp_path / "f.txt"
     local.write_bytes(b"abc")
@@ -1348,7 +1352,7 @@ def interactive(monkeypatch):
 def cli_preflight(monkeypatch):
     """Keep CLI presentation tests independent of the account and DNS."""
     monkeypatch.setattr(
-        nvt, "_resolve_volume", lambda reference: (reference, "EU-RO-1")
+        nvt, "_resolve_volume", lambda reference, **kwargs: (reference, "EU-RO-1")
     )
 
 
@@ -1473,7 +1477,7 @@ def test_cli_prompts_for_keys_and_offers_to_save(
 
 
 def test_cli_checks_volume_before_asking_for_keys(monkeypatch, tmp_path, interactive):
-    def missing_volume(reference):
+    def missing_volume(reference, **kwargs):
         raise nvt.NetworkVolumeTransferError("no network volume named 'missing'")
 
     monkeypatch.setattr(nvt, "_resolve_volume", missing_volume)
@@ -1588,7 +1592,7 @@ def test_cli_rejects_a_blank_volume_cleanly(tmp_path):
 def test_network_volume_caches_one_location_per_endpoint(monkeypatch):
     located = []
 
-    def locate(reference, endpoint_url=None):
+    def locate(reference, endpoint_url=None, **kwargs):
         located.append(endpoint_url)
         return ("vol123", "EU-RO-1", endpoint_url or "https://default/")
 
@@ -1627,7 +1631,7 @@ def test_cli_looks_up_the_volume_once(monkeypatch, tmp_path):
     resolved = []
     built = []
 
-    def resolve(reference):
+    def resolve(reference, **kwargs):
         resolved.append(reference)
         return "vol123", "EU-RO-1"
 
@@ -1637,7 +1641,7 @@ def test_cli_looks_up_the_volume_once(monkeypatch, tmp_path):
             "T",
             (),
             {
-                "upload": lambda self, l, r: {
+                "upload": lambda self, loc, r: {
                     "files_transferred": 1,
                     "files_skipped": 0,
                     "bytes_transferred": 1,

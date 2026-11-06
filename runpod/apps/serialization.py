@@ -9,7 +9,8 @@ import ast
 import inspect
 import os
 import textwrap
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from .._serialization import validate_json
 from .errors import RemoteExecutionError

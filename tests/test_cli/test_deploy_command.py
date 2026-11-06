@@ -7,8 +7,8 @@ import pytest
 from click.testing import CliRunner
 
 from runpod.apps.deploy import DeployResult
-from runpod.rp_cli.main import cli
 from runpod.apps.utils.names import dev_endpoint_name
+from runpod.rp_cli.main import cli
 
 
 @pytest.fixture(autouse=True)
@@ -509,9 +509,28 @@ class TestDev:
         module = tmp_path / "main.py"
         module.write_text(APP_SOURCE)
         monkeypatch.chdir(tmp_path)
-        result = _runner().invoke(cli, ["flash", "dev", str(module), "--once"])
-        assert result.exit_code == 1
-        assert "local_entrypoint" in result.output
+        session = MagicMock()
+        session.start = AsyncMock()
+        session.stop = AsyncMock()
+        session._endpoints = {dev_endpoint_name("demo", "chat"): "ep1"}
+
+        def make_session(apps, events=None):
+            session.apps = apps
+            return session
+
+        with (
+            patch("runpod.apps.dev.DevSession", side_effect=make_session),
+            patch("runpod.apps.entrypoint.run_entrypoint") as run,
+        ):
+            result = _runner().invoke(cli, ["flash", "dev", str(module), "--once"])
+        assert result.exit_code == 0, result.output
+        session.start.assert_awaited_once()
+        session.stop.assert_awaited_once()
+        run.assert_not_called()
+        assert [(app.name, list(app.resources)) for app in session.apps] == [
+            ("demo", ["chat"])
+        ]
+        assert "ep1" in result.output
 
     def test_module_without_app(self, tmp_path, monkeypatch):
         module = tmp_path / "main.py"
@@ -525,3 +544,14 @@ class TestDev:
         monkeypatch.chdir(tmp_path)
         result = _runner().invoke(cli, ["flash", "dev", "missing.py", "--once"])
         assert result.exit_code == 2
+
+
+def test_python_version_help_matches_supported_runtime_versions():
+    from runpod.apps.images import SUPPORTED_PYTHON_VERSIONS
+
+    result = _runner().invoke(cli, ["flash", "deploy", "--help"])
+
+    assert result.exit_code == 0, result.output
+    help_text = " ".join(result.output.split())
+    expected = f"({SUPPORTED_PYTHON_VERSIONS[0]}-{SUPPORTED_PYTHON_VERSIONS[-1]})"
+    assert expected in help_text

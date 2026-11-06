@@ -5,14 +5,14 @@ apis, good enough for the dev loop's granularity.
 """
 
 import time
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Dict, Iterable, Optional
 
-from .discovery import _SKIP_DIRS
+from .source import DISCOVERY_SKIP_DIRS
 
 
-def _snapshot(roots: Iterable[Path]) -> Dict[str, float]:
-    state: Dict[str, float] = {}
+def _snapshot(roots: Iterable[Path]) -> dict[str, float]:
+    state: dict[str, float] = {}
     for root in roots:
         if root.is_file():
             try:
@@ -22,7 +22,9 @@ def _snapshot(roots: Iterable[Path]) -> Dict[str, float]:
                 pass
             continue
         for path in root.rglob("*.py"):
-            if any(part in _SKIP_DIRS for part in path.parts):
+            if any(
+                part in DISCOVERY_SKIP_DIRS for part in path.relative_to(root).parts
+            ):
                 continue
             try:
                 state[str(path)] = path.stat().st_mtime
@@ -48,7 +50,7 @@ class FileWatcher:
         return False
 
     def wait_for_change(
-        self, poll_interval: float = 0.5, timeout: Optional[float] = None
+        self, poll_interval: float = 0.5, timeout: float | None = None
     ) -> bool:
         """block until a change is detected. returns false on timeout."""
         deadline = time.monotonic() + timeout if timeout is not None else None

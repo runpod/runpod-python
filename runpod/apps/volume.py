@@ -1,14 +1,15 @@
 """storage resources and their execution-specific mount bindings."""
 
-import logging
 import json
+import logging
 import os
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
+from ..user_agent import APPS_USER_AGENT
 from .errors import AppError
 from .utils.client import default_client
 from .utils.events import emit
@@ -17,7 +18,7 @@ from .utils.lookup import find_by_id_or_name
 log = logging.getLogger(__name__)
 
 DEFAULT_SIZE_GB = 50
-ENDPOINT_MOUNT_PATH = Path("/runpod-volume")
+ENDPOINT_MOUNT_PATH = PurePosixPath("/runpod-volume")
 
 
 class VolumeError(AppError):
@@ -69,14 +70,15 @@ class NetworkVolume(Volume):
         name: str,
         *,
         size: int = DEFAULT_SIZE_GB,
-        datacenter: Optional[str] = None,
+        datacenter: str | None = None,
         create: bool = True,
     ):
         super().__init__(name)
         self.size = size
         self.datacenter = datacenter
         self.create = create
-        self._s3_locations: Dict[Optional[str], Tuple[str, str, str]] = {}
+        self._s3_locations: dict[str | None, tuple[str, str, str]] = {}
+        self._user_agent = APPS_USER_AGENT
 
     @property
     def name(self) -> str:
@@ -85,7 +87,7 @@ class NetworkVolume(Volume):
     def __repr__(self) -> str:
         return f"<NetworkVolume {self.name!r} size={self.size}GB>"
 
-    def _s3_location(self, endpoint_url: Optional[str] = None) -> Tuple[str, str, str]:
+    def _s3_location(self, endpoint_url: str | None = None) -> tuple[str, str, str]:
         """the volume's id, datacenter, and s3 endpoint, looked up once per
         instance and endpoint override. safe across threads: each call
         returns the location for its own endpoint_url."""
@@ -93,22 +95,24 @@ class NetworkVolume(Volume):
         if location is None:
             from runpod import network_volume_transfer as nvt
 
-            location = nvt._locate(self.reference, endpoint_url)
+            location = nvt._locate(
+                self.reference, endpoint_url, user_agent=self._user_agent
+            )
             self._s3_locations[endpoint_url] = location
         return location
 
     def upload(
         self,
         local_path,
-        remote_path: Optional[str] = None,
+        remote_path: str | None = None,
         *,
-        access_key: Optional[str] = None,
-        secret_key: Optional[str] = None,
+        access_key: str | None = None,
+        secret_key: str | None = None,
         concurrency: int = 4,
         progress=None,
         force: bool = False,
-        endpoint_url: Optional[str] = None,
-    ) -> Dict[str, int]:
+        endpoint_url: str | None = None,
+    ) -> dict[str, int]:
         """upload a file or folder to this volume through its s3 api.
 
         the volume must exist; it is found by id or name with the runpod
@@ -137,6 +141,7 @@ class NetworkVolume(Volume):
             progress,
             force,
             location=self._s3_location(endpoint_url),
+            user_agent=self._user_agent,
         )
         return transfer.upload(Path(local_path), remote_path)
 
@@ -145,13 +150,13 @@ class NetworkVolume(Volume):
         remote_path: str,
         local_path=None,
         *,
-        access_key: Optional[str] = None,
-        secret_key: Optional[str] = None,
+        access_key: str | None = None,
+        secret_key: str | None = None,
         concurrency: int = 4,
         progress=None,
         force: bool = False,
-        endpoint_url: Optional[str] = None,
-    ) -> Dict[str, int]:
+        endpoint_url: str | None = None,
+    ) -> dict[str, int]:
         """download a file or folder from this volume through its s3 api.
 
         a `remote_path` ending in "/" (or one that only exists as a prefix)
@@ -174,6 +179,7 @@ class NetworkVolume(Volume):
             progress,
             force,
             location=self._s3_location(endpoint_url),
+            user_agent=self._user_agent,
         )
         # passed through as given: Path() would drop a trailing "/"
         return transfer.download(remote_path, local_path)
@@ -208,7 +214,7 @@ def _mount_path(path: str) -> str:
     return str(PurePosixPath(path))
 
 
-def normalize_mounts(mounts: Optional[Mapping[str, Volume]]) -> Dict[str, Volume]:
+def normalize_mounts(mounts: Mapping[str, Volume] | None) -> dict[str, Volume]:
     """copy and normalize an explicit path-to-volume mapping."""
     if mounts is None:
         return {}
@@ -225,7 +231,7 @@ def normalize_mounts(mounts: Optional[Mapping[str, Volume]]) -> Dict[str, Volume
     return normalized
 
 
-_mount_bindings: Mapping[Tuple[str, str], Tuple[Path, ...]] = MappingProxyType({})
+_mount_bindings: Mapping[tuple[str, str], tuple[Path, ...]] = MappingProxyType({})
 _mounts_configured = False
 
 
@@ -249,7 +255,7 @@ def _bind_mounts_from_env() -> None:
     _configure_mounts(bindings)
 
 
-def _configure_mounts(bindings: List[Dict[str, str]]) -> None:
+def _configure_mounts(bindings: list[dict[str, str]]) -> None:
     """install resolved mounts for this worker before importing user code."""
     if not isinstance(bindings, list):
         raise VolumeError("worker mount bindings must be a list")
@@ -282,20 +288,22 @@ def _configure_mounts(bindings: List[Dict[str, str]]) -> None:
 class VolumeResolver:
     """resolve storage references once per provisioning run."""
 
-    def __init__(self, api=None, events: Optional[object] = None):
+    def __init__(self, api=None, events: object | None = None):
         self._api = api
         self.events = events
-        self._resolved: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        self._resolved: dict[tuple[str, str], dict[str, Any]] = {}
+        self.created_volumes: list[dict[str, str]] = []
+        self._planned: dict[tuple[str, str], tuple[dict[str, Any], list]] = {}
         self._stock = None
-        self._volume_datacenters: Optional[Set[str]] = None
+        self._volume_datacenters: set[str] | None = None
 
     async def _client(self):
         self._api = default_client(self._api)
         return self._api
 
     async def resolve(
-        self, volume: Volume, specs: Optional[List] = None
-    ) -> Dict[str, Any]:
+        self, volume: Volume, specs: list | None = None
+    ) -> dict[str, Any]:
         """resolve a reference, applying app placement to network storage."""
         specs = specs or []
         for spec in specs:
@@ -304,7 +312,81 @@ class VolumeResolver:
         cached = self._resolved.get(key)
         if cached is not None:
             return cached
+        planned, sharing = self._planned.get(key, (None, []))
+        if planned is None or "id" not in planned:
+            planned = await self._plan(
+                volume, sharing + [spec for spec in specs if spec not in sharing]
+            )
+        if "id" in planned:
+            self._resolved[key] = planned
+            return planned
+        client = await self._client()
         if isinstance(volume, GlobalVolume):
+            record = await client.create_global_volume(name=volume.name)
+            self.created_volumes.append(
+                {"kind": volume.kind, "name": volume.name, "id": record["id"]}
+            )
+            log.info("created global volume %s (%s)", volume.name, record["id"])
+        else:
+            dc = planned["dataCenterId"]
+            record = await client.create_network_volume(
+                name=volume.name, size=volume.size, data_center_id=dc
+            )
+            self.created_volumes.append(
+                {"kind": volume.kind, "name": volume.name, "id": record["id"]}
+            )
+            emit(self.events, "volume_created", volume.name, volume.size, dc)
+            log.info(
+                "created volume %s (%s, %dGB, %s)",
+                volume.name,
+                record["id"],
+                volume.size,
+                dc,
+            )
+        resolved = {"id": record["id"], **planned}
+        self._resolved[key] = resolved
+        return resolved
+
+    async def preflight(
+        self, specs: list, *, keys: set[tuple[str, str]] | None = None
+    ) -> None:
+        """plan selected volumes and their sharing constraints before provisioning."""
+        volumes = {}
+        for spec in specs:
+            if keys is not None and not any(
+                (volume.kind, volume.reference) in keys
+                for volume in (spec.mounts or {}).values()
+            ):
+                continue
+            spec.validate()
+            for volume in spec.mounts.values():
+                key = (volume.kind, volume.reference)
+                if keys is not None and key not in keys:
+                    continue
+                if key not in volumes:
+                    volumes[key] = (volume, [])
+                volumes[key][1].append(spec)
+        planned = {}
+        self._planned = {}
+        for key, (volume, sharing) in volumes.items():
+            planned[key] = (await self._plan(volume, sharing), sharing)
+        self._planned = planned
+
+    async def _plan(self, volume: Volume, specs: list) -> dict[str, Any]:
+        if not isinstance(volume, (GlobalVolume, NetworkVolume)):
+            raise VolumeError(f"unsupported volume type {type(volume).__name__}")
+        key = (volume.kind, volume.reference)
+        references = [volume] + [
+            ref
+            for spec in specs
+            for ref in spec.mounts.values()
+            if (ref.kind, ref.reference) == key
+        ]
+        create = all(ref.create for ref in references)
+        cached = self._resolved.get(key)
+        if isinstance(volume, GlobalVolume):
+            if cached is not None:
+                return cached
             client = await self._client()
             record = find_by_id_or_name(
                 await client.list_global_volumes(),
@@ -313,40 +395,29 @@ class VolumeResolver:
                 error=VolumeError,
             )
             if record is None:
-                if not volume.create:
+                if not create:
                     raise VolumeError(
                         f"global volume '{volume.name}' not found and create=False"
                     )
-                record = await client.create_global_volume(name=volume.name)
-                log.info("created global volume %s (%s)", volume.name, record["id"])
-            resolved = {"id": record["id"]}
-            self._resolved[key] = resolved
-            return resolved
-        if not isinstance(volume, NetworkVolume):
-            raise VolumeError(f"unsupported volume type {type(volume).__name__}")
-
+                return {}
+            return {"id": record["id"]}
         client = await self._client()
-        existing = await client.list_network_volumes()
-        record = find_by_id_or_name(
-            existing, volume.name, noun="volumes", error=VolumeError
-        )
-        if record is None and not volume.create:
+        if cached is not None:
+            record = {"id": cached["id"], "dataCenter": cached["dataCenterId"]}
+        else:
+            existing = await client.list_network_volumes()
+            record = find_by_id_or_name(
+                existing, volume.name, noun="volumes", error=VolumeError
+            )
+        if record is None and not create:
             raise VolumeError(f"volume '{volume.name}' not found and create=False")
 
         dc = record["dataCenter"] if record is not None else volume.datacenter
         if record is None:
-            from .datacenter import DataCenter
+            from .datacenter import datacenter_id
 
             pins = {
-                DataCenter.from_string(ref.datacenter).value
-                for ref in [volume]
-                + [
-                    ref
-                    for spec in specs
-                    for ref in spec.mounts.values()
-                    if (ref.kind, ref.reference) == key
-                ]
-                if ref.datacenter
+                datacenter_id(ref.datacenter) for ref in references if ref.datacenter
             }
             if len(pins) > 1:
                 raise VolumeError(
@@ -373,11 +444,21 @@ class VolumeResolver:
                     "datacenter does not support network volumes"
                 )
         if specs:
+            from .datacenter import DEFAULT_DATACENTERS
             from .placement import StockMap, _hardware_keys, solve_placement
 
             if self._stock is None:
                 self._stock = StockMap(client)
-            await self._stock.fetch([k for spec in specs for k in _hardware_keys(spec)])
+            await self._stock.fetch(
+                [k for spec in specs for k in _hardware_keys(spec)],
+                datacenters={
+                    location
+                    for spec in specs
+                    for location in (
+                        spec.datacenter or ([dc] if dc else DEFAULT_DATACENTERS)
+                    )
+                },
+            )
             dc = solve_placement(
                 specs,
                 self._stock,
@@ -387,25 +468,13 @@ class VolumeResolver:
                 existing_dc=dc if record is not None else None,
             )
 
-        if record is None:
-            record = await client.create_network_volume(
-                name=volume.name, size=volume.size, data_center_id=dc
-            )
-            emit(self.events, "volume_created", volume.name, volume.size, dc)
-            log.info(
-                "created volume %s (%s, %dGB, %s)",
-                volume.name,
-                record["id"],
-                volume.size,
-                dc,
-            )
-        resolved = {"id": record["id"], "dataCenterId": dc}
-        self._resolved[key] = resolved
-        return resolved
+        if record is not None:
+            return {"id": record["id"], "dataCenterId": dc}
+        return {"dataCenterId": dc}
 
     async def resolve_mounts(
-        self, mounts: Optional[Mapping[str, Volume]], specs: Optional[List] = None
-    ) -> List[Dict[str, str]]:
+        self, mounts: Mapping[str, Volume] | None, specs: list | None = None
+    ) -> list[dict[str, str]]:
         """resolve explicit attachments without changing their volume objects."""
         bindings = []
         for path, volume in normalize_mounts(mounts).items():
@@ -456,7 +525,7 @@ def validate_mounts(mounts: Mapping[str, Volume], kind: str, is_cpu: bool) -> No
 
 
 def _bind_worker_mounts(
-    payload: Dict[str, Any], bindings: List[Dict[str, str]]
+    payload: dict[str, Any], bindings: list[dict[str, str]]
 ) -> None:
     env = payload.setdefault("env", [])
     env[:] = [entry for entry in env if entry["key"] != "RUNPOD_MOUNTS"]
@@ -464,10 +533,13 @@ def _bind_worker_mounts(
 
 
 async def attach_pod_mounts(
-    payload: Dict[str, Any], spec, resolver: VolumeResolver, specs: List
+    payload: dict[str, Any], spec, resolver: VolumeResolver, specs: list
 ) -> None:
     """attach task storage and supply the worker's resolved filesystem bindings."""
     validate_mounts(spec.mounts, spec.kind.value, spec.is_cpu)
+    await resolver.preflight(
+        specs, keys={(volume.kind, volume.reference) for volume in spec.mounts.values()}
+    )
     bindings = await resolver.resolve_mounts(spec.mounts, specs)
     payload["volumeMounts"] = [
         {
@@ -488,7 +560,7 @@ async def attach_pod_mounts(
 
 
 async def attach_endpoint_volumes(
-    payload: Dict[str, Any], spec, resolver: VolumeResolver, app
+    payload: dict[str, Any], spec, resolver: VolumeResolver, app
 ) -> None:
     """attach endpoint storage at the platform mount path."""
     validate_mounts(spec.mounts, spec.kind.value, spec.is_cpu)

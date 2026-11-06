@@ -5,27 +5,27 @@ Tests cover memory, disk space, network connectivity, CUDA version checking,
 and GPU compute benchmarking with various system scenarios.
 """
 
-import asyncio
 import builtins
 import contextlib
+import inspect
 import sys
-from unittest.mock import patch, MagicMock, AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from runpod.serverless.modules.rp_fitness import _fitness_checks
 from runpod.serverless.modules.rp_system_fitness import (
-    _check_memory_availability,
-    _check_disk_space,
-    _check_network_connectivity,
-    _check_cuda_versions,
     _check_cuda_initialization,
+    _check_cuda_versions,
+    _check_disk_space,
     _check_gpu_compute_benchmark,
-    _get_memory_info,
+    _check_memory_availability,
+    _check_network_connectivity,
     _get_cuda_version,
+    _get_memory_info,
     _parse_version,
     auto_register_system_checks,
 )
-from runpod.serverless.modules.rp_fitness import _fitness_checks
 
 
 def _make_async_process(returncode=0, stdout="", stderr=""):
@@ -178,7 +178,8 @@ class TestNetworkConnectivityCheck:
         """Test successful network connectivity."""
         # Create async mock for connection
         mock_reader = AsyncMock()
-        mock_writer = AsyncMock()
+        # close() is synchronous on a real StreamWriter; only wait_closed() is a coroutine.
+        mock_writer = MagicMock()
         mock_writer.wait_closed = AsyncMock()
 
         with patch("asyncio.open_connection") as mock_connect:
@@ -186,12 +187,14 @@ class TestNetworkConnectivityCheck:
             # Should not raise
             await _check_network_connectivity()
 
+        mock_writer.wait_closed.assert_awaited_once_with()
+
     @pytest.mark.asyncio
     @patch("runpod.serverless.modules.rp_system_fitness.NETWORK_CHECK_TIMEOUT", 1)
     async def test_network_connectivity_timeout(self):
         """Test network connectivity timeout."""
         with patch("asyncio.open_connection") as mock_connect:
-            mock_connect.side_effect = asyncio.TimeoutError()
+            mock_connect.side_effect = TimeoutError()
             with pytest.raises(RuntimeError, match="Timeout"):
                 await _check_network_connectivity()
 
@@ -678,7 +681,7 @@ class TestIntegration:
         mock_disk.return_value = mock_disk_usage
 
         mock_reader = AsyncMock()
-        mock_writer = AsyncMock()
+        mock_writer = MagicMock()
         mock_writer.wait_closed = AsyncMock()
         mock_conn.return_value = (mock_reader, mock_writer)
 
@@ -689,7 +692,7 @@ class TestIntegration:
 
         # Should complete without exceptions
         for check in _fitness_checks:
-            if asyncio.iscoroutinefunction(check):
+            if inspect.iscoroutinefunction(check):
                 await check()
             else:
                 check()

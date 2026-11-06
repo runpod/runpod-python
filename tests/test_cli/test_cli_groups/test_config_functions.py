@@ -36,7 +36,7 @@ class TestConfig(unittest.TestCase):
 
         assert any(
             call.args[0] == functions.CREDENTIAL_FILE
-            and call.args[1] == "r"
+            and len(call.args) == 1  # default read mode
             and call.kwargs.get("encoding") == "UTF-8"
             for call in mock_file.call_args_list
         )

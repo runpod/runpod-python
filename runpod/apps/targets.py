@@ -8,17 +8,27 @@ runpod api); no local state is kept.
 import asyncio
 import inspect
 import json
+import math
 from abc import ABC, abstractmethod
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional
+from collections.abc import AsyncIterator, Callable
+from typing import Any
 
 import aiohttp
 
-from ..user_agent import USER_AGENT
-from .errors import EndpointNotFound, RemoteExecutionError
+from .._hosts import endpoint_domain
+from ..user_agent import APPS_USER_AGENT
+from .errors import (
+    AppHTTPError,
+    EndpointNotFound,
+    JobNotFound,
+    RemoteExecutionError,
+)
+from .invoker import close_iterator
 from .protocol import FORMAT_JSON, FunctionRequest
 from .serialization import require_json_value
 from .spec import ResourceSpec
 from .utils.events import emit
+from .utils.http import raise_for_status
 from .utils.network import api_key as _api_key
 from .utils.network import endpoint_url_base as _endpoint_url_base
 
@@ -27,6 +37,7 @@ from .utils.network import endpoint_url_base as _endpoint_url_base
 SENTINEL_ID = "flash"
 
 DEFAULT_TIMEOUT_SECONDS = 300.0
+QUEUE_EXECUTION_HEADROOM_SECONDS = 60.0
 
 # terminal job statuses on the queue data plane
 FINAL_STATUSES = frozenset({"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"})
@@ -34,17 +45,15 @@ FINAL_STATUSES = frozenset({"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"})
 
 def _lb_domain() -> str:
     """host portion of the data-plane base url, for lb subdomain urls."""
-    base = _endpoint_url_base()
-    host = base.split("://", 1)[-1]
-    return host.split("/", 1)[0]
+    return endpoint_domain()
 
 
-def _headers(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+def _headers(extra: dict[str, str] | None = None) -> dict[str, str]:
     from .utils.network import runtime_headers
 
     headers = {
         "Content-Type": "application/json",
-        "User-Agent": USER_AGENT,
+        "User-Agent": APPS_USER_AGENT,
     }
     runtime = runtime_headers()
     headers.update(
@@ -55,11 +64,11 @@ def _headers(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     return headers
 
 
-def args_to_input(fn: Callable, args: tuple, kwargs: dict) -> Dict[str, Any]:
+def args_to_input(fn: Callable, args: tuple, kwargs: dict) -> dict[str, Any]:
     """map positional args onto parameter names so the job input is a dict."""
     sig = inspect.signature(fn)
     params = [n for n in sig.parameters if n not in ("self", "cls")]
-    body: Dict[str, Any] = {}
+    body: dict[str, Any] = {}
     for i, arg in enumerate(args):
         if i >= len(params):
             raise TypeError(
@@ -80,21 +89,21 @@ def args_to_input(fn: Callable, args: tuple, kwargs: dict) -> Dict[str, Any]:
 
 
 def build_job_options(
-    webhook: Optional[str] = None,
-    execution_timeout: Optional[int] = None,
-    ttl: Optional[int] = None,
-    low_priority: Optional[bool] = None,
-    s3_config: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    webhook: str | None = None,
+    execution_timeout: int | None = None,
+    ttl: int | None = None,
+    low_priority: bool | None = None,
+    s3_config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """shape per-job queue options into the wire payload.
 
     these ride alongside `input` on a queue job request, matching
     the raw data-plane api's job payload.
     """
-    options: Dict[str, Any] = {}
+    options: dict[str, Any] = {}
     if webhook is not None:
         options["webhook"] = webhook
-    policy: Dict[str, Any] = {}
+    policy: dict[str, Any] = {}
     if execution_timeout is not None:
         policy["executionTimeout"] = execution_timeout
     if ttl is not None:
@@ -108,7 +117,7 @@ def build_job_options(
     return options
 
 
-def merge_job_options(base: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
+def merge_job_options(base: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
     """combine two option sets; policy fields accumulate rather than
     overwrite so chained with_options calls compose."""
     merged = dict(base)
@@ -120,7 +129,7 @@ def merge_job_options(base: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, An
     return merged
 
 
-def unwrap_job_output(data: Dict[str, Any]) -> Any:
+def unwrap_job_output(data: dict[str, Any]) -> Any:
     """extract output from a queue response, raising on failure."""
     output = data.get("output", data)
     require_json_value(output, "queue results must be JSON-serializable")
@@ -154,34 +163,34 @@ class InvocationTarget(ABC):
 
     def build_payload(
         self, fn: Callable, spec: ResourceSpec, args: tuple, kwargs: dict
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         from .serialization import require_json_args
 
         require_json_args(fn, args, kwargs)
         return {"input": args_to_input(fn, args, kwargs)}
 
-    def unwrap(self, data: Dict[str, Any]) -> Any:
+    def unwrap(self, data: dict[str, Any]) -> Any:
         return unwrap_job_output(data)
 
     @abstractmethod
-    async def invoke(self, payload: Dict[str, Any], *, timeout: float) -> Any:
+    async def invoke(self, payload: dict[str, Any], *, timeout: float) -> Any:
         """submit and wait for the result."""
 
     @abstractmethod
-    async def submit(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+    async def submit(self, payload: dict[str, Any]) -> dict[str, Any]:
         """submit without waiting; returns the raw job data."""
 
-    async def job_status(self, job_id: str) -> Dict[str, Any]:
+    async def job_status(self, job_id: str) -> dict[str, Any]:
         """fetch the current state of a submitted job."""
         raise NotImplementedError(f"{type(self).__name__} does not support job status")
 
-    async def cancel_job(self, job_id: str) -> Dict[str, Any]:
+    async def cancel_job(self, job_id: str) -> dict[str, Any]:
         """cancel a submitted job."""
         raise NotImplementedError(
             f"{type(self).__name__} does not support job cancellation"
         )
 
-    async def retry_job(self, job_id: str) -> Dict[str, Any]:
+    async def retry_job(self, job_id: str) -> dict[str, Any]:
         """retry a failed or timed-out job."""
         raise NotImplementedError(f"{type(self).__name__} does not support job retries")
 
@@ -193,10 +202,10 @@ class InvocationTarget(ABC):
 
     async def wait(
         self,
-        job_data: Dict[str, Any],
+        job_data: dict[str, Any],
         *,
         timeout: float,
-        on_status: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_status: Callable[[dict[str, Any]], None] | None = None,
     ) -> Any:
         """wait for a submitted job to finish and return its output."""
         raise NotImplementedError(f"{type(self).__name__} does not support job polling")
@@ -215,28 +224,45 @@ RETRY_ATTEMPTS = 4
 JOB_PROPAGATION_ATTEMPTS = 7
 RETRY_BASE_DELAY = 0.5
 
+# problem-details "detail" the queue api returns when the endpoint is missing
+ENDPOINT_NOT_FOUND_DETAIL = "endpoint not found"
+
+
+def _is_endpoint_not_found(body: str) -> bool:
+    """true when a 404 body says the endpoint, not the job, is missing."""
+    try:
+        problem = json.loads(body)
+    except ValueError:
+        return False
+    return (
+        isinstance(problem, dict) and problem.get("detail") == ENDPOINT_NOT_FOUND_DETAIL
+    )
+
 
 async def _request_json(
     method: str,
     url: str,
-    headers: Dict[str, str],
+    headers: dict[str, str],
     timeout: float,
     *,
     payload: Any = None,
     app_name: str = "",
     resource_name: str = "",
     retry_not_found: bool = False,
-) -> Dict[str, Any]:
+    job_id: str | None = None,
+) -> dict[str, Any]:
     """http json call with exponential backoff on transient failures."""
     require_json_value(payload, "remote request body must be JSON-serializable")
     retry_transient = method.upper() in {"GET", "HEAD", "OPTIONS"}
 
     client_timeout = aiohttp.ClientTimeout(total=timeout)
-    last_exc: Optional[Exception] = None
+    last_exc: Exception | None = None
     attempts = (
         JOB_PROPAGATION_ATTEMPTS
         if retry_not_found
-        else RETRY_ATTEMPTS if retry_transient else 1
+        else RETRY_ATTEMPTS
+        if retry_transient
+        else 1
     )
     for attempt in range(attempts):
         if attempt:
@@ -246,24 +272,40 @@ async def _request_json(
                 async with session.request(
                     method, url, json=payload, headers=headers
                 ) as resp:
-                    if resp.status == 404:
+                    if (
+                        resp.status == 404
+                        and job_id is not None
+                        and not retry_not_found
+                    ):
+                        # a 404 on a job route means either the job id or the
+                        # endpoint is unknown; the problem body tells them
+                        # apart. retrying cannot help either case. reuse the
+                        # sanitized diagnostics.
+                        try:
+                            await raise_for_status(resp, job_id=job_id)
+                        except AppHTTPError as exc:
+                            if _is_endpoint_not_found(exc.body_excerpt):
+                                raise EndpointNotFound(
+                                    app_name, resource_name
+                                ) from None
+                            raise JobNotFound(
+                                job_id, exc.method, exc.url, exc.body_excerpt
+                            ) from None
+                    if resp.status == 404 and job_id is None:
                         last_exc = EndpointNotFound(app_name, resource_name)
                         if retry_not_found and attempt < attempts - 1:
                             continue
                         raise last_exc
-                    if resp.status in RETRYABLE_STATUSES:
-                        last_exc = aiohttp.ClientResponseError(
-                            resp.request_info,
-                            resp.history,
-                            status=resp.status,
-                            message=await resp.text(),
-                        )
-                        if not retry_transient:
-                            raise last_exc
-                        continue
-                    resp.raise_for_status()
+                    await raise_for_status(resp, job_id=job_id)
                     return await resp.json()
-        except (aiohttp.ClientConnectionError, asyncio.TimeoutError) as exc:
+        except AppHTTPError as exc:
+            if (exc.status == 404 and retry_not_found) or (
+                exc.status in RETRYABLE_STATUSES and retry_transient
+            ):
+                last_exc = exc
+                continue
+            raise
+        except (TimeoutError, aiohttp.ClientConnectionError) as exc:
             if not retry_transient:
                 raise
             last_exc = exc
@@ -273,15 +315,26 @@ async def _request_json(
     raise last_exc
 
 
+JOB_ROUTE_PREFIXES = ("status/", "stream/", "cancel/", "retry/")
+
+
+def _job_id_from_path(path: str) -> str | None:
+    """return the job id for job-scoped routes, None for endpoint routes."""
+    for prefix in JOB_ROUTE_PREFIXES:
+        if path.startswith(prefix):
+            return path[len(prefix) :]
+    return None
+
+
 async def _post_json(
     url: str,
     payload: Any,
-    headers: Dict[str, str],
+    headers: dict[str, str],
     timeout: float,
     *,
     app_name: str = "",
     resource_name: str = "",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     return await _request_json(
         "POST",
         url,
@@ -295,13 +348,14 @@ async def _post_json(
 
 async def _get_json(
     url: str,
-    headers: Dict[str, str],
+    headers: dict[str, str],
     timeout: float,
     *,
     app_name: str = "",
     resource_name: str = "",
     retry_not_found: bool = False,
-) -> Dict[str, Any]:
+    job_id: str | None = None,
+) -> dict[str, Any]:
     return await _request_json(
         "GET",
         url,
@@ -310,19 +364,20 @@ async def _get_json(
         app_name=app_name,
         resource_name=resource_name,
         retry_not_found=retry_not_found,
+        job_id=job_id,
     )
 
 
 async def _wait_terminal(
     base_url: str,
-    data: Dict[str, Any],
-    headers: Dict[str, str],
+    data: dict[str, Any],
+    headers: dict[str, str],
     timeout: float,
-    on_status: Optional[Callable[[Dict[str, Any]], None]] = None,
+    on_status: Callable[[dict[str, Any]], None] | None = None,
     *,
     app_name: str = "",
     resource_name: str = "",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """poll /status until the job reaches a terminal state.
 
     on_status receives every payload, including admission and completion,
@@ -358,6 +413,7 @@ async def _wait_terminal(
             app_name=app_name,
             resource_name=resource_name,
             retry_not_found=True,
+            job_id=job_id,
         )
         if on_status is not None:
             on_status(data)
@@ -376,7 +432,7 @@ class QueueClient:
     def __init__(
         self,
         endpoint_id: str,
-        headers: Callable[[], Dict[str, str]],
+        headers: Callable[[], dict[str, str]],
         *,
         app_name: str = "",
         resource_name: str = "",
@@ -396,7 +452,7 @@ class QueueClient:
         path: str,
         payload: Any = None,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         return await _request_json(
             method,
             f"{self.base_url}/{path}",
@@ -405,25 +461,42 @@ class QueueClient:
             payload=payload,
             app_name=self._app_name,
             resource_name=self._resource_name,
-            retry_not_found=path.startswith(
-                ("status/", "stream/", "cancel/", "retry/")
-            ),
+            retry_not_found=path.startswith("status/"),
+            job_id=_job_id_from_path(path),
         )
 
     async def run(
-        self, payload: Dict[str, Any], *, timeout: float = DEFAULT_TIMEOUT_SECONDS
-    ) -> Dict[str, Any]:
+        self, payload: dict[str, Any], *, timeout: float = DEFAULT_TIMEOUT_SECONDS
+    ) -> dict[str, Any]:
         return await self._call("POST", "run", payload, timeout)
 
     async def invoke(
         self,
-        payload: Dict[str, Any],
+        payload: dict[str, Any],
         *,
         timeout: float,
-        on_status: Optional[Callable[[Dict[str, Any]], None]] = None,
-    ) -> Dict[str, Any]:
+        on_status: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         import time
 
+        policy = payload.get("policy")
+        execution_timeout = (
+            policy.get("executionTimeout") if isinstance(policy, dict) else None
+        )
+        try:
+            if (
+                isinstance(execution_timeout, (int, float))
+                and not isinstance(execution_timeout, bool)
+                and math.isfinite(execution_timeout)
+                and execution_timeout > 0
+            ):
+                timeout = max(
+                    timeout, execution_timeout / 1000 + QUEUE_EXECUTION_HEADROOM_SECONDS
+                )
+        except OverflowError:
+            raise ValueError(
+                "execution_timeout is too large for the client timeout"
+            ) from None
         start = time.monotonic()
         # leave transport headroom for the server to return a pollable job id.
         wait_ms = int(min(90.0, max(1.0, timeout - 1.0)) * 1000)
@@ -436,13 +509,13 @@ class QueueClient:
             on_status=on_status,
         )
 
-    async def status(self, job_id: str) -> Dict[str, Any]:
+    async def status(self, job_id: str) -> dict[str, Any]:
         return await self._call("GET", f"status/{job_id}")
 
-    async def cancel(self, job_id: str) -> Dict[str, Any]:
+    async def cancel(self, job_id: str) -> dict[str, Any]:
         return await self._call("POST", f"cancel/{job_id}")
 
-    async def retry(self, job_id: str) -> Dict[str, Any]:
+    async def retry(self, job_id: str) -> dict[str, Any]:
         return await self._call("POST", f"retry/{job_id}")
 
     async def stream(self, job_id: str, *, timeout: float) -> AsyncIterator[Any]:
@@ -472,11 +545,11 @@ class QueueClient:
 
     async def wait(
         self,
-        data: Dict[str, Any],
+        data: dict[str, Any],
         *,
         timeout: float,
-        on_status: Optional[Callable[[Dict[str, Any]], None]] = None,
-    ) -> Dict[str, Any]:
+        on_status: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         return await _wait_terminal(
             self.base_url,
             data,
@@ -505,7 +578,7 @@ class QueueClient:
             ) as resp:
                 if resp.status == 404 and self._app_name:
                     raise EndpointNotFound(self._app_name, self._resource_name)
-                resp.raise_for_status()
+                await raise_for_status(resp)
                 text = await resp.text()
         try:
             result = json.loads(text)
@@ -534,7 +607,7 @@ class SentinelTarget(InvocationTarget):
             resource_name=resource_name,
         )
 
-    def _sentinel_headers(self) -> Dict[str, str]:
+    def _sentinel_headers(self) -> dict[str, str]:
         from .utils.network import validate_runtime_target
 
         validate_runtime_target(self.app_name, self.env_name)
@@ -547,21 +620,21 @@ class SentinelTarget(InvocationTarget):
         )
 
     async def invoke(
-        self, payload: Dict[str, Any], *, timeout: float = DEFAULT_TIMEOUT_SECONDS
+        self, payload: dict[str, Any], *, timeout: float = DEFAULT_TIMEOUT_SECONDS
     ) -> Any:
         data = await self._client.invoke(payload, timeout=timeout)
         return self.unwrap(data)
 
-    async def submit(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+    async def submit(self, payload: dict[str, Any]) -> dict[str, Any]:
         return await self._client.run(payload)
 
-    async def job_status(self, job_id: str) -> Dict[str, Any]:
+    async def job_status(self, job_id: str) -> dict[str, Any]:
         return await self._client.status(job_id)
 
-    async def cancel_job(self, job_id: str) -> Dict[str, Any]:
+    async def cancel_job(self, job_id: str) -> dict[str, Any]:
         return await self._client.cancel(job_id)
 
-    async def retry_job(self, job_id: str) -> Dict[str, Any]:
+    async def retry_job(self, job_id: str) -> dict[str, Any]:
         return await self._client.retry(job_id)
 
     def stream_job(
@@ -571,10 +644,10 @@ class SentinelTarget(InvocationTarget):
 
     async def wait(
         self,
-        job_data: Dict[str, Any],
+        job_data: dict[str, Any],
         *,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
-        on_status: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_status: Callable[[dict[str, Any]], None] | None = None,
     ) -> Any:
         data = await self._client.wait(job_data, timeout=timeout, on_status=on_status)
         return self.unwrap(data)
@@ -604,7 +677,7 @@ class LiveTarget(InvocationTarget):
         self,
         endpoint_id: str,
         resource_name: str = "",
-        events: Optional[object] = None,
+        events: object | None = None,
         api=None,
     ):
         self.endpoint_id = endpoint_id
@@ -612,15 +685,15 @@ class LiveTarget(InvocationTarget):
         self.events = events
         self.api = api
         self._client = QueueClient(endpoint_id, _headers)
-        self._source_target: Optional[Any] = None
+        self._source_target: Any | None = None
         self._source_resource: str = ""
-        self._source_spec: Optional[ResourceSpec] = None
+        self._source_spec: ResourceSpec | None = None
         # source hash the worker last confirmed; None forces a sync
-        self._synced_hash: Optional[str] = None
+        self._synced_hash: str | None = None
         self._sync_lock = asyncio.Lock()
 
     def attach_source(
-        self, target: Any, resource: str, spec: Optional[ResourceSpec] = None
+        self, target: Any, resource: str, spec: ResourceSpec | None = None
     ) -> None:
         """register the object whose module backs this api resource.
 
@@ -647,7 +720,7 @@ class LiveTarget(InvocationTarget):
             if digest == self._synced_hash:
                 return
             url = f"https://{self.endpoint_id}.{_lb_domain()}/_runpod/sync"
-            payload: Dict[str, Any] = {
+            payload: dict[str, Any] = {
                 "source": source,
                 "resource": self._source_resource,
             }
@@ -659,7 +732,7 @@ class LiveTarget(InvocationTarget):
 
     def build_payload(
         self, fn: Callable, spec: ResourceSpec, args: tuple, kwargs: dict
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         from .serialization import get_function_source, require_json_args
 
         # queue arguments are plain json, the same contract deployed
@@ -678,7 +751,7 @@ class LiveTarget(InvocationTarget):
         )
         return {"input": request.to_input()}
 
-    def unwrap(self, data: Dict[str, Any]) -> Any:
+    def unwrap(self, data: dict[str, Any]) -> Any:
         output = unwrap_job_output(data)
         # the live handler is a generator handler, so job output is an
         # aggregated list: one plain response for normal functions,
@@ -714,7 +787,7 @@ class LiveTarget(InvocationTarget):
         )
 
     async def invoke(
-        self, payload: Dict[str, Any], *, timeout: float = DEFAULT_TIMEOUT_SECONDS
+        self, payload: dict[str, Any], *, timeout: float = DEFAULT_TIMEOUT_SECONDS
     ) -> Any:
         import time
 
@@ -749,16 +822,16 @@ class LiveTarget(InvocationTarget):
         )
         return result
 
-    async def submit(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+    async def submit(self, payload: dict[str, Any]) -> dict[str, Any]:
         return await self._client.run(payload)
 
-    async def job_status(self, job_id: str) -> Dict[str, Any]:
+    async def job_status(self, job_id: str) -> dict[str, Any]:
         return await self._client.status(job_id)
 
-    async def cancel_job(self, job_id: str) -> Dict[str, Any]:
+    async def cancel_job(self, job_id: str) -> dict[str, Any]:
         return await self._client.cancel(job_id)
 
-    async def retry_job(self, job_id: str) -> Dict[str, Any]:
+    async def retry_job(self, job_id: str) -> dict[str, Any]:
         return await self._client.retry(job_id)
 
     async def stream_job(
@@ -766,15 +839,19 @@ class LiveTarget(InvocationTarget):
     ) -> AsyncIterator[Any]:
         # live workers stream serialized chunk envelopes through the
         # same /stream route deployed workers use
-        async for chunk in self._client.stream(job_id, timeout=timeout):
-            yield self._unwrap_response(chunk)
+        stream = self._client.stream(job_id, timeout=timeout)
+        try:
+            async for chunk in stream:
+                yield self._unwrap_response(chunk)
+        finally:
+            await close_iterator(stream)
 
     async def wait(
         self,
-        job_data: Dict[str, Any],
+        job_data: dict[str, Any],
         *,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
-        on_status: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_status: Callable[[dict[str, Any]], None] | None = None,
     ) -> Any:
         data = await self._client.wait(job_data, timeout=timeout, on_status=on_status)
         return self.unwrap(data)
@@ -812,7 +889,7 @@ class LiveTarget(InvocationTarget):
         return result
 
 
-def _validate_task_payload(payload: Dict[str, Any]) -> None:
+def _validate_task_payload(payload: dict[str, Any]) -> None:
     message = "tasks accept only JSON args and kwargs"
     if (
         not isinstance(payload, dict)
@@ -833,7 +910,7 @@ class _TaskTarget(InvocationTarget):
         raise NotImplementedError
 
     async def invoke(
-        self, payload: Dict[str, Any], *, timeout: Optional[float] = None
+        self, payload: dict[str, Any], *, timeout: float | None = None
     ) -> Any:
         import time
 
@@ -891,7 +968,7 @@ class _TaskTarget(InvocationTarget):
         )
         return result
 
-    async def submit(self, payload: Dict[str, Any]) -> Any:
+    async def submit(self, payload: dict[str, Any]) -> Any:
         from .tasks import TaskJob, finish_cleanup
 
         execution = self._execution(payload)
@@ -918,9 +995,9 @@ class PodTarget(_TaskTarget):
         self,
         spec: ResourceSpec,
         fn: Callable,
-        events: Optional[object] = None,
+        events: object | None = None,
         *,
-        specs: Optional[List[ResourceSpec]] = None,
+        specs: list[ResourceSpec] | None = None,
     ):
         self.spec = spec
         self.fn = fn
@@ -936,7 +1013,7 @@ class PodTarget(_TaskTarget):
 
     def build_payload(
         self, fn: Callable, spec: ResourceSpec, args: tuple, kwargs: dict
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         from .serialization import get_function_source
 
         _validate_task_payload({"args": list(args), "kwargs": kwargs})

@@ -275,13 +275,15 @@ class TestPollResult:
             httpd.server_close()
 
     def test_persistent_404_raises(self):
-        import aiohttp
+        from runpod.apps import AppHTTPError
 
         httpd, hits = self._server([(404, {"error": "not found"})])
         try:
             url = f"http://127.0.0.1:{httpd.server_port}"
-            with pytest.raises(aiohttp.ClientResponseError):
+            with pytest.raises(AppHTTPError) as raised:
                 self._poll(url)
+            assert raised.value.status == 404
+            assert raised.value.body_excerpt == '{"error": "not found"}'
             assert hits["count"] == 6
         finally:
             httpd.shutdown()
@@ -450,7 +452,7 @@ class TestTaskExecutionLifecycle:
             await execution.terminate()
         assert execution.pod_id == "pod-9"
         await execution.terminate()
-        assert execution.pod_id is None
+        assert execution.pod_id == "pod-9"
 
     async def test_terminate_noop_without_pod(self):
         from runpod.apps.tasks import TaskExecution
@@ -547,7 +549,7 @@ class TestTaskJob:
             side_effect=[None, {"success": True, "json_result": 9}]
         )
         with patch("runpod.apps.tasks.asyncio.sleep", AsyncMock()):
-            result = await job.wait()
+            result = await job.wait.aio()
         assert result == 9
         execution.terminate.assert_awaited_once()
 
@@ -556,7 +558,7 @@ class TestTaskJob:
         execution.poll_result = AsyncMock(
             return_value={"success": True, "json_result": 9}
         )
-        assert await job.wait(timeout=60) == 9
+        assert await job.wait.aio(timeout=60) == 9
         execution.set_timeout.assert_awaited_once_with(60)
         execution.terminate.assert_awaited_once()
 
@@ -564,7 +566,7 @@ class TestTaskJob:
         job, execution = self._job()
         execution.set_timeout = AsyncMock(side_effect=RuntimeError("unsupported"))
         with pytest.raises(RuntimeError, match="unsupported"):
-            await job.wait(timeout=60)
+            await job.wait.aio(timeout=60)
         execution.poll_result.assert_not_called()
         execution.terminate.assert_awaited_once()
 
@@ -583,9 +585,9 @@ class TestTaskJob:
         execution.set_timeout = AsyncMock()
         job = TaskJob(execution)
         with pytest.raises(TimeoutError):
-            await job.wait(timeout=0)
+            await job.wait.aio(timeout=0)
         assert not pods
-        assert job.pod_id is None
+        assert job.pod_id == "pod-9"
         execution.set_timeout.assert_awaited_once_with(0)
 
     @pytest.mark.parametrize(
@@ -596,7 +598,7 @@ class TestTaskJob:
         job, execution = self._job()
         execution.poll_result = AsyncMock(side_effect=failure)
         with pytest.raises(type(failure)):
-            await job.wait()
+            await job.wait.aio()
         execution.terminate.assert_awaited_once()
 
     async def test_failed_result_terminates_pod(self):
@@ -605,7 +607,7 @@ class TestTaskJob:
             return_value={"success": False, "error": "task failed"}
         )
         with pytest.raises(RemoteExecutionError, match="task failed"):
-            await job.wait()
+            await job.wait.aio()
         execution.terminate.assert_awaited_once()
 
     async def test_wait_after_done_returns_cached(self):
@@ -613,13 +615,13 @@ class TestTaskJob:
         execution.poll_result = AsyncMock(
             return_value={"success": True, "json_result": 9}
         )
-        assert await job.wait() == 9
-        assert await job.wait() == 9
+        assert await job.wait.aio() == 9
+        assert await job.wait.aio() == 9
         assert execution.poll_result.await_count == 1
 
     async def test_cancel_terminates(self):
         job, execution = self._job()
-        await job.cancel()
+        await job.cancel.aio()
         execution.terminate.assert_awaited_once()
         assert job._done
 
@@ -656,7 +658,7 @@ class TestSpawnCleanup:
             with pytest.raises(type(failure)):
                 await PodTarget(spec, lambda: None).submit({})
         assert not pods
-        assert execution.pod_id is None
+        assert execution.pod_id == "pod-9"
 
 
 class TestCancellationCleanup:
@@ -714,6 +716,13 @@ class TestCancellationCleanup:
         execution.pod_id = "pod-recoverable"
         execution.poll_result = AsyncMock(side_effect=failure)
         with pytest.raises(ValueError) as caught:
-            await TaskJob(execution).wait()
+            await TaskJob(execution).wait.aio()
         assert caught.value is failure
         assert execution.pod_id == "pod-recoverable"
+
+
+def test_proxy_url_honors_proxy_domain_override(monkeypatch):
+    from runpod.apps.tasks import TASK_PORT, _proxy_url
+
+    monkeypatch.setenv("RUNPOD_PROXY_DOMAIN", "proxy.example.test")
+    assert _proxy_url("pod1") == f"https://pod1-{TASK_PORT}.proxy.example.test"

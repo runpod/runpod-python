@@ -6,7 +6,7 @@ import os
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import format_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock
@@ -53,8 +53,8 @@ def test_retry_after_seconds(value, expected):
 
 def test_retry_after_http_date(monkeypatch):
     monkeypatch.setattr(_rate_limit.time, "time", lambda: 100)
-    future = format_datetime(datetime.fromtimestamp(105, timezone.utc), usegmt=True)
-    past = format_datetime(datetime.fromtimestamp(90, timezone.utc), usegmt=True)
+    future = format_datetime(datetime.fromtimestamp(105, UTC), usegmt=True)
+    past = format_datetime(datetime.fromtimestamp(90, UTC), usegmt=True)
     assert _rate_limit._retry_after(future) == 5
     assert _rate_limit._retry_after(past) == 0
 

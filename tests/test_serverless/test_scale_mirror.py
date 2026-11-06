@@ -24,8 +24,9 @@ def test_occupancy_counts_single_in_flight_job():
 def test_run_worker_attaches_one_shared_mirror():
     """run_worker attaches one mirror to JobsProgress and passes the same
     instance to the ping process."""
-    import runpod.serverless.worker as worker_mod
     from unittest.mock import MagicMock, patch
+
+    import runpod.serverless.worker as worker_mod
 
     captured = {}
 
@@ -37,7 +38,7 @@ def test_run_worker_attaches_one_shared_mirror():
     def fake_start_ping(mirror=None, test=False):
         captured["ping_mirror"] = mirror
 
-    with patch.object(worker_mod, "run_fitness_checks", return_value=None), \
+    with patch.object(worker_mod, "run_fitness_checks", new=MagicMock(return_value=None)), \
          patch("asyncio.run", lambda *a, **k: None), \
          patch.object(worker_mod.heartbeat, "start_ping", side_effect=fake_start_ping), \
          patch.object(worker_mod.rp_scale, "JobScaler", side_effect=fake_job_scaler):

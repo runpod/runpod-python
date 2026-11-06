@@ -2,13 +2,14 @@
 
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import aiohttp
 import click
 
 from runpod.api.ctl_commands import _path_segment
 from runpod.api.rest import run_rest_request
+from runpod.apps.errors import AppHTTPError
 from runpod.apps.logs import stream_pod_logs
 from runpod.rp_cli import console as ui
 from runpod.rp_cli.api import api_errors
@@ -21,7 +22,7 @@ RECONNECT_SECONDS = 1
 async def _show_logs(
     pod_id, endpoint_id, worker_ids, follow, source, tail, since, as_json
 ):
-    started = datetime.now(timezone.utc)
+    started = datetime.now(UTC)
     records = []
     tasks = {}
     width = 0
@@ -64,12 +65,12 @@ async def _show_logs(
                         return
                     else:
                         records.append((worker, event))
-            except aiohttp.ClientResponseError as exc:
+            except (AppHTTPError, aiohttp.ClientResponseError) as exc:
                 if endpoint_id and exc.status == 404:
                     return
                 if not follow or not (exc.status == 429 or 500 <= exc.status < 600):
                     raise
-            except (aiohttp.ClientConnectionError, asyncio.TimeoutError):
+            except (TimeoutError, aiohttp.ClientConnectionError):
                 if not follow:
                     raise
             finally:
@@ -153,5 +154,5 @@ def show_logs(
             )
     except KeyboardInterrupt:
         return
-    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+    except (TimeoutError, AppHTTPError, aiohttp.ClientError) as exc:
         raise click.ClickException(str(exc)) from exc

@@ -1,8 +1,8 @@
 """Tests for the API wrapper commands."""
 
 from copy import deepcopy
-from urllib.parse import unquote
 from unittest.mock import patch
+from urllib.parse import unquote
 
 import pytest
 
@@ -49,7 +49,11 @@ def test_get_gpus_unwraps_response():
     ) as request:
         assert ctl_commands.get_gpus(api_key="key") == gpus
 
-    request.assert_called_once_with("GET", "/v2/catalog/gpus", api_key="key")
+    from runpod.user_agent import USER_AGENT
+
+    request.assert_called_once_with(
+        "GET", "/v2/catalog/gpus", api_key="key", user_agent=USER_AGENT
+    )
 
 
 def test_get_gpu_requests_pod_availability():
@@ -90,12 +94,13 @@ def test_get_gpu_propagates_other_api_errors():
 def test_get_pods_unwraps_response():
     pods = [{"id": "pod"}]
     with patch(
-        "runpod.api.ctl_commands.run_rest_request",
+        "runpod.api.rest.run_rest_request",
         return_value={"pods": pods, "pagination": {"hasNextPage": False}},
     ) as request:
         assert ctl_commands.get_pods(api_key="key") == pods
 
-    request.assert_called_once_with("GET", "/v2/pods", api_key="key", params={})
+    assert request.call_args.args == ("GET", "/v2/pods")
+    assert request.call_args.kwargs["api_key"] == "key"
 
 
 def test_get_pod_escapes_id():
@@ -297,7 +302,9 @@ def test_create_pod_validates_image_and_cloud():
         ({"min_upload": 100}, "min_upload"),
     ],
 )
-def test_create_gpu_pod_rejects_unsupported_constraints(template_backend, kwargs, field):
+def test_create_gpu_pod_rejects_unsupported_constraints(
+    template_backend, kwargs, field
+):
     with pytest.raises(ValueError, match=field):
         ctl_commands.create_pod("pod", "image", gpu_type_id="NVIDIA A100", **kwargs)
 
@@ -343,12 +350,12 @@ def test_create_template_persistent_storage_boundary(
 def test_get_endpoints_unwraps_response():
     endpoints = [{"id": "endpoint"}]
     with patch(
-        "runpod.api.ctl_commands.run_rest_request",
+        "runpod.api.rest.run_rest_request",
         return_value={"endpoints": endpoints, "pagination": {"hasNextPage": False}},
     ) as request:
         assert ctl_commands.get_endpoints() == endpoints
 
-    request.assert_called_once_with("GET", "/v2/serverless", api_key=None, params={})
+    assert request.call_args.args == ("GET", "/v2/serverless")
 
 
 @pytest.fixture

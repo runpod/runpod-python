@@ -9,7 +9,7 @@
 [![CI | Unit Tests](https://github.com/runpod/runpod-python/actions/workflows/CI-pytests.yml/badge.svg)](https://github.com/runpod/runpod-python/actions/workflows/CI-pytests.yml)
 [![License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
-[Documentation](https://docs.runpod.io) • [Examples](examples/apps) • [Discord](https://discord.gg/pJ3P2DbUUq)
+[Documentation](https://docs.runpod.io) • [Examples](examples) • [Discord](https://discord.gg/pJ3P2DbUUq)
 
 </div>
 
@@ -24,7 +24,7 @@ pip install runpod    # or: uv add runpod
 rp login              # authenticate once
 ```
 
-Requires Python 3.10+. Installing the package also installs the `rp` CLI.
+Requires Python 3.11+. Installing the package also installs the `rp` CLI.
 
 ## Example
 
@@ -34,7 +34,7 @@ from runpod import App, Model, NetworkVolume, Secret
 
 app = App("inference")
 
-models = NetworkVolume("models", size=100)
+checkpoints = NetworkVolume("checkpoints", size=100)
 llama = Model("meta-llama/Llama-3.1-8B-Instruct")
 
 
@@ -44,7 +44,6 @@ llama = Model("meta-llama/Llama-3.1-8B-Instruct")
     gpu="H100",
     workers=(0, 3),
     dependencies=["vllm"],
-    mounts={"/runpod-volume": models},
     model=llama,
     env={"HF_TOKEN": Secret("hf-token")},
 )
@@ -52,26 +51,45 @@ def chat(prompt: str):
     import vllm
 
     llm = vllm.LLM(model=str(llama.path))   # weights already on disk
-    return llm.generate(prompt)
+    result = llm.generate([prompt])[0]
+    return result.outputs[0].text           # results must be JSON values
 
 
 # one ephemeral pod per call: provisions, runs to completion, terminates
-@app.task(gpu="H100", gpu_count=2, mounts={"/models": models})
+@app.task(gpu="H100", mounts={"/checkpoints": checkpoints})
 def finetune(steps: int = 1000):
-    ...
-    return {"loss": final_loss}
+    if steps < 1:
+        raise ValueError("steps must be a positive integer")
+
+    import torch
+
+    model = torch.nn.Linear(1, 1).cuda()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.05)
+    x = torch.randn(1024, 1, device="cuda")
+    y = 3 * x + 1
+    for _ in range(steps):
+        loss = ((model(x) - y) ** 2).mean()
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+    torch.save(model.state_dict(), checkpoints.path / "model.pt")
+    return {"loss": loss.item()}
 
 
 @runpod.local_entrypoint
 def main():
     print(chat.remote("why is the sky blue?"))   # blocks for the result
-    job = finetune.spawn(steps=500)              # fire and forget -> Job
+    print(finetune.remote(steps=500))            # pod terminates on return
 ```
 
 ```bash
+rp secret add hf-token  # store your Hugging Face token once
 rp flash dev main.py    # live dev session: edit, re-run, logs stream back
 rp flash deploy         # deploy production endpoints
 ```
+
+Recurring schedules are not supported by `runpod.apps`. For periodic jobs, use
+an external scheduler to invoke a deployed queue function with `.spawn()`.
 
 ## Contributing
 
@@ -83,18 +101,6 @@ cd runpod-python
 make setup
 make test
 ```
-
-## Remote values
-
-Queue and task calls use finite JSON-compatible arguments, return values,
-and stream chunks. JSON conversion turns tuples into lists and supported
-dictionary keys into strings, including in same-worker remote calls.
-Bytes, custom objects, circular references, and non-finite numbers produce
-explicit errors. `.local()` remains a direct Python call.
-
-Successful function responses contain `json_result`, including for a null
-return value. SDK and worker runtimes share the JSON protocol validators;
-use compatible package releases when building worker images.
 
 ## ⚡ | Serverless Worker (SDK)
 

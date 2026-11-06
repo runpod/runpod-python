@@ -20,25 +20,25 @@ with the resource:
 
 import asyncio
 import inspect
+import sys
+import typing
+from collections.abc import AsyncIterator, Callable
+from types import SimpleNamespace
 from typing import (
     TYPE_CHECKING,
     Any,
-    AsyncIterator,
-    Callable,
-    Dict,
-    List,
-    Optional,
-    Type,
+    get_args,
+    get_origin,
+    get_type_hints,
 )
 
 from .._serialization import normalize_json
 from .context import Context, block, current_context
 from .discovery_state import DiscoveryInvocationError, in_discovery
 from .errors import InvalidResourceError
-from .invoker import Invoker, StreamInvoker
+from .invoker import Invoker, StreamInvoker, close_iterator
 from .job import Job
 from .markers import INIT_ATTR, is_init, route_of
-from .schedule import SCHEDULE_ATTR
 from .spec import ResourceKind, ResourceSpec, RouteSpec
 
 if TYPE_CHECKING:
@@ -54,17 +54,18 @@ class FunctionHandle:
         fn: Callable,
         spec: ResourceSpec,
     ):
+        if inspect.isclass(fn):
+            raise InvalidResourceError(
+                f"@app.{spec.kind.value} does not support class target '{fn.__name__}'. "
+                "Decorate a function and use @function.init for worker startup "
+                "initialization."
+            )
         self._app = app
         self._fn = fn
         self.spec = spec
-        self._init_fn: Optional[Callable] = None
+        self._init_fn: Callable | None = None
         # per-job options merged into the run payload; set by with_options
-        self._job_options: Dict[str, Any] = {}
-
-        # adopt a schedule stamped by @schedule below the app decorator
-        stamped = getattr(fn, SCHEDULE_ATTR, None)
-        if stamped and not spec.schedule:
-            spec.schedule = stamped
+        self._job_options: dict[str, Any] = {}
 
         self.remote = Invoker(self._remote_async, sync_factory=self._remote_sync)
         self.stream = StreamInvoker(self._stream_async)
@@ -78,11 +79,11 @@ class FunctionHandle:
     def with_options(
         self,
         *,
-        webhook: Optional[str] = None,
-        execution_timeout: Optional[int] = None,
-        ttl: Optional[int] = None,
-        low_priority: Optional[bool] = None,
-        s3_config: Optional[Dict[str, Any]] = None,
+        webhook: str | None = None,
+        execution_timeout: int | None = None,
+        ttl: int | None = None,
+        low_priority: bool | None = None,
+        s3_config: dict[str, Any] | None = None,
     ) -> "FunctionHandle":
         """bind per-job options for the next call, returning a new handle.
 
@@ -186,19 +187,26 @@ class FunctionHandle:
         if ctx is Context.WORKER and self._is_current_worker():
             args, kwargs = self._json_value([args, kwargs])
             gen = self._fn(*args, **kwargs)
-            if inspect.isasyncgen(gen):
-                async for chunk in gen:
-                    yield self._json_value(chunk)
-            else:
-                for chunk in gen:
-                    yield self._json_value(chunk)
+            try:
+                if inspect.isasyncgen(gen):
+                    async for chunk in gen:
+                        yield self._json_value(chunk)
+                else:
+                    for chunk in gen:
+                        yield self._json_value(chunk)
+            finally:
+                await close_iterator(gen)
             return
 
         target = await self._app._resolve(self.spec)
         payload = target.build_payload(self._fn, self.spec, args, kwargs)
         data = await target.submit(self._apply_options(payload))
-        async for chunk in target.stream_job(data["id"]):
-            yield chunk
+        stream = target.stream_job(data["id"])
+        try:
+            async for chunk in stream:
+                yield chunk
+        finally:
+            await close_iterator(stream)
 
     def _guard_generator(self) -> None:
         if self.spec.kind is ResourceKind.TASK:
@@ -214,7 +222,7 @@ class FunctionHandle:
                 f"use .remote(...) instead"
             )
 
-    def _apply_options(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def _apply_options(self, payload: dict[str, Any]) -> dict[str, Any]:
         if not self._job_options:
             return payload
         return {**payload, **self._job_options}
@@ -307,6 +315,86 @@ class _RouteCaller:
         return await target.request(self._method, path, body, **kwargs)
 
 
+def _validate_native_route(cls: type, name: str, method: str, path: str) -> None:
+    member = inspect.getattr_static(cls, name)
+    guidance = (
+        f"native API route {method} {path} ({cls.__name__}.{name}): "
+        "use an instance method with no arguments after self, or one required "
+        "positional JSON-object argument for POST/PUT/PATCH/DELETE. "
+        "The body annotation must be omitted, dict, typing.Dict, Any, "
+        "dict[str, Any], or typing.Dict[str, Any]. "
+        "Use an @app.api FastAPI factory for typed path/query parameters "
+        "or body schemas."
+    )
+    if not inspect.isfunction(member):
+        raise InvalidResourceError(guidance)
+
+    member = inspect.unwrap(member)
+    annotate = getattr(member, "__annotate__", None)
+    if sys.version_info >= (3, 14) and annotate is not None:
+        from annotationlib import Format
+
+        signature = inspect.signature(member, annotation_format=Format.STRING)
+    else:
+        signature = inspect.signature(member)
+    parameters = list(signature.parameters.values())
+    positional = (
+        inspect.Parameter.POSITIONAL_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    )
+    if not parameters or parameters[0].kind not in positional:
+        raise InvalidResourceError(guidance)
+    parameters = parameters[1:]
+    if len(parameters) > (0 if method == "GET" else 1):
+        raise InvalidResourceError(guidance)
+    if not parameters:
+        return
+
+    body = parameters[0]
+    if body.kind not in positional or body.default is not inspect.Parameter.empty:
+        raise InvalidResourceError(guidance)
+    annotation = body.annotation
+    if isinstance(annotation, str):
+        localns = dict(vars(cls))
+        if inspect.isfunction(annotate):
+            for variable, cell in zip(
+                annotate.__code__.co_freevars,
+                annotate.__closure__ or (),
+                strict=True,
+            ):
+                try:
+                    localns[variable] = cell.cell_contents
+                except ValueError:
+                    continue
+        try:
+            annotation = get_type_hints(
+                SimpleNamespace(__annotations__={body.name: annotation}),
+                globalns=member.__globals__,
+                localns=localns,
+                include_extras=True,
+            )[body.name]
+        except (NameError, TypeError, SyntaxError, AttributeError):
+            annotation = None
+    valid_annotation = annotation in (
+        inspect.Parameter.empty,
+        dict,
+        typing.Dict,  # noqa: UP006 - accepted at runtime, not an annotation
+        Any,
+    ) or (
+        get_origin(annotation) is dict and get_args(annotation) == (str, Any)
+    )
+    if not valid_annotation:
+        annotation_label = (
+            body.annotation
+            if isinstance(body.annotation, str)
+            else inspect.formatannotation(body.annotation)
+        )
+        raise InvalidResourceError(
+            f"body argument {body.name!r} has unsupported annotation "
+            f"{annotation_label}. {guidance}"
+        )
+
+
 class ApiHandle:
     """handle for @app.api classes and asgi factories.
 
@@ -318,9 +406,9 @@ class ApiHandle:
     def __init__(self, app: "App", target: Any, spec: ResourceSpec):
         self._app = app
         self.spec = spec
-        self._cls: Optional[Type] = None
-        self._asgi_factory: Optional[Callable] = None
-        self._init_name: Optional[str] = None
+        self._cls: type | None = None
+        self._asgi_factory: Callable | None = None
+        self._init_name: str | None = None
 
         if inspect.isclass(target):
             self._cls = target
@@ -344,13 +432,14 @@ class ApiHandle:
         self.__doc__ = getattr(target, "__doc__", None)
         self.__wrapped__ = target
 
-    def _collect_routes(self, cls: Type) -> None:
-        seen: Dict[tuple, str] = {}
-        routes: List[RouteSpec] = []
-        for name, member in inspect.getmembers(cls, callable):
-            route = route_of(member)
+    def _collect_routes(self, cls: type) -> None:
+        seen: dict[tuple, str] = {}
+        routes: list[RouteSpec] = []
+        for name, member in inspect.getmembers(cls):
+            route = route_of(member) or route_of(inspect.getattr_static(cls, name))
             if route is not None:
                 method, path = route
+                _validate_native_route(cls, name, method, path)
                 if (method, path) in seen:
                     raise InvalidResourceError(
                         f"duplicate route {method} {path} on {cls.__name__}: "

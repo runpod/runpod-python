@@ -58,7 +58,7 @@ class TestVolumeRef:
     def test_unmounted_volume_has_no_conventional_path(self, monkeypatch):
         monkeypatch.setenv("RUNPOD_ENDPOINT_ID", "ep-1")
         with pytest.raises(VolumeError):
-            NetworkVolume("models").path
+            _ = NetworkVolume("models").path
 
     def test_kind_and_resolved_id_bind_to_actual_files(self, tmp_path):
         network_path = tmp_path / "network"
@@ -105,9 +105,9 @@ class TestVolumeRef:
             ]
         )
         with pytest.raises(VolumeError):
-            NetworkVolume("models").path
+            _ = NetworkVolume("models").path
         with pytest.raises(VolumeError):
-            NetworkVolume("nv-1").path
+            _ = NetworkVolume("nv-1").path
 
     def test_path_binds_from_env_when_runtime_did_not(self, monkeypatch):
         # runtime images released before the mounts hook never call
@@ -139,13 +139,13 @@ class TestVolumeRef:
         )
         # clean_mounts already configured an empty set, as the runtime does
         with pytest.raises(VolumeError, match="not mounted"):
-            NetworkVolume("models").path
+            _ = NetworkVolume("models").path
 
     def test_malformed_mounts_env_raises(self, monkeypatch):
         monkeypatch.setattr("runpod.apps.volume._mounts_configured", False)
         monkeypatch.setenv("RUNPOD_MOUNTS", "{not json")
         with pytest.raises(VolumeError, match="valid JSON"):
-            NetworkVolume("models").path
+            _ = NetworkVolume("models").path
 
     def test_invalid_configuration_does_not_partially_publish(self, tmp_path):
         (tmp_path / "model").write_text("retained")
@@ -161,7 +161,7 @@ class TestVolumeRef:
         assert (NetworkVolume("models").path / "model").read_text() == "retained"
         _configure_mounts([])
         with pytest.raises(VolumeError):
-            NetworkVolume("models").path
+            _ = NetworkVolume("models").path
 
     @pytest.mark.parametrize("volume_type", [NetworkVolume, GlobalVolume])
     def test_empty_reference_raises(self, volume_type):
@@ -317,6 +317,22 @@ class TestVolumeResolver:
         )
         assert resolved == {"id": "nv-new", "dataCenterId": "EU-RO-1"}
 
+    async def test_unlisted_volume_pin_uses_catalog(self):
+        api = _api(
+            created={"id": "nv-new", "name": "models", "size": 50, "dataCenter": "XX-TEST-1"}
+        )
+        api.network_volume_datacenters.return_value = {"EU-RO-1", "XX-TEST-1"}
+        spec = ResourceSpec(
+            kind=ResourceKind.TASK, name="r", gpu=None, datacenter="XX-TEST-1"
+        )
+        resolved = await VolumeResolver(api).resolve(
+            NetworkVolume("models", datacenter="XX-TEST-1"), [spec]
+        )
+        assert resolved == {"id": "nv-new", "dataCenterId": "XX-TEST-1"}
+        api.create_network_volume.assert_awaited_once_with(
+            name="models", size=50, data_center_id="XX-TEST-1"
+        )
+
     async def test_unsupported_explicit_pin_never_relocates(self):
         api = _api()
         api.network_volume_datacenters.return_value = {"EU-RO-1"}
@@ -447,4 +463,4 @@ class TestEndpointMounts:
         env = {entry["key"]: entry["value"] for entry in payload["template"]["env"]}
         _configure_mounts(json.loads(env["RUNPOD_MOUNTS"]))
         with pytest.raises(VolumeError):
-            NetworkVolume("models").path
+            _ = NetworkVolume("models").path

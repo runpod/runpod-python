@@ -4,9 +4,10 @@ import asyncio
 import json as json_module
 import os
 import time
+from collections.abc import Mapping
 from concurrent.futures import Future
 from contextlib import nullcontext
-from typing import Any, Mapping, Optional
+from typing import Any
 
 import aiohttp
 import requests
@@ -22,7 +23,7 @@ HTTP_STATUS_UNAUTHORIZED = 401
 HTTP_STATUS_NOT_FOUND = 404
 
 
-def _resolve_api_key(api_key: Optional[str]) -> str:
+def _resolve_api_key(api_key: str | None) -> str:
     from runpod import (  # pylint: disable=import-outside-toplevel,cyclic-import
         api_key as global_api_key,
     )
@@ -52,7 +53,7 @@ def _raise_for_error(
     method: str,
     path: str,
     text: str = "",
-    retry_after: Optional[float] = None,
+    retry_after: float | None = None,
 ) -> None:
     if status_code == HTTP_STATUS_UNAUTHORIZED:
         raise error.AuthenticationError(
@@ -92,13 +93,14 @@ def run_rest_request(
     method: str,
     path: str,
     *,
-    api_key: Optional[str] = None,
-    params: Optional[Mapping[str, Any]] = None,
-    json: Optional[Mapping[str, Any]] = None,
+    api_key: str | None = None,
+    params: Mapping[str, Any] | None = None,
+    json: Mapping[str, Any] | None = None,
     timeout: float = 30,
     max_retries: int = 3,
     max_rate_limit_wait: float = 60,
-) -> Optional[dict[str, Any]]:
+    user_agent: str = USER_AGENT,
+) -> dict[str, Any] | None:
     """Send a REST request with bounded 429 retries and shared quota waits.
 
     ``timeout`` applies to each HTTP attempt. ``max_rate_limit_wait`` bounds
@@ -109,6 +111,7 @@ def run_rest_request(
     key = _resolve_api_key(api_key)
     url = _build_url(path)
     headers = _build_headers(key)
+    headers["User-Agent"] = user_agent
     budget = _RetryBudget(max_retries, max_rate_limit_wait, f"{method.upper()} {path}")
     with rate_limits.bucket(url, key) as bucket:
         for attempt in range(max_retries + 1):
@@ -160,14 +163,15 @@ async def run_rest_request_async(
     method: str,
     path: str,
     *,
-    api_key: Optional[str] = None,
-    params: Optional[Mapping[str, Any]] = None,
-    json: Optional[Mapping[str, Any]] = None,
+    api_key: str | None = None,
+    params: Mapping[str, Any] | None = None,
+    json: Mapping[str, Any] | None = None,
     timeout: float = 30,
     max_retries: int = 3,
     max_rate_limit_wait: float = 60,
-    session: Optional[aiohttp.ClientSession] = None,
-) -> Optional[dict[str, Any]]:
+    session: aiohttp.ClientSession | None = None,
+    user_agent: str = USER_AGENT,
+) -> dict[str, Any] | None:
     """Send a REST request with cancellable quota waits and bounded 429 retries.
 
     ``timeout`` applies to each HTTP attempt. ``max_rate_limit_wait`` bounds
@@ -178,6 +182,7 @@ async def run_rest_request_async(
     key = _resolve_api_key(api_key)
     url = _build_url(path)
     headers = _build_headers(key)
+    headers["User-Agent"] = user_agent
     budget = _RetryBudget(max_retries, max_rate_limit_wait, f"{method.upper()} {path}")
     client_timeout = aiohttp.ClientTimeout(total=timeout)
     context = nullcontext(session) if session is not None else aiohttp.ClientSession()
@@ -228,52 +233,99 @@ async def run_rest_request_async(
                     bucket.release()
 
 
+class _CursorPagination:
+    def __init__(
+        self,
+        path: str,
+        collection: str,
+        params: Mapping[str, Any] | None = None,
+    ):
+        self.params = dict(params or {})
+        self.records: list[dict[str, Any]] = []
+        self._collection = collection
+        self._query = f"GET {path}"
+        self._seen_cursors: set[str] = set()
+
+    def add_page(self, data: Any) -> bool:
+        page = data.get(self._collection) if isinstance(data, dict) else None
+        if not isinstance(page, list) or any(
+            not isinstance(record, dict) for record in page
+        ):
+            raise error.QueryError(
+                f"invalid {self._collection} list response", self._query
+            )
+        pagination = data.get("pagination")
+        if not isinstance(pagination, dict) or not isinstance(
+            pagination.get("hasNextPage"), bool
+        ):
+            raise error.QueryError(
+                f"invalid {self._collection} pagination response", self._query
+            )
+        self.records.extend(page)
+        if not pagination["hasNextPage"]:
+            return False
+        cursor = pagination.get("nextCursor")
+        if not isinstance(cursor, str) or not cursor:
+            raise error.QueryError(
+                f"{self._collection} pagination is missing a valid nextCursor",
+                self._query,
+            )
+        if cursor in self._seen_cursors:
+            raise error.QueryError(
+                f"{self._collection} pagination repeated a cursor", self._query
+            )
+        self._seen_cursors.add(cursor)
+        self.params = {**self.params, "cursor": cursor}
+        return True
+
+
+def run_rest_paginated_request(
+    path: str,
+    collection: str,
+    *,
+    api_key: str | None = None,
+    params: Mapping[str, Any] | None = None,
+    user_agent: str = USER_AGENT,
+) -> list[dict[str, Any]]:
+    """read all cursor pages with the synchronous REST transport."""
+    pagination = _CursorPagination(path, collection, params)
+    while True:
+        data = run_rest_request(
+            "GET",
+            path,
+            api_key=api_key,
+            params=pagination.params,
+            user_agent=user_agent,
+        )
+        if not pagination.add_page(data):
+            return pagination.records
+
+
 async def run_rest_paginated_request_async(
     path: str,
     collection: str,
     *,
-    api_key: Optional[str] = None,
+    api_key: str | None = None,
+    user_agent: str = USER_AGENT,
 ) -> list[dict[str, Any]]:
     """read all cursor pages with one session and four transport attempts per page."""
-    records = []
-    params = {}
-    seen_cursors = set()
-    query = f"GET {path}"
+    pagination = _CursorPagination(path, collection)
     async with aiohttp.ClientSession() as session:
         while True:
             for attempt in range(4):
                 try:
                     data = await run_rest_request_async(
-                        "GET", path, api_key=api_key, params=params, session=session
+                        "GET",
+                        path,
+                        api_key=api_key,
+                        params=pagination.params,
+                        session=session,
+                        user_agent=user_agent,
                     )
                     break
-                except (aiohttp.ClientError, OSError, asyncio.TimeoutError):
+                except (TimeoutError, aiohttp.ClientError, OSError):
                     if attempt == 3:
                         raise
                     await asyncio.sleep(2**attempt)
-            page = data.get(collection) if isinstance(data, dict) else None
-            if not isinstance(page, list) or any(
-                not isinstance(record, dict) for record in page
-            ):
-                raise error.QueryError(f"invalid {collection} list response", query)
-            pagination = data.get("pagination")
-            if not isinstance(pagination, dict) or not isinstance(
-                pagination.get("hasNextPage"), bool
-            ):
-                raise error.QueryError(
-                    f"invalid {collection} pagination response", query
-                )
-            records.extend(page)
-            if not pagination["hasNextPage"]:
-                return records
-            cursor = pagination.get("nextCursor")
-            if not isinstance(cursor, str) or not cursor:
-                raise error.QueryError(
-                    f"{collection} pagination is missing a valid nextCursor", query
-                )
-            if cursor in seen_cursors:
-                raise error.QueryError(
-                    f"{collection} pagination repeated a cursor", query
-                )
-            seen_cursors.add(cursor)
-            params = {"cursor": cursor}
+            if not pagination.add_page(data):
+                return pagination.records

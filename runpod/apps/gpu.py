@@ -6,10 +6,13 @@ configured. CpuInstanceType values are backend cpu flavor ids.
 """
 
 import logging
+import re
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Optional, Set, Tuple, Union
+from typing import Any, Union
+
+from ..user_agent import APPS_USER_AGENT
 
 log = logging.getLogger(__name__)
 
@@ -52,11 +55,11 @@ class GpuGroup(Enum):
     """NVIDIA B200"""
 
     @classmethod
-    def all(cls) -> List["GpuGroup"]:
+    def all(cls) -> list["GpuGroup"]:
         """all gpu groups except ANY."""
         return [g for g in cls if g is not cls.ANY]
 
-    def device_names(self) -> List[str]:
+    def device_names(self) -> list[str]:
         """exact device display names in this pool.
 
         serverless endpoints take pool ids directly (gpuIds), but pods
@@ -99,7 +102,7 @@ class GpuType(Enum):
     NVIDIA_B200 = "NVIDIA B200"
 
     @classmethod
-    def all(cls) -> List["GpuType"]:
+    def all(cls) -> list["GpuType"]:
         """all gpu types except ANY."""
         return [g for g in cls if g is not cls.ANY]
 
@@ -139,7 +142,7 @@ POOLS_TO_TYPES = {
 }
 
 
-def pool_for_gpu_type(gpu_type: GpuType) -> Optional[GpuGroup]:
+def pool_for_gpu_type(gpu_type: GpuType) -> GpuGroup | None:
     """the pool a specific gpu type belongs to, if any."""
     for group, types in POOLS_TO_TYPES.items():
         if gpu_type in types:
@@ -164,10 +167,10 @@ class CpuInstanceType(str, Enum):
     CPU5C_8_16 = "cpu5c-8-16"
 
 
-GpuLike = Union[GpuGroup, GpuType, str]
+GpuLike = Union[GpuGroup, GpuType, str]  # noqa: UP007 - runtime alias, kept as Union
 
 
-def resolve_gpu_string(value: str) -> List[str]:
+def resolve_gpu_string(value: str) -> list[str]:
     """resolve a user-supplied gpu string to api-facing values.
 
     accepted forms, in match order:
@@ -175,9 +178,11 @@ def resolve_gpu_string(value: str) -> List[str]:
       - pool ids ("ADA_24", case-insensitive)
       - exact device names ("NVIDIA B200")
       - enum-style names ("NVIDIA_B200")
-      - shorthand device fragments ("B200", "4090", "h100"): every
-        device whose name contains the fragment matches, so "H100"
-        selects all H100 variants
+      - nonnumeric whole device-name tokens ("A40", "h100"), including
+        tokens separated by punctuation ("A100" in "A100-SXM4-80GB")
+      - shorthand device fragments: every device whose name contains
+        the fragment matches for numeric strings ("4000", "6000") or
+        when no whole token matches
 
     unknown strings raise with the full list of valid options.
     """
@@ -195,6 +200,15 @@ def resolve_gpu_string(value: str) -> List[str]:
             return [gpu_type.value]
 
     fragment = upper.replace("_", " ")
+    if not fragment.isdecimal():
+        matches = [
+            gpu_type.value
+            for gpu_type in GpuType.all()
+            if fragment in re.findall(r"\w+", gpu_type.value.upper())
+        ]
+        if matches:
+            return matches
+
     matches = [
         gpu_type.value
         for gpu_type in GpuType.all()
@@ -221,8 +235,8 @@ CATALOG_RETRY_SECONDS = 60.0
 class _CatalogCache:
     """the live catalog's pool membership, or when fetching it last failed."""
 
-    members: Optional[Dict[str, Set[str]]] = None
-    failed_at: Optional[float] = None
+    members: dict[str, set[str]] | None = None
+    failed_at: float | None = None
 
     def may_fetch(self) -> bool:
         """true until a fetch succeeds, except within a minute of a failure."""
@@ -242,14 +256,14 @@ class _CatalogCache:
         )
 
 
-_catalog_caches: Dict[Tuple[str, str], _CatalogCache] = {}
+_catalog_caches: dict[tuple[str, str], _CatalogCache] = {}
 
 
 def _clear_catalog_cache() -> None:
     _catalog_caches.clear()
 
 
-def _catalog_context(api_key: Optional[str] = None) -> Tuple[str, str]:
+def _catalog_context(api_key: str | None = None) -> tuple[str, str]:
     from ..api.rest import _build_url, _resolve_api_key
     from ..error import AuthenticationError
 
@@ -260,10 +274,10 @@ def _catalog_context(api_key: Optional[str] = None) -> Tuple[str, str]:
     return _build_url(CATALOG_PATH), key
 
 
-def _parse_catalog(data: Any) -> Dict[str, Set[str]]:
+def _parse_catalog(data: Any) -> dict[str, set[str]]:
     """pool id -> device ids from a catalog response."""
     gpus = data.get("gpus", []) if isinstance(data, dict) else data
-    members: Dict[str, Set[str]] = {}
+    members: dict[str, set[str]] = {}
     for gpu in gpus:
         if gpu.get("pool") and gpu.get("id"):
             members.setdefault(gpu["pool"], set()).add(gpu["id"])
@@ -272,7 +286,7 @@ def _parse_catalog(data: Any) -> Dict[str, Set[str]]:
     return members
 
 
-def live_pool_members() -> Optional[Dict[str, Set[str]]]:
+def live_pool_members() -> dict[str, set[str]] | None:
     """pool id -> device ids, from the platform's gpu catalog.
 
     the static POOLS_TO_TYPES table lags the platform (pools gain mig
@@ -286,15 +300,17 @@ def live_pool_members() -> Optional[Dict[str, Set[str]]]:
     cache = _catalog_caches.setdefault(context, _CatalogCache())
     if cache.may_fetch():
         try:
-            cache.members = _parse_catalog(get_gpus(api_key=context[1]))
+            cache.members = _parse_catalog(
+                get_gpus(api_key=context[1], user_agent=APPS_USER_AGENT)
+            )
         except Exception as exc:  # noqa: BLE001 - offline, auth, or malformed
             cache.fail(exc)
     return cache.members
 
 
 async def live_pool_members_async(
-    api_key: Optional[str] = None,
-) -> Optional[Dict[str, Set[str]]]:
+    api_key: str | None = None,
+) -> dict[str, set[str]] | None:
     """fetch pool membership without blocking, cached by catalog url and credentials."""
     from ..api.rest import run_rest_request_async
 
@@ -303,7 +319,11 @@ async def live_pool_members_async(
     if cache.may_fetch():
         try:
             data = await run_rest_request_async(
-                "GET", CATALOG_PATH, api_key=context[1], timeout=10
+                "GET",
+                CATALOG_PATH,
+                api_key=context[1],
+                timeout=10,
+                user_agent=APPS_USER_AGENT,
             )
             cache.members = _parse_catalog(data)
         except Exception as exc:
@@ -311,7 +331,7 @@ async def live_pool_members_async(
     return cache.members
 
 
-def _pool_members(pool: str, live: Optional[Dict[str, Set[str]]]) -> Set[str]:
+def _pool_members(pool: str, live: dict[str, set[str]] | None) -> set[str]:
     if live is not None and pool in live:
         return live[pool]
     try:
@@ -320,7 +340,7 @@ def _pool_members(pool: str, live: Optional[Dict[str, Set[str]]]) -> Set[str]:
         return set()
 
 
-def _device_pool(value: str) -> Optional[str]:
+def _device_pool(value: str) -> str | None:
     """the pool id of a known device name, or None."""
     try:
         pool = pool_for_gpu_type(GpuType(value))
@@ -329,7 +349,7 @@ def _device_pool(value: str) -> Optional[str]:
     return pool.value if pool is not None else None
 
 
-def needs_gpu_catalog(gpu: Optional[List[str]]) -> bool:
+def needs_gpu_catalog(gpu: list[str] | None) -> bool:
     if not gpu or any(str(g).lower() == "any" for g in gpu):
         return False
     return any(
@@ -338,7 +358,7 @@ def needs_gpu_catalog(gpu: Optional[List[str]]) -> bool:
 
 
 def gpu_ids_value(
-    gpu: Optional[List[str]], *, pool_members: Optional[Dict[str, Set[str]]] = None
+    gpu: list[str] | None, *, pool_members: dict[str, set[str]] | None = None
 ) -> str:
     """the gpuIds string for an endpoint payload.
 
@@ -354,9 +374,9 @@ def gpu_ids_value(
     """
     if not gpu or any(str(g).lower() == "any" for g in gpu):
         return ",".join(g.value for g in GpuGroup.all())
-    pools: List[str] = []
-    named_pools: Set[str] = set()
-    devices: Set[str] = set()
+    pools: list[str] = []
+    named_pools: set[str] = set()
+    devices: set[str] = set()
     for entry in gpu:
         value = str(entry)
         pool = _device_pool(value)

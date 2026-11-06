@@ -1,6 +1,5 @@
 """`rp catalog`: gpu and cpu pricing and stock search."""
 
-from typing import Optional
 
 import click
 from click.core import ParameterSource
@@ -10,7 +9,7 @@ from runpod.rp_cli.api import api_errors
 from runpod.rp_cli.output import json_option, print_json, print_table
 
 
-def _money(value: Optional[float], format_spec: str = ".2f") -> str:
+def _money(value: float | None, format_spec: str = ".2f") -> str:
     return f"${value:{format_spec}}" if value else "-"
 
 
@@ -40,7 +39,7 @@ def _filter_stock(records: list[dict], regions: tuple[str, ...], available: bool
             yield row
 
 
-def _unit_price(gpu: dict, product: str, cloud: Optional[str]) -> Optional[float]:
+def _unit_price(gpu: dict, product: str, cloud: str | None) -> float | None:
     price = gpu["price"]
     if product == "SERVERLESS":
         return price.get("serverless") or None
@@ -90,7 +89,7 @@ def _gpu_rows(
     return rows
 
 
-def _gpu_columns(product: str, count: int, cloud: Optional[str]):
+def _gpu_columns(product: str, count: int, cloud: str | None):
     suffix = f" x{count}" if count > 1 else ""
     columns = [
         ("GPU", lambda row: row["name"]),

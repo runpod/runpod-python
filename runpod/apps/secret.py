@@ -12,7 +12,7 @@ create and manage secrets with `rp secret add/list/delete`.
 """
 
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from .errors import AppError
 
@@ -47,7 +47,7 @@ class Secret:
         return f"<Secret {self.name!r}>"
 
 
-def render_env(env: Optional[Dict[str, Any]]) -> Dict[str, str]:
+def render_env(env: dict[str, Any] | None) -> dict[str, str]:
     """render an env mapping, expanding Secret values to references.
 
     plain values stringify; Secret values become the platform's
@@ -55,7 +55,7 @@ def render_env(env: Optional[Dict[str, Any]]) -> Dict[str, str]:
     """
     if not env:
         return {}
-    rendered: Dict[str, str] = {}
+    rendered: dict[str, str] = {}
     for key, value in env.items():
         if isinstance(value, Secret):
             rendered[key] = value.reference
@@ -64,7 +64,7 @@ def render_env(env: Optional[Dict[str, Any]]) -> Dict[str, str]:
     return rendered
 
 
-def secret_names(env: Optional[Dict[str, Any]]) -> List[str]:
+def secret_names(env: dict[str, Any] | None) -> list[str]:
     """names of every Secret referenced in an env mapping."""
     if not env:
         return []
@@ -72,7 +72,7 @@ def secret_names(env: Optional[Dict[str, Any]]) -> List[str]:
 
 
 async def validate_secrets(
-    names: List[str], api=None
+    names: list[str], api=None
 ) -> None:
     """fail fast when referenced secrets do not exist.
 

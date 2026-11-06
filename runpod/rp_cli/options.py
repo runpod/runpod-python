@@ -8,6 +8,8 @@ import click
 from runpod.rp_cli.api import list_all
 from runpod.rp_cli.compute import ResolutionError
 
+DEFAULT_MOUNT_PATH = "/workspace"
+
 
 def parse_env(values: Iterable[str]) -> dict[str, str]:
     env = {}

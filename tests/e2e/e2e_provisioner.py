@@ -22,8 +22,9 @@ os.environ["FLASH_IS_LIVE_PROVISIONING"] = "false"
 
 from runpod_flash import Endpoint, GpuGroup, PodTemplate  # noqa: E402
 
+from tests.e2e.worker_command import build_docker_args  # noqa: E402
+
 MOCK_WORKER_IMAGE = "runpod/mock-worker:latest"
-DEFAULT_CMD = "python -u /handler.py"
 TESTS_JSON = Path(__file__).parent / "tests.json"
 
 # Short unique suffix to avoid endpoint name collisions across parallel CI
@@ -32,25 +33,6 @@ _RUN_ID = uuid.uuid4().hex[:8]
 
 # Map gpuIds strings from tests.json to GpuGroup enum values
 _GPU_MAP: dict[str, GpuGroup] = {g.value: g for g in GpuGroup}
-
-
-def _build_docker_args(base_docker_args: str, git_ref: str | None) -> str:
-    """Build dockerArgs that injects PR runpod-python before the original CMD.
-
-    If git_ref is set, prepends pip install. If base_docker_args is provided
-    (e.g., for generator handlers), uses that as the CMD instead of default.
-    """
-    cmd = base_docker_args or DEFAULT_CMD
-    if not git_ref:
-        return cmd
-
-    install_url = f"git+https://github.com/runpod/runpod-python@{git_ref}"
-    return (
-        '/bin/bash -c "'
-        "apt-get update && apt-get install -y git && "
-        f"pip install {install_url} --no-cache-dir && "
-        f'{cmd}"'
-    )
 
 
 def _parse_gpu_ids(gpu_ids_str: str) -> list[GpuGroup]:
@@ -119,7 +101,7 @@ def provision_endpoints(
         template_config = hw.get("templateConfig", {})
 
         base_docker_args = template_config.get("dockerArgs", "")
-        docker_args = _build_docker_args(base_docker_args, git_ref)
+        docker_args = build_docker_args(base_docker_args, git_ref)
 
         gpu_ids = endpoint_config.get("gpuIds", "ADA_24")
         gpus = _parse_gpu_ids(gpu_ids)

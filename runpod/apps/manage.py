@@ -7,7 +7,6 @@ deletes its endpoints first so no orphaned workers keep billing.
 
 import logging
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
 
 from .api import AppsApiClient
 from .errors import AppError
@@ -37,10 +36,10 @@ class UndeployResult:
     endpoints_deleted: int = 0
     environment_deleted: bool = False
     app_deleted: bool = False
-    failures: List[str] = field(default_factory=list)
+    failures: list[str] = field(default_factory=list)
 
 
-async def list_apps(api: Optional[AppsApiClient] = None) -> List[Dict]:
+async def list_apps(api: AppsApiClient | None = None) -> list[dict]:
     """all apps with their environments, newest first."""
     client = api or AppsApiClient()
     apps = await client.list_apps()
@@ -48,8 +47,8 @@ async def list_apps(api: Optional[AppsApiClient] = None) -> List[Dict]:
 
 
 async def get_app(
-    app_name: str, api: Optional[AppsApiClient] = None
-) -> Dict:
+    app_name: str, api: AppsApiClient | None = None
+) -> dict:
     client = api or AppsApiClient()
     app = await client.get_app_by_name(app_name)
     if app is None:
@@ -58,8 +57,8 @@ async def get_app(
 
 
 async def get_environment(
-    app_name: str, env_name: str, api: Optional[AppsApiClient] = None
-) -> Dict:
+    app_name: str, env_name: str, api: AppsApiClient | None = None
+) -> dict:
     client = api or AppsApiClient()
     env = await client.get_environment_by_name(app_name, env_name)
     if env is None:
@@ -71,9 +70,9 @@ async def undeploy_environment(
     app_name: str,
     env_name: str,
     *,
-    api: Optional[AppsApiClient] = None,
+    api: AppsApiClient | None = None,
     delete_env: bool = True,
-    events: Optional[object] = None,
+    events: object | None = None,
 ) -> UndeployResult:
     """tear down an environment: endpoints first, then the environment.
 
@@ -112,10 +111,14 @@ async def undeploy_environment(
 async def delete_app(
     app_name: str,
     *,
-    api: Optional[AppsApiClient] = None,
-    events: Optional[object] = None,
+    api: AppsApiClient | None = None,
+    events: object | None = None,
 ) -> UndeployResult:
-    """delete an app after undeploying every environment in it."""
+    """delete an app after undeploying every environment in it.
+
+    network and global volumes are retained and continue billing.
+    delete unneeded volumes explicitly after checking for shared use.
+    """
     client = api or AppsApiClient()
     app = await get_app(app_name, api=client)
 

@@ -302,7 +302,7 @@ class TestCursorPagination:
                 },
                 aiohttp.ClientError("reset"),
                 OSError("dns"),
-                asyncio.TimeoutError(),
+                TimeoutError(),
                 {"items": [second], "pagination": {"hasNextPage": False}},
             ]
         )

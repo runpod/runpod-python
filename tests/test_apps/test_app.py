@@ -1,11 +1,12 @@
 """tests for the App registry and decorators."""
 
+import importlib
 from unittest.mock import patch
 
 import pytest
 
 import runpod
-from runpod.apps import App, ApiHandle, FunctionHandle, ResourceKind
+from runpod.apps import ApiHandle, App, FunctionHandle, ResourceKind
 from runpod.apps.app import _REGISTRY, _clear_registry
 from runpod.apps.errors import InvalidResourceError
 from runpod.apps.gpu import live_pool_members as _real_live_pool_members
@@ -64,6 +65,60 @@ def test_task_decorator():
 
     assert t.spec.kind is ResourceKind.TASK
     assert t.spec.cpu == ["cpu5c-2-4"]
+
+
+@pytest.mark.parametrize("decorator", ["queue", "task"])
+@pytest.mark.parametrize("name", [None, "inference"])
+def test_function_decorators_reject_classes_before_registration(decorator, name):
+    app = App("a")
+
+    @app.queue()
+    def existing():
+        return "ok"
+
+    class Inference:
+        def __init__(self):
+            raise AssertionError("class targets must not be instantiated")
+
+        def __call__(self, value):
+            return value
+
+    with patch.object(app, "_register") as register:
+        with pytest.raises(InvalidResourceError) as exc:
+            getattr(app, decorator)(name=name)(Inference)
+
+    register.assert_not_called()
+    assert app.resources == {"existing": existing}
+    assert f"@app.{decorator}" in str(exc.value)
+    assert "Inference" in str(exc.value)
+    assert "function" in str(exc.value)
+    assert "@function.init" in str(exc.value)
+
+
+@pytest.mark.parametrize("decorator", ["queue", "task"])
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_function_decorators_support_functions_with_startup_hooks(
+    decorator, is_async
+):
+    app = App("a")
+
+    def sync_handler(value):
+        return value * 2
+
+    async def async_handler(value):
+        return value * 2
+
+    handler = async_handler if is_async else sync_handler
+    function = getattr(app, decorator)()(handler)
+
+    @function.init
+    def startup():
+        raise AssertionError("startup hooks must not run during decoration or locally")
+
+    assert app.resources == {handler.__name__: function}
+    assert function._init_fn is startup
+    result = function.local(21)
+    assert (await result if is_async else result) == 42
 
 
 @pytest.mark.parametrize("cpu", [[], "", ["cpu3c-2-4", ""], [None]])
@@ -210,26 +265,45 @@ def test_api_reserved_path_rejected():
         post("/execute")
 
 
-def test_schedule_below_app_decorator():
+@pytest.mark.parametrize("namespace", [runpod, runpod.apps])
+def test_schedule_not_exported(namespace):
+    assert "schedule" not in namespace.__all__
+    assert not hasattr(namespace, "schedule")
+    with pytest.raises(AttributeError) as exc:
+        _ = namespace.schedule
+    assert str(exc.value) == (
+        "recurring schedules are not supported by the runpod api. "
+        "use an external scheduler to invoke a deployed queue function with .spawn()."
+    )
+    with pytest.raises(ImportError, match="schedule"):
+        exec(f"from {namespace.__name__} import schedule", {})
+
+
+@pytest.mark.parametrize("namespace", [runpod, runpod.apps])
+def test_unknown_attribute(namespace):
+    with pytest.raises(AttributeError) as exc:
+        _ = namespace.unknown_attribute
+    assert str(exc.value) == (
+        f"module '{namespace.__name__}' has no attribute 'unknown_attribute'"
+    )
+
+
+def test_schedule_module_not_importable():
+    with pytest.raises(ModuleNotFoundError, match="runpod.apps.schedule"):
+        importlib.import_module("runpod.apps.schedule")
+
+
+@pytest.mark.parametrize("decorator", ["queue", "task"])
+def test_function_schedule_attribute_is_not_adopted(decorator):
     app = App("a")
 
-    @app.task(name="cron")
-    @runpod.schedule(cron="0 * * * *")
-    async def cron():
-        pass
+    def scheduled():
+        return "ok"
 
-    assert cron.spec.schedule == "0 * * * *"
+    scheduled.__runpod_schedule__ = "0 * * * *"
+    handle = getattr(app, decorator)()(scheduled)
 
-
-def test_schedule_above_app_decorator():
-    app = App("a")
-
-    @runpod.schedule(cron="*/5 * * * *")
-    @app.task(name="cron")
-    async def cron():
-        pass
-
-    assert cron.spec.schedule == "*/5 * * * *"
+    assert handle.spec.schedule is None
 
 
 def test_handle_direct_call_raises():
@@ -312,6 +386,7 @@ def test_manifest_serialization():
         "workersMax": 3,
         "idleTimeout": 60,
         "gpus": ["ADA_24"],
+        "minCudaVersion": "12.8",
         "dependencies": ["torch"],
         "mounts": [
             {"kind": "network", "reference": "my-volume", "path": "/runpod-volume"}
@@ -370,6 +445,86 @@ class TestGpuStringResolution:
             "NVIDIA A100 80GB PCIe",
             "NVIDIA A100-SXM4-80GB",
         }
+
+    @pytest.mark.parametrize("value", ["A40", "a40", "  A40  "])
+    def test_whole_token_precedes_substring(self, value):
+        from runpod.apps.gpu import resolve_gpu_string
+
+        assert resolve_gpu_string(value) == ["NVIDIA A40"]
+
+    def test_whole_token_matches_all_variants(self):
+        from runpod.apps.gpu import resolve_gpu_string
+
+        assert resolve_gpu_string("h100") == [
+            "NVIDIA H100 80GB HBM3",
+            "NVIDIA H100 PCIe",
+            "NVIDIA H100 NVL",
+        ]
+
+    @pytest.mark.parametrize("value", ["A4", "RTX_A4"])
+    def test_substring_fallback(self, value):
+        from runpod.apps.gpu import resolve_gpu_string
+
+        matches = resolve_gpu_string(value)
+        assert "NVIDIA RTX A4000" in matches
+        assert "NVIDIA RTX A4500" in matches
+
+    def test_longer_token_matches_its_device(self):
+        from runpod.apps.gpu import resolve_gpu_string
+
+        assert resolve_gpu_string("A4000") == ["NVIDIA RTX A4000"]
+
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            (
+                "4000",
+                ["NVIDIA RTX A4000", "NVIDIA RTX 4000 Ada Generation"],
+            ),
+            ("5000", ["NVIDIA RTX A5000"]),
+            (
+                "6000",
+                [
+                    "NVIDIA RTX 6000 Ada Generation",
+                    "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+                    "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+                    "NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition",
+                    "NVIDIA RTX A6000",
+                ],
+            ),
+            (
+                "200",
+                ["NVIDIA RTX 2000 Ada Generation", "NVIDIA H200", "NVIDIA B200"],
+            ),
+        ],
+    )
+    def test_numeric_fragment_preserves_all_device_matches(self, value, expected):
+        from runpod.apps.gpu import resolve_gpu_string
+
+        assert resolve_gpu_string(value) == expected
+
+        app = App("a")
+
+        @app.queue(gpu=value)
+        def work():
+            pass
+
+        assert work.spec.to_manifest()["gpus"] == expected
+
+    def test_a40_queue_selects_only_a40(self):
+        from runpod.apps.gpu import gpu_ids_value
+
+        app = App("a")
+
+        @app.queue(gpu="A40")
+        def work():
+            pass
+
+        devices = work.spec.to_manifest()["gpus"]
+        assert devices == ["NVIDIA A40"]
+        assert gpu_ids_value(devices, pool_members={}) == (
+            "AMPERE_48,-NVIDIA RTX A6000"
+        )
 
     def test_any_sentinel(self):
         from runpod.apps.spec import normalize_gpu

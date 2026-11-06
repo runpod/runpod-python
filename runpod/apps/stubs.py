@@ -16,9 +16,10 @@ only their own app and environment, including when using stubs.
 """
 
 import os
-from typing import Any, AsyncIterator, Optional
+from collections.abc import AsyncIterator
+from typing import Any
 
-from .invoker import Invoker, StreamInvoker
+from .invoker import Invoker, StreamInvoker, close_iterator
 from .job import Job
 from .targets import SentinelTarget
 
@@ -30,9 +31,9 @@ class _StubBase:
         self,
         *,
         app: str,
-        name: Optional[str] = None,
-        id: Optional[str] = None,
-        env: Optional[str] = None,
+        name: str | None = None,
+        id: str | None = None,
+        env: str | None = None,
     ) -> None:
         if (name is None) == (id is None):
             raise ValueError("provide exactly one of name= or id=")
@@ -55,9 +56,9 @@ class Queue(_StubBase):
         self,
         *,
         app: str,
-        name: Optional[str] = None,
-        id: Optional[str] = None,
-        env: Optional[str] = None,
+        name: str | None = None,
+        id: str | None = None,
+        env: str | None = None,
     ) -> None:
         super().__init__(app=app, name=name, id=id, env=env)
         self._job_options: dict = {}
@@ -69,11 +70,11 @@ class Queue(_StubBase):
     def with_options(
         self,
         *,
-        webhook: Optional[str] = None,
-        execution_timeout: Optional[int] = None,
-        ttl: Optional[int] = None,
-        low_priority: Optional[bool] = None,
-        s3_config: Optional[dict] = None,
+        webhook: str | None = None,
+        execution_timeout: int | None = None,
+        ttl: int | None = None,
+        low_priority: bool | None = None,
+        s3_config: dict | None = None,
     ) -> "Queue":
         """bind per-job options for the next call, returning a new stub.
 
@@ -111,8 +112,12 @@ class Queue(_StubBase):
     async def _stream_async(self, **kwargs: Any) -> AsyncIterator[Any]:
         target = self._target()
         data = await target.submit(self._payload(kwargs))
-        async for chunk in target.stream_job(data["id"]):
-            yield chunk
+        stream = target.stream_job(data["id"])
+        try:
+            async for chunk in stream:
+                yield chunk
+        finally:
+            await close_iterator(stream)
 
     async def _job_async(self, job_id: str) -> Job:
         return Job(
@@ -128,7 +133,7 @@ class Queue(_StubBase):
 class Task(_StubBase):
     """client for an approved task deployed in a flash environment."""
 
-    def __init__(self, *, app: str, name: str, env: Optional[str] = None):
+    def __init__(self, *, app: str, name: str, env: str | None = None):
         super().__init__(app=app, name=name, env=env)
         if not app or not name:
             raise ValueError("task app and name must be non-empty")
@@ -177,9 +182,9 @@ class Api(_StubBase):
         self,
         *,
         app: str,
-        name: Optional[str] = None,
-        id: Optional[str] = None,
-        env: Optional[str] = None,
+        name: str | None = None,
+        id: str | None = None,
+        env: str | None = None,
     ) -> None:
         super().__init__(app=app, name=name, id=id, env=env)
         self.get = _StubRouteCaller(self, "GET")

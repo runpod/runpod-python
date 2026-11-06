@@ -4,6 +4,7 @@ Provides the functionality for scaling the runpod serverless worker.
 """
 
 import asyncio
+import inspect
 import json
 import signal
 import sys
@@ -21,6 +22,9 @@ from .rp_prestart import (
 )
 from .worker_state import IS_LOCAL_TEST, JobsProgress
 
+# Sent with stopPod when a stopped job refreshes its worker.
+STOPPED_JOB_ERROR = "Job stopped before it finished; refreshing worker."
+
 log = RunPodLogger()
 # If no queued request was ever grabbed, give some time to grab one
 # and attach a failure reason, for better UX.
@@ -32,6 +36,13 @@ PRESTART_FAILURE_REPORT_TIMEOUT_SECONDS = 15
 # wait so one long job can't hold the other slots idle, and so set_scale still
 # runs as often as it did under the old fixed sleep.
 FULL_WAIT_SECONDS = 1
+# Cap the result uploads that may overlap new work. The shared HTTP client sets
+# no connection limit (TCPConnector(limit=0)) and a 600 s timeout, so without a
+# ceiling a stalled result endpoint would let a worker retain unbounded results
+# and open unbounded connections while it keeps taking jobs. Normal pipelines
+# stay well under this; it only applies backpressure to a persistently slow
+# result endpoint.
+MAX_PENDING_RESULT_UPLOADS = 50
 
 
 def _handle_uncaught_exception(exc_type, exc_value, exc_traceback):
@@ -80,6 +91,13 @@ class JobScaler:
         # maps in-progress job ids to their running tasks so individual jobs
         # can be stopped without killing the whole worker
         self.jobs_tasks: dict[str, asyncio.Task[Any]] = {}
+        # Jobs whose handler finished and whose result is still being sent.
+        # They no longer hold a slot, so the next job-take overlaps the upload.
+        self._sending_results: set[str] = set()
+        # Jobs cancelled by a stop signal, as opposed to shutdown or teardown.
+        self._stopped_jobs: set[str] = set()
+        # Stopped jobs now sending stopPod; a repeated stop must not cancel it.
+        self._sending_stop_pod: set[str] = set()
 
         self.stop_signals_fetcher = get_stop_signals
         self.stop_signals_fetcher_timeout = 90
@@ -124,8 +142,9 @@ class JobScaler:
             # no need to resize
             return
 
-        while self.current_occupancy() > 0:
-            # not safe to scale when jobs are in flight
+        while self.current_occupancy() > 0 or self._sending_results:
+            # not safe to scale while jobs are in flight or results are still
+            # uploading: a swapped queue would receive the upload's task_done()
             await asyncio.sleep(1)
             continue
 
@@ -220,7 +239,7 @@ class JobScaler:
                                 ),
                                 timeout=self.prestart_failure_report_timeout,
                             )
-                        except asyncio.TimeoutError:
+                        except TimeoutError:
                             log.warn("Timed out delivering prestart failure; exiting.")
                     else:
                         await request_loops_future
@@ -366,7 +385,7 @@ class JobScaler:
             except asyncio.CancelledError:
                 log.debug("JobScaler.get_jobs | Request was cancelled.")
                 raise  # CancelledError is a BaseException
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 log.debug("JobScaler.get_jobs | Job acquisition timed out. Retrying.")
             except TypeError as error:
                 log.debug(f"JobScaler.get_jobs | Unexpected error: {error}.")
@@ -416,8 +435,15 @@ class JobScaler:
             # Clear before draining: a job queued after this point re-arms it.
             self._jobs_available.clear()
 
-            # Fetch as many jobs as the concurrency allows
-            while len(tasks) < self.current_concurrency and not self.jobs_queue.empty():
+            # Fetch as many jobs as the concurrency allows; a task that is only
+            # sending its result no longer counts against it. Stop once too many
+            # uploads are already in flight so a slow result endpoint cannot
+            # accumulate unbounded tasks, connections, and retained results.
+            while (
+                len(tasks) - len(self._sending_results) < self.current_concurrency
+                and len(self._sending_results) < MAX_PENDING_RESULT_UPLOADS
+                and not self.jobs_queue.empty()
+            ):
                 job = await self.jobs_queue.get()
                 # Create a new task for each job and track it by job id
                 task = asyncio.create_task(self.handle_job(session, job))
@@ -510,7 +536,7 @@ class JobScaler:
             except asyncio.CancelledError:
                 log.debug("JobScaler.monitor_stop_signals | Request was cancelled.")
                 raise  # CancelledError is a BaseException
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 log.debug(
                     "JobScaler.monitor_stop_signals | Stop poll timed out. Retrying."
                 )
@@ -537,8 +563,18 @@ class JobScaler:
         if task is None:
             log.debug(f"JobScaler.stop_job | No in-progress job for {job_id}.")
             return False
+        if job_id in self._sending_stop_pod:
+            # A repeated stop must not interrupt the stopPod send. Before that
+            # point it may: it is how a handler stuck in cancel cleanup exits.
+            log.debug(f"JobScaler.stop_job | {job_id} is already sending stopPod.")
+            return False
 
         log.info("Stopping job.", job_id)
+        self._stopped_jobs.add(job_id)
+        if inspect.getcoroutinestate(task.get_coro()) == inspect.CORO_CREATED:
+            # Cancelling a task before its first step skips handle_job's
+            # try/finally entirely; handle_job checks _stopped_jobs on entry.
+            return True
         task.cancel()
         return True
 
@@ -549,6 +585,9 @@ class JobScaler:
         batch_id_token = _set_batch_id(job.get("batchId"))
         try:
             log.debug("Handling Job", job["id"])
+            if job["id"] in self._stopped_jobs:
+                # Stopped before this task first ran (see stop_job).
+                raise asyncio.CancelledError
 
             # A handler runs only after prestart succeeds.
             if self.prestart_hooks:
@@ -562,18 +601,21 @@ class JobScaler:
                     )
                     return
 
-            job_result = await self.jobs_handler(session, self.config, job)
-
-            # Stop intake before the finally frees this slot: the platform
-            # restarts the worker on stopPod, killing any job taken meanwhile.
-            if self.config.get("refresh_worker", False) or (
-                isinstance(job_result, dict) and job_result.get("stopPod")
-            ):
-                log.info("Refresh requested, taking no more jobs.", job["id"])
-                self.kill_worker()
+            if self.jobs_handler is handle_job:
+                job_result = await self.jobs_handler(
+                    session,
+                    self.config,
+                    job,
+                    on_result_ready=lambda result: self._release_slot(job, result),
+                )
+            else:
+                job_result = await self.jobs_handler(session, self.config, job)
+            self._stop_intake_if_refreshing(job, job_result)
 
         except asyncio.CancelledError:
             log.info("Job stopped.", job["id"])
+            if job["id"] in self._stopped_jobs:
+                await self._refresh_after_stop(session, job)
             raise  # CancelledError is a BaseException
 
         except Exception as err:
@@ -585,12 +627,91 @@ class JobScaler:
             self.jobs_queue.task_done()
 
             # Job is no longer in progress
-            self.job_progress.remove(job)
+            if job["id"] in self._sending_results:
+                self._sending_results.discard(job["id"])
+            else:
+                self.job_progress.remove(job)
             self.jobs_tasks.pop(job["id"], None)
+            self._stopped_jobs.discard(job["id"])
+            self._sending_stop_pod.discard(job["id"])
             self._slot_freed.set()
 
             log.debug("Finished Job", job["id"])
             _reset_batch_id(batch_id_token)
+
+    def _requests_refresh(self, job_result: Any) -> bool:
+        """Whether this job asks the worker to refresh (restart) after it."""
+        return bool(
+            self.config.get("refresh_worker", False)
+            or (isinstance(job_result, dict) and job_result.get("stopPod"))
+        )
+
+    def _stop_intake_if_refreshing(self, job: dict[str, Any], job_result: Any) -> None:
+        """Stop intake before this job's slot is freed: the platform restarts
+        the worker on stopPod, killing any job taken meanwhile."""
+        if not self.is_alive():
+            return
+        if self._requests_refresh(job_result):
+            log.info("Refresh requested, taking no more jobs.", job["id"])
+            self.kill_worker()
+
+    async def _refresh_after_stop(
+        self, session: ClientSession, job: dict[str, Any]
+    ) -> None:
+        """Honor the start-time refresh_worker flag for a stopped job.
+
+        A stopped job never returns, so the normal refresh (stopPod on the
+        job's result) would be skipped and the worker would take the next job
+        with whatever the stopped handler left behind: running subprocesses,
+        files, module state. Stop intake and send stopPod instead. The platform
+        has already ended the request, so it keeps the request's status and
+        only acts on stopPod.
+        """
+        if not self.config.get("refresh_worker", False):
+            return
+        log.info("refresh_worker flag set, stopping pod after stopped job.", job["id"])
+        self.kill_worker()
+        self._sending_stop_pod.add(job["id"])
+        await self._drain_earlier_uploads(job["id"])
+        result = {"error": STOPPED_JOB_ERROR, "stopPod": True}
+        await send_result(session, result, job, is_stream=False)
+
+    async def _release_slot(self, job: dict[str, Any], job_result: Any) -> None:
+        """Free a finished job's slot before its result is sent.
+
+        The result upload takes a full round trip (~0.3 s measured on
+        serverless), and a single-slot worker used to wait it out before
+        asking for the next job. Taking the next job while the upload is in
+        flight hides it for every job queued behind another.
+        """
+        refreshing = self._requests_refresh(job_result)
+        self._stop_intake_if_refreshing(job, job_result)
+        self._sending_results.add(job["id"])
+        self.job_progress.remove(job)
+        self._slot_freed.set()
+        if refreshing:
+            # Let earlier uploads land before this refresh result reaches the
+            # platform: once it sees stopPod it can restart the worker and kill
+            # a result still in flight.
+            await self._drain_earlier_uploads(job["id"])
+
+    async def _drain_earlier_uploads(self, job_id: str) -> None:
+        """Wait for every in-flight result upload other than this job's.
+
+        Stopped jobs are skipped: their upload was cancelled, and a stopped
+        job waits here too, so two of them would wait on each other forever.
+        asyncio.wait, unlike gather, leaves the uploads running if this
+        waiter is cancelled.
+        """
+        pending = [
+            task
+            for other_id in list(self._sending_results)
+            if other_id != job_id
+            and other_id not in self._stopped_jobs
+            and (task := self.jobs_tasks.get(other_id)) is not None
+        ]
+        if pending:
+            await asyncio.wait(pending)
 
     async def _wait_for_prestart(self) -> None:
         """Wait for prestart to finish or shutdown to begin."""

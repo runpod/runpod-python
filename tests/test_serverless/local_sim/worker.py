@@ -1,10 +1,11 @@
 import asyncio
 import math
-from faker import Faker
-from runpod.serverless.modules.rp_scale import JobScaler, RunPodLogger
-from runpod.serverless.modules.rp_ping import Heartbeat
-from runpod.serverless.modules.worker_state import JobsProgress
 
+from faker import Faker
+
+from runpod.serverless.modules.rp_ping import Heartbeat
+from runpod.serverless.modules.rp_scale import JobScaler, RunPodLogger
+from runpod.serverless.modules.worker_state import JobsProgress
 
 fake = Faker()
 logger = RunPodLogger()
