@@ -10,8 +10,8 @@ FINAL_STATES = ["COMPLETED", "FAILED", "TIMED_OUT", "CANCELLED"]
 # Exception Messages
 UNAUTHORIZED_MSG = "401 Unauthorized | Make sure Runpod API key is set and valid."
 API_KEY_NOT_SET_MSG = (
-    "Expected `run_pod.api_key` to be initialized. "
-    "You can solve this by setting `run_pod.api_key = 'your-key'. "
+    "Expected `runpod.api_key` to be initialized. "
+    "You can solve this by setting `runpod.api_key = 'your-key'`. "
     "An API key can be generated at "
     "https://console.runpod.io/user/settings"
 )

@@ -205,3 +205,11 @@ def test_run_sync_times_out_when_post_consumed_the_whole_budget(endpoint):
             endpoint.run_sync({"prompt": "hi"}, timeout=5)
 
     client.get.assert_not_called()
+
+
+def test_missing_api_key_message_names_the_real_module():
+    from runpod.endpoint.helpers import API_KEY_NOT_SET_MSG
+
+    assert "`runpod.api_key`" in API_KEY_NOT_SET_MSG
+    assert "run_pod" not in API_KEY_NOT_SET_MSG
+    assert "'your-key'`" in API_KEY_NOT_SET_MSG
