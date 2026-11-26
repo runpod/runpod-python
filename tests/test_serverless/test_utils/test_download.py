@@ -2,14 +2,18 @@
 
 # pylint: disable=R0903,W0613
 
+import io
 import os
+import tempfile
 import unittest
+import zipfile
 from unittest.mock import mock_open, patch
 
 from requests import RequestException
 
 from runpod.serverless.utils.rp_download import (
     calculate_chunk_size,
+    UnsafeZipError,
     download_files_from_urls,
     file,
 )
@@ -282,3 +286,84 @@ class FileDownloaderTestCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _zip_bytes(members):
+    """Build an in-memory zip from {name: bytes}."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+class ZipExtractionLimitsTestCase(unittest.TestCase):
+    """file() must refuse zips that exceed size/count limits or escape the target."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.workdir = tmp.name
+        previous_cwd = os.getcwd()
+        os.chdir(self.workdir)
+        self.addCleanup(os.chdir, previous_cwd)
+
+    def _download(self, members):
+        response = MockResponse(
+            _zip_bytes(members), 200, {"Content-Disposition": "filename=a.zip"}
+        )
+        with patch(
+            "runpod.serverless.utils.rp_download.safe_get", return_value=response
+        ):
+            return file("http://test.com/a.zip")
+
+    def _job_files_entries(self):
+        return os.listdir(os.path.join(self.workdir, "job_files"))
+
+    def test_valid_zip_extracts(self):
+        result = self._download({"a.txt": b"hello", "sub/b.txt": b"world"})
+
+        with open(os.path.join(result["extracted_path"], "sub", "b.txt"), "rb") as f:
+            self.assertEqual(f.read(), b"world")
+
+    def test_rejects_total_uncompressed_size_over_limit(self):
+        with patch(
+            "runpod.serverless.utils.rp_download.max_download_bytes", return_value=1000
+        ):
+            with self.assertRaises(UnsafeZipError) as ctx:
+                self._download({"a.bin": b"\0" * 600, "b.bin": b"\0" * 600})
+
+        self.assertIn("uncompressed", str(ctx.exception))
+        self.assertEqual(self._job_files_entries(), [])
+
+    def test_rejects_too_many_members(self):
+        with patch("runpod.serverless.utils.rp_download.MAX_ZIP_MEMBERS", 3):
+            with self.assertRaises(UnsafeZipError) as ctx:
+                self._download({f"{i}.txt": b"x" for i in range(4)})
+
+        self.assertIn("members", str(ctx.exception))
+        self.assertEqual(self._job_files_entries(), [])
+
+    def test_rejects_path_traversal(self):
+        with self.assertRaises(UnsafeZipError):
+            self._download({"../escaped.txt": b"x"})
+
+        self.assertFalse(os.path.exists(os.path.join(self.workdir, "escaped.txt")))
+        self.assertEqual(self._job_files_entries(), [])
+
+    def test_rejects_absolute_path(self):
+        target = os.path.join(self.workdir, "abs_escaped.txt")
+        with self.assertRaises(UnsafeZipError):
+            self._download({target: b"x"})
+
+        self.assertFalse(os.path.exists(target))
+
+    def test_failure_mid_extraction_cleans_up(self):
+        with patch(
+            "runpod.serverless.utils.rp_download.zipfile.ZipFile.extractall",
+            side_effect=OSError("disk full"),
+        ):
+            with self.assertRaises(OSError):
+                self._download({"a.txt": b"x"})
+
+        self.assertEqual(self._job_files_entries(), [])

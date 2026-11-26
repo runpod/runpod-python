@@ -7,6 +7,7 @@ This directory is cleaned up after the job is complete.
 """
 
 import os
+import shutil
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -21,6 +22,53 @@ from runpod.serverless.utils.rp_ssrf import (
     max_download_bytes,
     safe_get,
 )
+
+# Cap on archive entries; a few bytes per entry is enough to exhaust inodes.
+MAX_ZIP_MEMBERS = 10_000
+
+
+class UnsafeZipError(ValueError):
+    """Raised when a downloaded zip exceeds extraction limits or escapes its target."""
+
+
+def _validate_zip_members(archive: zipfile.ZipFile, destination: str) -> None:
+    """
+    Reject a zip before anything is written. The download size cap bounds the
+    compressed bytes only; a small archive can declare terabytes of output, so
+    the declared uncompressed sizes (ZipInfo.file_size) are checked up front.
+    """
+    members = archive.infolist()
+    if len(members) > MAX_ZIP_MEMBERS:
+        raise UnsafeZipError(
+            f"zip has {len(members)} members, limit is {MAX_ZIP_MEMBERS}"
+        )
+
+    max_bytes = max_download_bytes()
+    total_bytes = sum(member.file_size for member in members)
+    if total_bytes > max_bytes:
+        raise UnsafeZipError(
+            f"zip uncompressed size {total_bytes} bytes exceeds limit of {max_bytes} bytes"
+        )
+
+    root = os.path.realpath(destination)
+    for member in members:
+        target = os.path.realpath(os.path.join(root, member.filename))
+        if os.path.commonpath([root, target]) != root:
+            raise UnsafeZipError(f"zip member escapes extraction directory: {member.filename!r}")
+
+
+def _extract_zip(zip_path: str, destination: str) -> None:
+    """Validate then extract; on any failure remove the partial output and the archive."""
+    try:
+        with zipfile.ZipFile(zip_path, "r") as archive:
+            _validate_zip_members(archive, destination)
+            archive.extractall(destination)
+    except Exception:
+        shutil.rmtree(destination, ignore_errors=True)
+        if os.path.exists(zip_path):
+            os.remove(zip_path)
+        raise
+
 
 HEADERS = {"User-Agent": "runpod-python/0.0.0 (https://runpod.io; support@runpod.io)"}
 
@@ -166,8 +214,7 @@ def file(file_url: str) -> dict:
     if file_type == "zip":
         unzipped_directory = os.path.join("job_files", file_name)
         os.makedirs(unzipped_directory, exist_ok=True)
-        with zipfile.ZipFile(output_file_path, "r") as zip_ref:
-            zip_ref.extractall(unzipped_directory)
+        _extract_zip(output_file_path, unzipped_directory)
         unzipped_directory = os.path.abspath(unzipped_directory)
     else:
         unzipped_directory = None
