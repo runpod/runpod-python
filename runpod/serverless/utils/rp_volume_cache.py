@@ -40,6 +40,10 @@ from runpod.serverless.modules.rp_logger import RunPodLogger
 log = RunPodLogger()
 
 _MTIME_TOLERANCE = 2.0  # seconds; tolerate coarse (NFS) mtime granularity
+# Extracted small files keep rwx for the owner and rx for group/other; no setuid,
+# setgid, sticky or group/other write bits, and the owner can always read/write.
+_EXTRACT_MODE_MASK = 0o755
+_OWNER_RW = 0o600
 _JOIN_TIMEOUT_SECONDS = 30.0  # bound the atexit wait so stalled volume I/O can't hang shutdown
 _SMALL_FILE_THRESHOLD = 256 * 1024  # bytes; <-threshold packs into one tar (metadata collapse)
 _FORMAT_VERSION = 1
@@ -306,6 +310,11 @@ class VolumeCache:
         tmp = _tmp_path(self._manifest_path)
         with open(tmp, "w") as fh:
             json.dump(payload, fh)
+            # The manifest is the commit record of a mirror: make its bytes
+            # durable before the rename publishes it, or a crash can leave a
+            # truncated manifest that hydrate treats as absent.
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, self._manifest_path)
 
     def _read_manifest(self):
@@ -613,12 +622,29 @@ class VolumeCache:
 
     @staticmethod
     def _extract_member(tf, member):
-        # Extract to "/" using the data filter when available (3.12+ path-traversal
-        # hardening); the per-member _is_safe_dest check above is the portable guard.
-        if hasattr(tarfile, "data_filter"):
-            tf.extract(member, "/", filter="data")
-        else:
-            tf.extract(member, "/")
+        """Write one regular-file member via temp file + rename.
+
+        Extracting in place would leave a truncated or half-written file behind
+        (and visible to readers) if the process dies or the disk fills mid-write.
+        Only regular files reach here, and the caller has already confined the
+        destination to the configured dirs, so tarfile's path filters are not
+        needed. Mode is limited to rwx for owner and rx for group/other.
+        """
+        dst = os.path.join("/", member.name)
+        tmp = _tmp_path(dst)
+        source = tf.extractfile(member)
+        try:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(tmp, "wb") as out:
+                shutil.copyfileobj(source, out)
+            os.chmod(tmp, (member.mode & _EXTRACT_MODE_MASK) | _OWNER_RW)
+            os.utime(tmp, (member.mtime, member.mtime))
+            os.replace(tmp, dst)
+        except BaseException:
+            _silent_remove(tmp)
+            raise
+        finally:
+            source.close()
 
     # ----------------------------------------------------------------- #
     # hydrate / sync
@@ -721,6 +747,10 @@ class VolumeCache:
             _silent_remove(self._small_archive_path)
 
         big_pairs = [(f, os.path.join(self._big_root, os.path.relpath(f, "/"))) for f in big_files]
+        # Stat BEFORE copying: this is the state the mirror copy is made from.
+        # A stat taken afterwards would label bytes copied earlier with the
+        # metadata of a later write.
+        pre_copy_meta = {f: self._file_meta(f) for f in big_files}
         prior_big = {e["path"]: e for e in (manifest.get("big", []) if manifest else [])}
         copied, current = self._copy_parallel(
             big_pairs,
@@ -732,7 +762,9 @@ class VolumeCache:
         # than restoring stale bytes left by the failed overwrite.
         mirrored = copied | current
         big_meta = [
-            m for m in (self._file_meta(f) for f in big_files) if m and m["path"] in mirrored
+            m
+            for f, m in pre_copy_meta.items()
+            if m and f in mirrored and self._file_meta(f) == m
         ]
         big_copied = len(copied)
 

@@ -1829,3 +1829,117 @@ def test_sync_keeps_mtime_on_every_file_when_only_chmod_is_denied(tmp_path, monk
     assert len(utimes) == 3  # mtime still restored on every file
     assert len(_messages(records, "debug", "EPERM")) == 1
     assert len(json.loads((vol / ".cache" / "ep1" / "manifest.json").read_text())["big"]) == 3
+
+
+# --------------------------------------------------------------------------- #
+# manifest integrity: changed-during-copy files, atomic small extract, fsync
+# --------------------------------------------------------------------------- #
+
+
+def _manifest_big_paths(vc):
+    return {e["path"] for e in vc._read_manifest()["big"]}
+
+
+def test_sync_does_not_record_big_file_modified_during_copy(tmp_path, monkeypatch):
+    vc, cache, vol = _mk_cache_with_volume(tmp_path)
+    big = cache / "model.bin"
+    big.write_bytes(_big_payload(1))
+    original_copy = VolumeCache._copy_file
+
+    def copy_then_modify_source(self, src, dst, **kwargs):
+        ok = original_copy(self, src, dst, **kwargs)
+        # The writer touches the source after the mirror copy captured v1.
+        big.write_bytes(_big_payload(2) + b"more")
+        _set_mtime(big, time.time() + 10)
+        return ok
+
+    monkeypatch.setattr(VolumeCache, "_copy_file", copy_then_modify_source)
+    vc.sync(background=False)
+
+    # The mirror holds v1 but the source is v2: the manifest must not claim
+    # the mirror is current for the new stat.
+    assert str(big) not in _manifest_big_paths(vc)
+
+    monkeypatch.setattr(VolumeCache, "_copy_file", original_copy)
+    vc.sync(background=False)
+    assert str(big) in _manifest_big_paths(vc)
+
+    big.unlink()
+    fresh = VolumeCache([str(cache)], namespace="ep1", volume_path=str(vol))
+    fresh.hydrate()
+    assert big.read_bytes() == _big_payload(2) + b"more"
+
+
+def test_sync_records_pre_copy_stat_for_big_file(tmp_path):
+    vc, cache, _vol = _mk_cache_with_volume(tmp_path)
+    big = cache / "model.bin"
+    big.write_bytes(_big_payload(1))
+    _set_mtime(big, 1_700_000_000)
+
+    vc.sync(background=False)
+
+    (entry,) = vc._read_manifest()["big"]
+    assert entry["size"] == len(_big_payload(1))
+    assert entry["mtime"] == 1_700_000_000
+
+
+def _stale_small_file_setup(tmp_path):
+    """A synced small file whose local copy is stale (older, different size)."""
+    vc, cache, vol = _mk_cache_with_volume(tmp_path)
+    small = cache / "config.json"
+    small.write_text("new-content-from-volume")
+    vc.sync(background=False)
+    small.write_text("old")
+    _set_mtime(small, 1_000_000)
+    fresh = VolumeCache([str(cache)], namespace="ep1", volume_path=str(vol))
+    return fresh, small
+
+
+def test_small_extract_replaces_file_atomically(tmp_path):
+    fresh, small = _stale_small_file_setup(tmp_path)
+
+    with open(small, "rb") as reader:  # a concurrent reader of the old file
+        assert fresh.hydrate() == 1
+        assert reader.read() == b"old"  # never sees a truncated/partial file
+
+    assert small.read_text() == "new-content-from-volume"
+
+
+def test_small_extract_failure_keeps_old_file_and_leaves_no_tmp(tmp_path, monkeypatch):
+    fresh, small = _stale_small_file_setup(tmp_path)
+
+    def failing_replace(src, dst):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "replace", failing_replace)
+    assert fresh.hydrate() == 0
+
+    assert small.read_text() == "old"
+    assert [p.name for p in small.parent.iterdir()] == ["config.json"]
+
+
+def test_small_extract_preserves_mtime(tmp_path):
+    vc, cache, vol = _mk_cache_with_volume(tmp_path)
+    small = cache / "config.json"
+    small.write_text("v1")
+    _set_mtime(small, 1_700_000_000)
+    vc.sync(background=False)
+    small.unlink()
+
+    VolumeCache([str(cache)], namespace="ep1", volume_path=str(vol)).hydrate()
+
+    assert int(small.stat().st_mtime) == 1_700_000_000
+
+
+def test_manifest_write_is_fsynced_before_rename(tmp_path, monkeypatch):
+    vc, cache, _vol = _mk_cache_with_volume(tmp_path)
+    events = []
+    real_fsync, real_replace = os.fsync, os.replace
+    monkeypatch.setattr(os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(
+        os, "replace", lambda s, d: (events.append(os.path.basename(d)), real_replace(s, d))[1]
+    )
+
+    vc._write_manifest([], [])
+
+    assert events.index("fsync") < events.index(vcmod._MANIFEST_NAME)
