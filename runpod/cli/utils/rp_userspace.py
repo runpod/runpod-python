@@ -8,6 +8,8 @@ import paramiko
 
 from runpod import SSH_KEY_PATH
 
+from .rp_known_hosts import apply_host_key_policy
+
 
 def find_ssh_key_file(pod_ip, pod_port):
     """Find the SSH key file that can be used to connect to the pod.
@@ -18,7 +20,7 @@ def find_ssh_key_file(pod_ip, pod_port):
     - Returns the path to the key file
     """
     ssh = paramiko.SSHClient()
-    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    apply_host_key_policy(ssh)
 
     for file in os.listdir(SSH_KEY_PATH):
         file_path = os.path.join(SSH_KEY_PATH, file)

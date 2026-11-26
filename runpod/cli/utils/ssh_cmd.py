@@ -4,6 +4,7 @@ Runpod | CLI | Utils | SSH Command
 Connect and run commands over SSH.
 """
 
+import shlex
 import signal
 import subprocess
 import sys
@@ -12,13 +13,19 @@ import threading
 import colorama
 import paramiko
 
+from runpod import SSH_KEY_PATH
 from runpod.cli import STOP_EVENT
 
 from .rp_info import get_pod_ssh_ip_port
+from .rp_known_hosts import apply_host_key_policy, ssh_host_key_options
 from .rp_runpodignore import get_ignore_list
 from .rp_userspace import find_ssh_key_file
 
 colorama.init(autoreset=True)  # Initialize colorama
+
+
+class SSHKeyNotFoundError(paramiko.SSHException):
+    """No local SSH key could authenticate to the pod."""
 
 
 class SSHConnection:
@@ -30,9 +37,15 @@ class SSHConnection:
         try:
             self.pod_ip, self.pod_port = get_pod_ssh_ip_port(pod_id)
             self.key_file = find_ssh_key_file(self.pod_ip, self.pod_port)
+            if self.key_file is None:
+                raise SSHKeyNotFoundError(
+                    f"No SSH key in {SSH_KEY_PATH} could connect to "
+                    f"{self.pod_ip}:{self.pod_port}. Add your public key to your "
+                    "Runpod account (rp ssh add) and restart the pod."
+                )
 
             self.ssh = paramiko.SSHClient()
-            self.ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            apply_host_key_policy(self.ssh)
             self.ssh.connect(
                 self.pod_ip,
                 port=self.pod_port,
@@ -55,8 +68,7 @@ class SSHConnection:
     def _get_ssh_options(self):
         """Get the SSH options for connecting to the pod."""
         return [
-            "-o",
-            "StrictHostKeyChecking=no",
+            *ssh_host_key_options(),
             "-o",
             "LogLevel=ERROR",
             "-p",
@@ -146,7 +158,7 @@ class SSHConnection:
         rsync_cmd.extend(
             [
                 "-e",
-                f"ssh {' '.join(self._get_ssh_options())}",
+                f"ssh {shlex.join(self._get_ssh_options())}",
                 local_path,
                 f"root@{self.pod_ip}:{remote_path}",
             ]

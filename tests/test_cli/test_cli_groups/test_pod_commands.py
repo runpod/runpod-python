@@ -1,5 +1,6 @@
 """ Test CLI pod commands """
 
+import shlex
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -287,3 +288,49 @@ class TestPodCommands(unittest.TestCase):
         
         # Verify the default workspace path is used
         mock_echo.assert_any_call("🔄 Syncing from source_pod:/workspace to dest_pod:/workspace")
+
+
+class TestSyncPodsShellQuoting(unittest.TestCase):
+    """User-supplied paths must not be interpreted by the remote shell."""
+
+    HOSTILE_SOURCE = "/work space/data; rm -rf x"
+    HOSTILE_DEST = "/dest $(touch pwned)/it's"
+
+    @patch("runpod.cli.groups.pod.commands.os.unlink")
+    @patch("runpod.cli.groups.pod.commands.tempfile.NamedTemporaryFile")
+    @patch("runpod.cli.groups.pod.commands.click.echo")
+    @patch("runpod.cli.groups.pod.commands.ssh_cmd.SSHConnection")
+    def test_remote_commands_quote_paths(
+        self, mock_ssh_connection, _echo, _temp_file, _unlink
+    ):
+        source, dest = MagicMock(), MagicMock()
+        for conn in (source, dest):
+            conn.__enter__.return_value = conn
+            conn.__exit__.return_value = None
+        source.ssh.exec_command.side_effect = [
+            (None, MagicMock(read=lambda: b"1"), None),
+            (None, MagicMock(read=lambda: b"exists"), None),
+            (None, MagicMock(read=lambda: b"created"), None),
+            (None, MagicMock(read=lambda: b"1K"), None),
+        ]
+        dest.ssh.exec_command.return_value = (None, MagicMock(read=lambda: b"1"), None)
+        mock_ssh_connection.side_effect = lambda pod_id: (
+            source if pod_id == "src" else dest
+        )
+
+        with patch("runpod.cli.groups.ssh.functions.get_user_pub_keys", return_value=[{}]):
+            result = CliRunner().invoke(
+                runpod_cli, ["pod", "sync", "src", "dst", self.HOSTILE_SOURCE, self.HOSTILE_DEST]
+            )
+        self.assertEqual(result.exit_code, 0, result.exception)
+
+        commands = [call.args[0] for call in source.ssh.exec_command.call_args_list]
+        commands += [cmd for call in source.run_commands.call_args_list for cmd in call.args[0]]
+        commands += [call.args[0] for call in dest.ssh.exec_command.call_args_list]
+        commands += [cmd for call in dest.run_commands.call_args_list for cmd in call.args[0]]
+
+        for command in commands:
+            for hostile in (self.HOSTILE_SOURCE, self.HOSTILE_DEST):
+                self.assertNotIn(f" {hostile}", command)
+        self.assertTrue(any(shlex.quote(self.HOSTILE_SOURCE) in c for c in commands))
+        self.assertTrue(any(shlex.quote(self.HOSTILE_DEST) in c for c in commands))

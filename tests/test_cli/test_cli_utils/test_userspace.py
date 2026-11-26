@@ -56,3 +56,20 @@ class TestFindSSHKeyFile(unittest.TestCase):
         ]
         result = find_ssh_key_file(self.pod_ip, self.pod_port)
         self.assertIsNone(result)
+
+
+class TestKeyDiscoveryHostKeyPolicy(unittest.TestCase):
+    """Key discovery must not auto-trust unknown or changed host keys."""
+
+    @patch("paramiko.SSHClient")
+    @patch("os.path.isfile", return_value=True)
+    @patch("os.listdir", return_value=["key1"])
+    def test_uses_pinned_known_hosts_policy(self, _listdir, _isfile, mock_client):
+        import paramiko
+
+        find_ssh_key_file("127.0.0.1", 22)
+
+        instance = mock_client.return_value
+        instance.load_host_keys.assert_called_once()
+        policy = instance.set_missing_host_key_policy.call_args.args[0]
+        self.assertNotIsInstance(policy, paramiko.AutoAddPolicy)
