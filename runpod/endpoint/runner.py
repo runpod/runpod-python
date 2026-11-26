@@ -46,7 +46,10 @@ class RunPodClient:
 
         self.rp_session = requests.Session()
         retries = Retry(total=5, backoff_factor=1, status_forcelist=[408, 429])
-        self.rp_session.mount("http://", HTTPAdapter(max_retries=retries))
+        adapter = HTTPAdapter(max_retries=retries)
+        # Endpoint URLs are https in production; mount both schemes.
+        self.rp_session.mount("http://", adapter)
+        self.rp_session.mount("https://", adapter)
 
         self.headers = {
             "Content-Type": "application/json",
