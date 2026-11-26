@@ -121,3 +121,15 @@ async def test_async_stream_stops_after_job_is_cancelled():
         chunks = [chunk async for chunk in job.stream()]
 
     assert chunks == ["partial"]
+
+
+def test_stream_tolerates_response_without_stream_key():
+    client = Mock()
+    client.get.side_effect = [
+        {"status": "IN_PROGRESS", "stream": [{"output": "partial"}]},
+        {"status": "FAILED", "error": "boom"},
+    ]
+    job = Job("ENDPOINT_ID", "job-1", client)
+
+    with patch("runpod.endpoint.runner.time.sleep"):
+        assert list(job.stream()) == ["partial"]
