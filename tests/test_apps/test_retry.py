@@ -4,13 +4,14 @@ import asyncio
 import json
 import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 import aiohttp
 import pytest
 
-from runpod.apps.errors import AppHTTPError, EndpointNotFound
+from runpod.apps.errors import AppHTTPError, EndpointNotFound, JobNotFound
 from runpod.apps.targets import (
     JOB_PROPAGATION_ATTEMPTS,
     RETRY_ATTEMPTS,
@@ -180,3 +181,42 @@ async def test_sync_transport_timeout_does_not_resubmit(flaky_server, monkeypatc
         await client.invoke({"input": {}}, timeout=0.2)
 
     assert flaky_server.state["hits"] == 1
+
+
+JOB_SCOPED_CALLS = {
+    "cancel": lambda client: client.cancel("missing-job"),
+    "retry": lambda client: client.retry("missing-job"),
+    "stream": lambda client: client.stream("missing-job", timeout=10).__anext__(),
+}
+
+
+@pytest.mark.parametrize("operation", sorted(JOB_SCOPED_CALLS))
+async def test_unknown_job_404_fails_fast(flaky_server, monkeypatch, operation):
+    import runpod
+
+    monkeypatch.setattr(runpod, "endpoint_url_base", flaky_server.url)
+    flaky_server.state["script"] = [404] * JOB_PROPAGATION_ATTEMPTS
+    client = QueueClient("endpoint", lambda: {}, app_name="a", resource_name="r")
+
+    started = time.monotonic()
+    with pytest.raises(JobNotFound) as exc_info:
+        await JOB_SCOPED_CALLS[operation](client)
+
+    assert time.monotonic() - started < 1.0
+    assert flaky_server.state["hits"] == 1
+    assert exc_info.value.job_id == "missing-job"
+    assert exc_info.value.status == 404
+    assert not isinstance(exc_info.value, EndpointNotFound)
+
+
+async def test_endpoint_404_on_run_still_maps_to_endpoint_not_found(
+    flaky_server, monkeypatch
+):
+    import runpod
+
+    monkeypatch.setattr(runpod, "endpoint_url_base", flaky_server.url)
+    flaky_server.state["script"] = [404]
+    client = QueueClient("endpoint", lambda: {}, app_name="a", resource_name="r")
+
+    with pytest.raises(EndpointNotFound):
+        await client.run({"input": {}})

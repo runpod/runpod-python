@@ -16,7 +16,12 @@ import aiohttp
 
 from .._hosts import endpoint_domain
 from ..user_agent import APPS_USER_AGENT
-from .errors import AppHTTPError, EndpointNotFound, RemoteExecutionError
+from .errors import (
+    AppHTTPError,
+    EndpointNotFound,
+    JobNotFound,
+    RemoteExecutionError,
+)
 from .protocol import FORMAT_JSON, FunctionRequest
 from .serialization import require_json_value
 from .spec import ResourceSpec
@@ -249,6 +254,15 @@ async def _request_json(
                 async with session.request(
                     method, url, json=payload, headers=headers
                 ) as resp:
+                    if (
+                        resp.status == 404
+                        and job_id is not None
+                        and not retry_not_found
+                    ):
+                        # job routes on a live endpoint: the endpoint exists,
+                        # so a 404 means the job id is unknown. retrying
+                        # cannot help.
+                        raise JobNotFound(job_id, method, url)
                     if resp.status == 404 and job_id is None:
                         last_exc = EndpointNotFound(app_name, resource_name)
                         if retry_not_found and attempt < attempts - 1:
@@ -271,6 +285,17 @@ async def _request_json(
     if last_exc is None:  # pragma: no cover - loop always runs once
         raise RuntimeError("request retry loop exited cleanly")
     raise last_exc
+
+
+JOB_ROUTE_PREFIXES = ("status/", "stream/", "cancel/", "retry/")
+
+
+def _job_id_from_path(path: str) -> Optional[str]:
+    """return the job id for job-scoped routes, None for endpoint routes."""
+    for prefix in JOB_ROUTE_PREFIXES:
+        if path.startswith(prefix):
+            return path[len(prefix) :]
+    return None
 
 
 async def _post_json(
@@ -408,10 +433,8 @@ class QueueClient:
             payload=payload,
             app_name=self._app_name,
             resource_name=self._resource_name,
-            retry_not_found=path.startswith(
-                ("status/", "stream/", "cancel/", "retry/")
-            ),
-            job_id=path[len("status/") :] if path.startswith("status/") else None,
+            retry_not_found=path.startswith("status/"),
+            job_id=_job_id_from_path(path),
         )
 
     async def run(
