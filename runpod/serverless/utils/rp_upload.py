@@ -31,6 +31,20 @@ if not logger.handlers:
     logger.propagate = False
 
 
+MULTIPART_SIZE_BYTES = 25 * 1024 * 1024
+MAX_TRANSFER_CONCURRENCY = 16
+
+
+def _available_cpu_count() -> int:
+    """
+    CPUs this process may actually use. sched_getaffinity respects container
+    cpusets, whereas cpu_count() reports every CPU on the host.
+    """
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return multiprocessing.cpu_count()
+
+
 def _import_boto3_dependencies():
     """
     Lazy-load boto3 dependencies.
@@ -112,7 +126,13 @@ def get_boto_client(
     """
     try:
         session, TransferConfig, Config = _import_boto3_dependencies()
-    except ImportError:
+    except ImportError as err:
+        if bucket_creds or os.environ.get("BUCKET_ENDPOINT_URL"):
+            raise ImportError(
+                "A bucket is configured (bucket credentials or BUCKET_ENDPOINT_URL) "
+                "but boto3 is not installed, so uploads cannot reach it. "
+                "Install with: pip install boto3"
+            ) from err
         logger.warning(
             "boto3 not installed. S3 upload functionality disabled. "
             "Install with: pip install boto3"
@@ -126,9 +146,9 @@ def get_boto_client(
     )
 
     transfer_config = TransferConfig(
-        multipart_threshold=1024 * 25,
-        max_concurrency=multiprocessing.cpu_count(),
-        multipart_chunksize=1024 * 25,
+        multipart_threshold=MULTIPART_SIZE_BYTES,
+        max_concurrency=min(_available_cpu_count(), MAX_TRANSFER_CONCURRENCY),
+        multipart_chunksize=MULTIPART_SIZE_BYTES,
         use_threads=True,
     )
 

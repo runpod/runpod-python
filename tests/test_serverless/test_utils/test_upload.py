@@ -132,6 +132,85 @@ class TestBotoConfig(unittest.TestCase):
             assert transfer_config == self.mock_transfer_config
 
 
+class TestTransferConfig(unittest.TestCase):
+    """Tests for the S3 TransferConfig built by get_boto_client"""
+
+    BUCKET_ENV = {
+        "BUCKET_ENDPOINT_URL": "https://bucket.example.com",
+        "BUCKET_ACCESS_KEY_ID": "key",
+        "BUCKET_SECRET_ACCESS_KEY": "secret",
+    }
+
+    def test_multipart_sizes_are_mebibytes(self):
+        """Multipart threshold and chunk size must be MiB, not KiB."""
+        with patch.dict(os.environ, self.BUCKET_ENV, clear=True):
+            _, transfer_config = rp_upload.get_boto_client()
+
+        self.assertEqual(transfer_config.multipart_threshold, 25 * 1024 * 1024)
+        self.assertEqual(transfer_config.multipart_chunksize, 25 * 1024 * 1024)
+
+    def test_concurrency_follows_cpu_affinity(self):
+        """Concurrency honours the CPUs this process may run on."""
+        with patch.dict(os.environ, self.BUCKET_ENV, clear=True), patch(
+            "runpod.serverless.utils.rp_upload.os.sched_getaffinity",
+            return_value={0, 1},
+            create=True,
+        ), patch(
+            "runpod.serverless.utils.rp_upload.multiprocessing.cpu_count",
+            return_value=64,
+        ):
+            _, transfer_config = rp_upload.get_boto_client()
+
+        self.assertEqual(transfer_config.max_concurrency, 2)
+
+    def test_concurrency_is_bounded(self):
+        """A host with many CPUs must not translate into unbounded threads."""
+        with patch.dict(os.environ, self.BUCKET_ENV, clear=True), patch(
+            "runpod.serverless.utils.rp_upload.os.sched_getaffinity",
+            return_value=set(range(256)),
+            create=True,
+        ):
+            _, transfer_config = rp_upload.get_boto_client()
+
+        self.assertEqual(
+            transfer_config.max_concurrency, rp_upload.MAX_TRANSFER_CONCURRENCY
+        )
+
+
+class TestMissingBoto3(unittest.TestCase):
+    """Behaviour when boto3 is not installed"""
+
+    def setUp(self):
+        patcher = patch(
+            "runpod.serverless.utils.rp_upload._import_boto3_dependencies",
+            side_effect=ImportError("boto3 is required"),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_bucket_configured_raises_actionable_error(self):
+        env = {"BUCKET_ENDPOINT_URL": "https://bucket.example.com"}
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(ImportError) as ctx:
+                rp_upload.get_boto_client()
+
+        self.assertIn("pip install boto3", str(ctx.exception))
+
+    def test_bucket_creds_argument_raises(self):
+        creds = {
+            "endpointUrl": "https://bucket.example.com",
+            "accessId": "key",
+            "accessSecret": "secret",
+        }
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(ImportError):
+                rp_upload.get_boto_client(creds)
+
+    def test_no_bucket_configured_still_falls_back(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(rp_upload.get_boto_client(), (None, None))
+
+
 # ---------------------------------------------------------------------------- #
 #                                 Upload Image                                 #
 # ---------------------------------------------------------------------------- #
