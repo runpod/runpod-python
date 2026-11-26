@@ -2,8 +2,9 @@
 PodWorker | modules | download.py
 
 Called when inputs are images or zip files.
-Downloads them into a temporary directory called "input_objects".
-This directory is cleaned up after the job is complete.
+download_files_from_urls saves files under "jobs/<job_id>/downloaded_files";
+file() saves under "job_files" (zips are extracted into "job_files/<uuid>").
+rp_cleanup.clean() removes these directories after the job is complete.
 """
 
 import os

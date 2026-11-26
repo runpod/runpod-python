@@ -2,9 +2,12 @@
 Test cleanup.py
 """
 
+import os
 from unittest.mock import patch
 
-from runpod.serverless.utils import rp_cleanup
+import pytest
+
+from runpod.serverless.utils import rp_cleanup, rp_download
 
 
 def test_clean_no_folders():
@@ -46,3 +49,85 @@ def test_clean_with_folders():
         mock_rmtree.assert_any_call("test_folder1", ignore_errors=True)
         mock_rmtree.assert_any_call("test_folder2", ignore_errors=True)
         mock_remove.assert_not_called()
+
+
+class _FakeResponse:
+    """Minimal streamed response for rp_download.download_files_from_urls."""
+
+    headers = {"Content-Length": "4"}
+
+    def raise_for_status(self):
+        return None
+
+    def iter_content(self, chunk_size=1024):
+        yield b"data"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+@pytest.fixture
+def workdir(tmp_path, monkeypatch):
+    """Run in an empty cwd, as a worker does, so relative paths stay isolated."""
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _download(job_id):
+    with patch(
+        "runpod.serverless.utils.rp_download.safe_get", return_value=_FakeResponse()
+    ):
+        paths = rp_download.download_files_from_urls(job_id, "https://example.com/a.png")
+    assert os.path.isfile(paths[0])
+
+
+def test_clean_removes_downloaded_files(workdir):
+    _download("job-1")
+
+    rp_cleanup.clean()
+
+    assert os.listdir(workdir) == []
+
+
+def test_clean_removes_downloads_of_every_job(workdir):
+    _download("job-1")
+    _download("job-2")
+
+    rp_cleanup.clean()
+
+    assert os.listdir(workdir) == []
+
+
+def test_clean_with_job_id_only_removes_that_job(workdir):
+    _download("job-1")
+    _download("job-2")
+
+    rp_cleanup.clean(job_id="job-1")
+
+    assert os.listdir(workdir / "jobs") == ["job-2"]
+
+
+def test_clean_keeps_other_content_in_jobs_dir(workdir):
+    _download("job-1")
+    (workdir / "jobs" / "job-1" / "notes.txt").write_text("mine")
+    (workdir / "jobs" / "unrelated").mkdir()
+
+    rp_cleanup.clean()
+
+    assert (workdir / "jobs" / "job-1" / "notes.txt").read_text() == "mine"
+    assert (workdir / "jobs" / "unrelated").is_dir()
+    assert not (workdir / "jobs" / "job-1" / "downloaded_files").exists()
+
+
+@pytest.mark.parametrize("bad_job_id", ["../victim", "a/b", "..", "."])
+def test_clean_rejects_job_id_with_path_components(workdir, bad_job_id):
+    (workdir / "victim").mkdir()
+    (workdir / "victim" / "downloaded_files").mkdir()
+
+    with pytest.raises(ValueError):
+        rp_cleanup.clean(job_id=bad_job_id)
+
+    assert (workdir / "victim" / "downloaded_files").is_dir()

@@ -6,13 +6,57 @@ Called to clean up the worker pod after a job is completed.
 
 import os
 import shutil
-from typing import List
+from typing import List, Optional
+
+# Must match the layout written by rp_download.download_files_from_urls:
+# jobs/<job_id>/downloaded_files
+JOBS_DIR = "jobs"
+DOWNLOADED_FILES_DIR = "downloaded_files"
 
 
-def clean(folder_list: List[str] = None):
+def _remove_job_downloads(job_id: str) -> None:
+    """Remove jobs/<job_id>/downloaded_files, then prune now-empty parents.
+
+    Only the directory rp_download creates is removed; anything else a user
+    placed under jobs/ is left alone, and parents are removed only if empty.
     """
-    Removes the downloads folder.
+    job_dir = os.path.join(JOBS_DIR, job_id)
+    downloads = os.path.join(job_dir, DOWNLOADED_FILES_DIR)
+    if not os.path.isdir(downloads):
+        return  # nothing of ours here; do not prune a directory we did not create
+    shutil.rmtree(downloads, ignore_errors=True)
+    for directory in (job_dir, JOBS_DIR):
+        try:
+            os.rmdir(directory)
+        except OSError:
+            return  # not empty, or already gone
+
+
+def _remove_downloads(job_id: Optional[str]) -> None:
+    if job_id is not None:
+        if job_id in ("", ".", "..") or os.path.basename(job_id) != job_id:
+            raise ValueError(f"Invalid job_id for cleanup: {job_id!r}")
+        _remove_job_downloads(job_id)
+        return
+
+    try:
+        job_ids = os.listdir(JOBS_DIR)
+    except OSError:
+        return
+    for name in job_ids:
+        _remove_job_downloads(name)
+
+
+def clean(folder_list: List[str] = None, job_id: Optional[str] = None):
     """
+    Removes the download folders created for a job.
+
+    Removes input_objects, output_objects, job_files, output.zip and the
+    jobs/<job_id>/downloaded_files directories written by rp_download. With
+    ``job_id`` only that job's downloads are removed; otherwise every job's.
+    """
+    _remove_downloads(job_id)
+
     shutil.rmtree("input_objects", ignore_errors=True)
     shutil.rmtree("output_objects", ignore_errors=True)
 
