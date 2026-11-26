@@ -16,6 +16,7 @@ import os
 from typing import Optional
 
 MAX_MESSAGE_LENGTH = 4096
+TIP_LEVEL = "TIP"
 LOG_LEVELS = ["NOTSET", "TRACE", "DEBUG", "INFO", "WARN", "ERROR"]
 _batch_id: ContextVar[Optional[str]] = ContextVar("runpod_batch_id", default=None)
 
@@ -81,9 +82,12 @@ class RunPodLogger:
         if self.level == "NOTSET":
             return
 
-        level_index = LOG_LEVELS.index(self.level)
-        if level_index > LOG_LEVELS.index(message_level) and message_level != "TIP":
-            return
+        # Tips are not a severity: they are always shown unless logging is off,
+        # and "TIP" is intentionally absent from LOG_LEVELS.
+        if message_level != TIP_LEVEL:
+            level_index = LOG_LEVELS.index(self.level)
+            if level_index > LOG_LEVELS.index(message_level):
+                return
 
         message = str(message)
         if batch_id := _batch_id.get():
@@ -152,7 +156,7 @@ class RunPodLogger:
         """
         tip log
         """
-        self.log(message, "TIP")
+        self.log(message, TIP_LEVEL)
 
     def trace(self, message, request_id: Optional[str] = None):
         """

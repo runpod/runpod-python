@@ -303,6 +303,19 @@ class TestRunJob(IsolatedAsyncioTestCase):
         job_result_int = await rp_job.run_job(mock_handler, self.sample_job)
         assert job_result_int == {"output": 123}
 
+    async def test_oversized_output_still_succeeds(self):
+        """
+        A return body over the size limit triggers a tip but does not fail the job.
+        """
+        mock_handler = Mock()
+        mock_handler.return_value = "a" * 21_000_000
+
+        with patch("builtins.print") as mock_print:
+            job_result = await rp_job.run_job(mock_handler, self.sample_job)
+
+        assert job_result == {"output": "a" * 21_000_000}
+        assert any("TIP" in str(call.args[0]) for call in mock_print.call_args_list)
+
     async def test_job_with_errors(self):
         """
         Tests the run_job function with errors
