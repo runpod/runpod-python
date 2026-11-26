@@ -310,3 +310,18 @@ if __name__ == "__main__":
     print("[ Top 10 ]")
     for stat in top_stats[:10]:
         print(stat)
+
+
+class TestJobOutputDefaultTimeout(IsolatedAsyncioTestCase):
+    """timeout=0 means "do not wait", the same as the sync client."""
+
+    async def test_output_without_timeout_does_not_raise_for_unfinished_job(self):
+        """An unfinished job returns its current (empty) output, like sync."""
+        session = AsyncMock()
+        response = AsyncMock()
+        response.json.return_value = {"status": "IN_PROGRESS"}
+        session.get.return_value = response
+
+        job = Job("endpoint_id", "job_id", session, {})
+
+        assert await job.output() is None

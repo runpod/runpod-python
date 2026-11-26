@@ -74,6 +74,11 @@ class Job:
     async def output(self, timeout: int = 0) -> Any:
         """Waits for serverless API job to complete or fail
 
+        Args:
+            timeout: Seconds to wait for completion. 0 (default) does not
+                wait, matching the sync client: an unfinished job returns
+                its current output.
+
         Returns:
             Output of job
         Raises:
@@ -88,10 +93,11 @@ class Job:
             raise_for_job_state(self.job_id, self.job_status, self.job_error)
             return self.job_output
 
-        try:
-            await asyncio.wait_for(self._wait_for_completion(), timeout)
-        except asyncio.TimeoutError as exc:
-            raise TimeoutError("Job timed out.") from exc
+        if timeout > 0:
+            try:
+                await asyncio.wait_for(self._wait_for_completion(), timeout)
+            except asyncio.TimeoutError as exc:
+                raise TimeoutError("Job timed out.") from exc
 
         job_data = await self._fetch_job()
         raise_for_job_state(self.job_id, job_data["status"], job_data.get("error"))
