@@ -325,3 +325,32 @@ class TestJobOutputDefaultTimeout(IsolatedAsyncioTestCase):
         job = Job("endpoint_id", "job_id", session, {})
 
         assert await job.output() is None
+
+
+class TestEndpointRunInputWrapping(IsolatedAsyncioTestCase):
+    """run() wraps bare input in {"input": ...} exactly like the sync client."""
+
+    def setUp(self):
+        import runpod
+
+        runpod.api_key = "MOCK_API_KEY"
+
+    async def _posted_json(self, endpoint_input):
+        response = MagicMock()
+        response.json = AsyncMock(return_value={"id": "job_id"})
+        session = MagicMock()
+        session.post.return_value.__aenter__.return_value = response
+
+        await Endpoint("endpoint_id", session).run(endpoint_input)
+
+        return session.post.call_args.kwargs["json"]
+
+    async def test_already_wrapped_input_is_not_wrapped_again(self):
+        assert await self._posted_json({"input": {"prompt": "hi"}}) == {
+            "input": {"prompt": "hi"}
+        }
+
+    async def test_bare_input_is_wrapped(self):
+        assert await self._posted_json({"prompt": "hi"}) == {
+            "input": {"prompt": "hi"}
+        }

@@ -172,8 +172,12 @@ class Endpoint:
         Returns:
             Newly created job
         """
+        # Same rule as the sync client: only wrap input not already wrapped.
+        if not endpoint_input.get("input"):
+            endpoint_input = {"input": endpoint_input}
+
         async with self.session.post(
-            self.endpoint_url, headers=self.headers, json={"input": endpoint_input}
+            self.endpoint_url, headers=self.headers, json=endpoint_input
         ) as resp:
             json_resp = await resp.json()
 
