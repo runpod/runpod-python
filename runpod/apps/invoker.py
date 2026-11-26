@@ -44,11 +44,19 @@ class StreamInvoker:
 
     def __call__(self, *args: Any, **kwargs: Any) -> Iterator[Any]:
         agen = self._factory(*args, **kwargs)
-        while True:
-            try:
-                yield block(agen.__anext__())
-            except StopAsyncIteration:
-                return
+        try:
+            while True:
+                try:
+                    yield block(agen.__anext__())
+                except StopAsyncIteration:
+                    return
+        finally:
+            # a consumer that stops early (break, exception, close()) would
+            # otherwise leave the async generator suspended on the background
+            # loop, so its finally blocks and open connections never release.
+            aclose = getattr(agen, "aclose", None)
+            if aclose is not None:
+                block(aclose())
 
     def aio(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
         return self._factory(*args, **kwargs)
