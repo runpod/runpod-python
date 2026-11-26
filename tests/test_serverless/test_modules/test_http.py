@@ -4,12 +4,15 @@ Test rp_http.py module.
 
 # pylint: disable=too-few-public-methods
 
+import asyncio
 import gc
 import json
 import unittest
 from unittest.mock import AsyncMock, patch
 
 import aiohttp
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 from runpod.serverless.modules import rp_http
 
@@ -64,6 +67,7 @@ class TestHTTP(unittest.IsolatedAsyncioTestCase):
                 data=str(json.dumps(self.job_data, ensure_ascii=False)),
                 headers={
                     "charset": "utf-8",
+                    "X-Request-ID": "test_id",
                     "Content-Type": "application/x-www-form-urlencoded",
                 },
                 raise_for_status=True,
@@ -118,9 +122,10 @@ class TestHTTP(unittest.IsolatedAsyncioTestCase):
 
             mock_dumps.side_effect = TypeError("Forced exception")
 
-            send_return_local = await rp_http.send_result(
-                aiohttp.ClientSession(), self.job_data, self.job
-            )
+            async with aiohttp.ClientSession() as session:
+                send_return_local = await rp_http.send_result(
+                    session, self.job_data, self.job
+                )
 
             assert send_return_local is None
             assert mock_log.debug.call_count == 0
@@ -158,6 +163,7 @@ class TestHTTP(unittest.IsolatedAsyncioTestCase):
                 data=str(json.dumps(self.job_data, ensure_ascii=False)),
                 headers={
                     "charset": "utf-8",
+                    "X-Request-ID": "test_id",
                     "Content-Type": "application/x-www-form-urlencoded",
                 },
                 raise_for_status=True,
@@ -166,3 +172,60 @@ class TestHTTP(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTransmitAgainstLocalServer(unittest.IsolatedAsyncioTestCase):
+    """Exercise result delivery over real sockets against a local server."""
+
+    async def asyncSetUp(self) -> None:
+        self.received = []
+        self.drop_first_n = 0
+        self.attempts = 0
+        app = web.Application()
+        app.router.add_post("/done", self._handler)
+        self.server = TestServer(app)
+        await self.server.start_server()
+        self.url_template = str(self.server.make_url("/done?id=$ID"))
+
+    async def asyncTearDown(self) -> None:
+        await self.server.close()
+
+    async def _handler(self, request):
+        self.attempts += 1
+        if self.attempts <= self.drop_first_n:
+            request.transport.close()
+            return web.Response(status=500)
+        self.received.append(
+            (request.headers.get("X-Request-ID"), await request.text())
+        )
+        return web.Response(text="ok")
+
+    async def test_result_delivered_after_connection_error(self):
+        """A dropped connection is retried instead of losing the result."""
+        self.drop_first_n = 1
+        with patch.object(rp_http, "JOB_DONE_URL", self.url_template):
+            async with aiohttp.ClientSession() as session:
+                await rp_http.send_result(session, {"output": "x"}, {"id": "job-1"})
+
+        assert len(self.received) == 1
+        assert self.received[0][0] == "job-1"
+
+    async def test_request_id_not_left_on_shared_session(self):
+        """The job id must not leak into other requests on the session."""
+        with patch.object(rp_http, "JOB_DONE_URL", self.url_template):
+            async with aiohttp.ClientSession() as session:
+                await rp_http.send_result(session, {"output": "x"}, {"id": "job-1"})
+                assert "X-Request-ID" not in session.headers
+
+    async def test_concurrent_sends_carry_their_own_request_id(self):
+        """Each concurrent send reports its own job id."""
+        with patch.object(rp_http, "JOB_DONE_URL", self.url_template):
+            async with aiohttp.ClientSession() as session:
+                await asyncio.gather(
+                    *(
+                        rp_http.send_result(session, {"output": i}, {"id": f"job-{i}"})
+                        for i in range(5)
+                    )
+                )
+
+        assert sorted(rid for rid, _ in self.received) == [f"job-{i}" for i in range(5)]
