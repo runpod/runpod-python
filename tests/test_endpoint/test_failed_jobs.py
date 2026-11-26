@@ -87,3 +87,37 @@ async def test_async_job_output_raises_on_failure():
         await job.output(timeout=3)
 
     assert caught.value.status == "FAILED"
+
+
+MAX_POLLS_BEFORE_GIVING_UP = 5
+
+
+def _cancelled_stream_responses():
+    """Yield one chunk, then CANCELLED forever; fail if the caller never stops."""
+    yield {"status": "IN_PROGRESS", "stream": [{"output": "partial"}]}
+    for _ in range(MAX_POLLS_BEFORE_GIVING_UP):
+        yield {"status": "CANCELLED", "stream": []}
+    raise AssertionError("stream() kept polling a cancelled job")
+
+
+def test_stream_stops_after_job_is_cancelled():
+    client = Mock()
+    client.get.side_effect = _cancelled_stream_responses()
+    job = Job("ENDPOINT_ID", "job-1", client)
+
+    with patch("runpod.endpoint.runner.time.sleep"):
+        assert list(job.stream()) == ["partial"]
+
+
+async def test_async_stream_stops_after_job_is_cancelled():
+    responses = _cancelled_stream_responses()
+    response = AsyncMock()
+    response.json.side_effect = lambda: next(responses)
+    session = AsyncMock()
+    session.get.return_value = response
+    job = AsyncJob("ENDPOINT_ID", "job-1", session, headers={})
+
+    with patch("runpod.endpoint.asyncio.asyncio_runner.asyncio.sleep"):
+        chunks = [chunk async for chunk in job.stream()]
+
+    assert chunks == ["partial"]
