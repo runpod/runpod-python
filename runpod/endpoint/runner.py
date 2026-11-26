@@ -17,6 +17,9 @@ from runpod.endpoint.helpers import (
 )
 
 
+POLL_INTERVAL_SECONDS = 1
+
+
 # ---------------------------------------------------------------------------- #
 #                                    Client                                    #
 # ---------------------------------------------------------------------------- #
@@ -152,11 +155,14 @@ class Job:
             JobError: The job ended FAILED, TIMED_OUT or CANCELLED.
         """
         if timeout > 0:
+            # Count elapsed wall-clock time, not sleeps: status requests
+            # take time too and must not extend the caller's budget.
+            deadline = time.monotonic() + timeout
             while not is_completed(self.status()):
-                time.sleep(1)
-                timeout -= 1
-                if timeout <= 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     raise TimeoutError("Job timed out.")
+                time.sleep(min(POLL_INTERVAL_SECONDS, remaining))
 
         if self.job_status is None:
             job_state = self._fetch_job()
@@ -248,12 +254,14 @@ class Endpoint:
 
         Args:
             request_input: The input to pass into the endpoint.
-            timeout: Maximum time to wait for the job to complete.
+            timeout: Maximum total seconds for the request and the wait for
+                the job to complete.
 
         Raises:
             TimeoutError: The job did not finish within timeout.
             JobError: The job ended FAILED, TIMED_OUT or CANCELLED.
         """
+        deadline = time.monotonic() + timeout
         if not request_input.get("input"):
             request_input = {"input": request_input}
 
@@ -269,9 +277,14 @@ class Endpoint:
             )
             return job_request.get("output", None)
 
+        # `timeout` is one budget shared by the HTTP call and the polling.
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Job timed out.")
+
         return Job(
             self.endpoint_id, job_request["id"], self.rp_client
-        ).output(timeout=timeout)
+        ).output(timeout=remaining)
 
     def health(self, timeout: int = 3) -> Dict[str, Any]:
         """

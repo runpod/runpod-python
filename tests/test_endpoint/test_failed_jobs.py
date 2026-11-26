@@ -133,3 +133,75 @@ def test_stream_tolerates_response_without_stream_key():
 
     with patch("runpod.endpoint.runner.time.sleep"):
         assert list(job.stream()) == ["partial"]
+
+
+class FakeClock:
+    """Deterministic stand-in for the `time` module: sleeping advances it."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def _slow_unfinished_client(clock, request_seconds):
+    """A client whose every call takes `request_seconds` and never finishes."""
+    client = Mock()
+
+    def slow_get(*_args, **_kwargs):
+        clock.now += request_seconds
+        return {"id": "job-1", "status": "IN_PROGRESS"}
+
+    client.get.side_effect = slow_get
+    return client
+
+
+def test_output_timeout_counts_elapsed_time_not_sleeps():
+    clock = FakeClock()
+    job = Job("ENDPOINT_ID", "job-1", _slow_unfinished_client(clock, 3))
+
+    with patch("runpod.endpoint.runner.time", clock):
+        with pytest.raises(TimeoutError):
+            job.output(timeout=5)
+
+    assert clock.now < 5 + 3 + 1
+
+
+def test_run_sync_uses_a_single_timeout_budget(endpoint):
+    clock = FakeClock()
+    client = _slow_unfinished_client(clock, 0)
+    endpoint.rp_client = client
+
+    def slow_post(*_args, **_kwargs):
+        clock.now += 4
+        return {"id": "job-1", "status": "IN_PROGRESS"}
+
+    client.post.side_effect = slow_post
+
+    with patch("runpod.endpoint.runner.time", clock):
+        with pytest.raises(TimeoutError):
+            endpoint.run_sync({"prompt": "hi"}, timeout=5)
+
+    assert clock.now <= 5 + 1
+
+
+def test_run_sync_times_out_when_post_consumed_the_whole_budget(endpoint):
+    clock = FakeClock()
+    client = _slow_unfinished_client(clock, 0)
+    endpoint.rp_client = client
+
+    def slow_post(*_args, **_kwargs):
+        clock.now += 5
+        return {"id": "job-1", "status": "IN_PROGRESS"}
+
+    client.post.side_effect = slow_post
+
+    with patch("runpod.endpoint.runner.time", clock):
+        with pytest.raises(TimeoutError):
+            endpoint.run_sync({"prompt": "hi"}, timeout=5)
+
+    client.get.assert_not_called()
