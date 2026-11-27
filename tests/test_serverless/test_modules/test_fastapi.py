@@ -357,3 +357,44 @@ class TestFastAPI(unittest.TestCase):
             error_status_return = asyncio.run(error_worker_api._sim_status("test-123"))
             assert "error" in error_status_return
 
+
+
+# Packages that only the fastapi[all] / uvicorn[standard] extras install.
+EXTRAS_ONLY_MODULES = (
+    "fastapi_cli",
+    "uvloop",
+    "httptools",
+    "websockets",
+    "watchfiles",
+    "dotenv",
+    "email_validator",
+    "multipart",
+    "jinja2",
+    "orjson",
+    "ujson",
+    "yaml",
+    "sentry_sdk",
+)
+
+
+def test_worker_api_serves_without_fastapi_extras():
+    """The local API server needs only plain fastapi and uvicorn."""
+    import subprocess
+    import sys
+
+    blocked = ", ".join(repr(name) for name in EXTRAS_ONLY_MODULES)
+    script = (
+        "import sys\n"
+        f"for name in ({blocked},): sys.modules[name] = None\n"
+        "import asyncio, uvicorn\n"
+        "from runpod.serverless.modules.rp_fastapi import WorkerAPI\n"
+        "api = WorkerAPI({'handler': lambda job: job['input']})\n"
+        "config = uvicorn.Config(api.rp_app, host='127.0.0.1', port=0)\n"
+        "config.load()\n"
+        "print(config.loop, config.http_protocol_class.__name__)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert "H11Protocol" in result.stdout
