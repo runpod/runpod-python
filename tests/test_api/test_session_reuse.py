@@ -6,6 +6,8 @@ import subprocess
 import sys
 import textwrap
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import aiohttp
@@ -17,6 +19,8 @@ from runpod.api.graphql import run_graphql_query, run_graphql_query_async
 from runpod.api.rest import run_rest_request, run_rest_request_async
 
 CALLS = 5
+THREADS = 30
+SLOW_RESPONSE_SECONDS = 0.05
 
 
 class _CountingServer(ThreadingHTTPServer):
@@ -27,6 +31,8 @@ class _CountingServer(ThreadingHTTPServer):
         self.connections = 0
         self.requests = 0
         self.authorizations = []
+        self.cookies = []
+        self.response_delay = 0.0
 
     def get_request(self):
         request = super().get_request()
@@ -45,9 +51,12 @@ class _Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         self.server.authorizations.append(self.headers.get("Authorization"))
+        self.server.cookies.append(self.headers.get("Cookie"))
+        time.sleep(self.server.response_delay)
         body = json.dumps({"data": {}, "id": "pod-1"}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Set-Cookie", "lb=" + self.headers.get("Authorization", "")[-1:])
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -194,3 +203,22 @@ def test_async_sessions_close_with_their_loop_without_warnings(api_server):
     assert "Unclosed" not in result.stderr
     assert "ResourceWarning" not in result.stderr
     assert api_server.connections == 3
+
+
+def test_sync_calls_do_not_send_cookies_set_for_another_api_key(api_server):
+    """the session is shared by every API key, so it must not keep cookies."""
+    run_graphql_query("query { a }", api_key="tenant-a")
+    run_graphql_query("query { b }", api_key="tenant-b")
+    run_rest_request("GET", "/v2/pods", api_key="tenant-b")
+
+    assert api_server.cookies == [None, None, None]
+
+
+def test_threaded_calls_do_not_overflow_the_connection_pool(api_server, caplog):
+    """concurrent callers must not churn connections through a too-small pool."""
+    api_server.response_delay = SLOW_RESPONSE_SECONDS
+
+    with ThreadPoolExecutor(max_workers=THREADS) as pool:
+        list(pool.map(lambda _: run_rest_request("GET", "/v2/pods"), range(THREADS)))
+
+    assert "Connection pool is full" not in caplog.text
