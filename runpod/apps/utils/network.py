@@ -3,10 +3,13 @@
 import os
 from typing import Any, Dict, Optional
 
-import aiohttp
+from ..._lazy import LazyModule
 
 from ...user_agent import APPS_USER_AGENT
 from .http import raise_for_status
+
+# deferred: aiohttp is only needed once a request is made
+aiohttp = LazyModule("aiohttp")
 
 
 def runtime_headers() -> Optional[Dict[str, str]]:
