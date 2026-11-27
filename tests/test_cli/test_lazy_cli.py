@@ -142,7 +142,7 @@ def test_shell_completion_lists_commands_without_heavy_modules():
 
 def test_ssh_helpers_import_without_paramiko_or_colorama_side_effects():
     result = _run_isolated(
-        f"""
+        """
         import json, sys
         before = sys.stdout
         import runpod.cli.groups.ssh.functions
