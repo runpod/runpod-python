@@ -249,7 +249,7 @@ def test_two_step_login_across_processes(signup_server, tmp_path):
     import sys
     from pathlib import Path
 
-    import tomli
+    import tomllib
 
     home = tmp_path / "home"
     home.mkdir()
@@ -302,7 +302,7 @@ def test_two_step_login_across_processes(signup_server, tmp_path):
     )
     assert start[2]["codeChallenge"] == challenge.decode().rstrip("=")
     credentials = home / ".runpod" / "config.toml"
-    assert tomli.loads(credentials.read_text()) == {
+    assert tomllib.loads(credentials.read_text()) == {
         "automation": {"api_key": "rpa_test"}
     }
     assert stat.S_IMODE(credentials.stat().st_mode) == 0o600
