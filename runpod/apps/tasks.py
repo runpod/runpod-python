@@ -17,7 +17,7 @@ import sys
 import time
 from typing import Any
 
-import aiohttp
+from .._lazy import LazyModule
 
 from .._hosts import proxy_url
 from ..user_agent import APPS_USER_AGENT
@@ -26,6 +26,9 @@ from .context import CLEANUP_TIMEOUT
 from .invoker import Invoker
 from .spec import ResourceSpec
 from .utils.http import raise_for_status
+
+# deferred: aiohttp is only needed once a request is made
+aiohttp = LazyModule("aiohttp")
 
 log = logging.getLogger(__name__)
 
