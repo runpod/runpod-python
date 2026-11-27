@@ -16,7 +16,10 @@ Lifetime rules:
   an ``atexit`` hook that closes their session on that loop.
 * A loop closed with plain ``loop.close()`` skips that finalization. Its
   entry is dropped the next time any loop asks for a session, because the
-  session references its loop and would otherwise keep it alive.
+  session references its loop and would otherwise keep it alive. The session
+  is marked closed first, since it can no longer be awaited closed on that
+  loop, so aiohttp does not report it as leaked; its sockets are released
+  when they are garbage collected.
 * After ``fork`` the child must not touch pooled sockets shared with the
   parent, so it forgets every session without closing it.
 
@@ -84,7 +87,26 @@ def _forget(loop: asyncio.AbstractEventLoop, session: aiohttp.ClientSession) -> 
 def _drop_closed_loops() -> None:
     """forget sessions of loops closed without finalizing async generators."""
     for loop in [loop for loop in _sessions if loop.is_closed()]:
-        del _sessions[loop]
+        _mark_closed(_sessions.pop(loop).session)
+
+
+def _mark_closed(session: aiohttp.ClientSession) -> None:
+    """close a session whose loop is gone, without running anything on that loop.
+
+    The public ``close()`` is a coroutine that needs the loop. The connector's
+    synchronous ``_close()`` skips loop work once the loop is closed and only
+    clears the pool and flags the connector closed, which is what stops
+    aiohttp from logging an unclosed session and connector.
+    """
+    connector = session.connector
+    if connector is None or connector.closed:
+        return
+    try:
+        connector._close()  # pylint: disable=protected-access
+    except (AttributeError, RuntimeError):
+        # a future aiohttp without this helper, or work it could not cancel
+        # on the dead loop: fall back to aiohttp's own unclosed warning
+        pass
 
 
 def _new_session() -> aiohttp.ClientSession:
