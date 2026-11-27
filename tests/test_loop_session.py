@@ -1,7 +1,19 @@
 """tests for the shared per-loop aiohttp session module."""
 
+import asyncio
+import gc
 import subprocess
 import sys
+import threading
+import warnings
+import weakref
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from runpod import loop_session
+
+RUNS = 20
 
 
 def test_import_does_not_load_aiohttp():
@@ -16,3 +28,97 @@ def test_import_does_not_load_aiohttp():
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "False"
+
+
+@pytest.fixture(autouse=True)
+def _no_sessions_left():
+    yield
+    with loop_session._lock:
+        loop_session._sessions.clear()
+
+
+def test_asyncio_run_frees_loop_and_session():
+    """a sync caller using asyncio.run per job must not retain every loop."""
+    loops = []
+
+    async def use_session():
+        await loop_session.get_session()
+        loops.append(weakref.ref(asyncio.get_running_loop()))
+
+    for _ in range(RUNS):
+        asyncio.run(use_session())
+    gc.collect()
+
+    assert len(loop_session._sessions) == 0
+    assert all(ref() is None for ref in loops)
+
+
+def test_loop_closed_without_shutdown_is_dropped_on_next_use():
+    """loop.close() skips async generator finalization; the entry must not leak."""
+    loop = asyncio.new_event_loop()
+    loop.run_until_complete(loop_session.get_session())
+    loop.close()
+    loop_ref = weakref.ref(loop)
+    del loop
+
+    async def use_session():
+        await loop_session.get_session()
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ResourceWarning)
+        asyncio.run(use_session())
+        gc.collect()
+
+    assert loop_ref() is None
+    assert len(loop_session._sessions) == 0
+
+
+def test_shared_session_has_no_connection_cap():
+    """one shared pool must not queue fan-out behind aiohttp's default 100 sockets."""
+
+    async def connector_limit():
+        session = await loop_session.get_session()
+        return session.connector.limit
+
+    assert asyncio.run(connector_limit()) == 0
+
+
+class _CookieHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):  # noqa: N802 - http.server naming
+        self.server.cookies_seen.append(self.headers.get("Cookie"))
+        self.send_response(200)
+        self.send_header("Set-Cookie", "lb=tenant-a; Path=/")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def cookie_server():
+    server = ThreadingHTTPServer(("localhost", 0), _CookieHandler)
+    server.daemon_threads = True
+    server.cookies_seen = []
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def test_cookies_do_not_carry_between_callers(cookie_server):
+    """callers with different API keys share the session, so it must not keep cookies."""
+    url = f"http://localhost:{cookie_server.server_address[1]}/"
+
+    async def two_calls():
+        session = await loop_session.get_session()
+        for _ in range(2):
+            async with session.get(url) as response:
+                await response.read()
+
+    asyncio.run(two_calls())
+
+    assert cookie_server.cookies_seen == [None, None]

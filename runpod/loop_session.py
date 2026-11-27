@@ -14,8 +14,18 @@ Lifetime rules:
   closes the session while the loop can still run its cleanup.
 * Loops that run until process exit (a background loop thread) are covered by
   an ``atexit`` hook that closes their session on that loop.
+* A loop closed with plain ``loop.close()`` skips that finalization. Its
+  entry is dropped the next time any loop asks for a session, because the
+  session references its loop and would otherwise keep it alive.
 * After ``fork`` the child must not touch pooled sockets shared with the
   parent, so it forgets every session without closing it.
+
+The session has no connection cap, matching ``runpod.http_client``, and keeps
+no cookies: callers with different API keys share it, so a cookie set for one
+caller must never be sent for another. It resolves names with the system
+resolver: aiohttp's aiodns resolver is cached per loop and only released when
+the session closes, so a loop closed without finalization would stay alive.
+Pooled connections make lookups rare, so the faster resolver buys little here.
 
 Callers must not close the returned session and must pass timeouts per
 request, because the session is shared by unrelated callers.
@@ -53,11 +63,39 @@ _sessions: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopSession]" 
 _inherited: List[_LoopSession] = []
 
 
-async def _close_on_loop_shutdown(session: aiohttp.ClientSession) -> AsyncIterator[None]:
+async def _close_on_loop_shutdown(
+    loop: asyncio.AbstractEventLoop, session: aiohttp.ClientSession
+) -> AsyncIterator[None]:
     try:
         yield
     finally:
         await session.close()
+        _forget(loop, session)
+
+
+def _forget(loop: asyncio.AbstractEventLoop, session: aiohttp.ClientSession) -> None:
+    """drop the loop's entry so neither the loop nor its session is retained."""
+    with _lock:
+        entry = _sessions.get(loop)
+        if entry is not None and entry.session is session:
+            del _sessions[loop]
+
+
+def _drop_closed_loops() -> None:
+    """forget sessions of loops closed without finalizing async generators."""
+    for loop in [loop for loop in _sessions if loop.is_closed()]:
+        del _sessions[loop]
+
+
+def _new_session() -> aiohttp.ClientSession:
+    # imported here so importing this module stays cheap for callers
+    # that never make a request
+    import aiohttp  # pylint: disable=import-outside-toplevel
+
+    return aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(limit=0, resolver=aiohttp.ThreadedResolver()),
+        cookie_jar=aiohttp.DummyCookieJar(),
+    )
 
 
 async def get_session() -> aiohttp.ClientSession:
@@ -67,12 +105,9 @@ async def get_session() -> aiohttp.ClientSession:
         entry = _sessions.get(loop)
         if entry is not None and not entry.session.closed:
             return entry.session
-        # imported here so importing this module stays cheap for callers
-        # that never make a request
-        import aiohttp  # pylint: disable=import-outside-toplevel
-
-        session = aiohttp.ClientSession()
-        sentinel = _close_on_loop_shutdown(session)
+        _drop_closed_loops()
+        session = _new_session()
+        sentinel = _close_on_loop_shutdown(loop, session)
         _sessions[loop] = _LoopSession(session, sentinel)
     # Advance to the first yield so the loop tracks the generator and
     # finalizes it at shutdown.
