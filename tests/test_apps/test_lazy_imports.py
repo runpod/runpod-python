@@ -5,7 +5,6 @@ import of the apps package must not load it, while every previously importable
 name must keep resolving.
 """
 
-import json
 import os
 import subprocess
 import sys
