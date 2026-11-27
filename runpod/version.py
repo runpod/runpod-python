@@ -10,9 +10,25 @@ has an older runpod installed. The metadata lookup is the fallback for trees
 without a generated module, such as a source checkout that was never installed.
 """
 
-from importlib.metadata import PackageNotFoundError, version
+import sys
 
 UNKNOWN_VERSION = "unknown"
+
+_METADATA_NAMES = ("PackageNotFoundError", "version")
+
+
+def __getattr__(name):
+    """expose importlib.metadata's `version` and `PackageNotFoundError` lazily.
+
+    importing importlib.metadata costs several ms, and built wheels never need
+    it because they ship runpod/_version.py. The names stay available on this
+    module for existing `from runpod.version import version` users.
+    """
+    if name not in _METADATA_NAMES:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from importlib import metadata  # pylint: disable=import-outside-toplevel
+
+    return getattr(metadata, name)
 
 
 def get_version() -> str:
@@ -24,9 +40,10 @@ def get_version() -> str:
     else:
         return generated_version
 
+    module = sys.modules[__name__]
     try:
-        return version("runpod")
-    except PackageNotFoundError:
+        return module.version("runpod")
+    except module.PackageNotFoundError:
         return UNKNOWN_VERSION
 
 

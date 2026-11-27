@@ -71,13 +71,17 @@ _LAZY_ATTRS = {
     "put": "runpod.apps.markers",
     # logger
     "RunPodLogger": "runpod._logger",
-    # submodule
+    # submodules
+    "cli": "runpod.cli",
     "serverless": "runpod.serverless",
 }
 
 # type checkers cannot see through __getattr__; mirror the lazy table so
 # consumers get real definitions (tests/test_init_typing.py keeps it in sync)
 if TYPE_CHECKING:
+    from runpod import (
+        cli as cli,
+    )
     from runpod import (
         serverless as serverless,
     )
@@ -223,6 +227,9 @@ if TYPE_CHECKING:
         Endpoint as Endpoint,
     )
 
+# eagerly-defined names that are computed on first read instead of at import
+_DEFERRED_ATTRS = ("api_key",)
+
 # lazy names resolve through __getattr__, so __all__ derives from the
 # lazy table plus the eagerly-defined module attributes
 __all__ = [
@@ -230,7 +237,7 @@ __all__ = [
     "__version__",
     "SSH_KEY_PATH",
     "profile",
-    "api_key",
+    *_DEFERRED_ATTRS,
     "endpoint_url_base",
 ]
 
@@ -272,6 +279,12 @@ def __getattr__(name):
             "recurring schedules are not supported by the runpod api. "
             "use an external scheduler to invoke a deployed queue function with .spawn()."
         )
+    if name == "api_key":
+        # resolved on first read so a bare import never touches the credential
+        # store (and its toml parsers); assigning runpod.api_key still works
+        # because the assignment lands in module globals and bypasses this hook
+        value = globals()["api_key"] = _load_api_key()
+        return value
     module_path = _LAZY_ATTRS.get(name)
     if module_path is None:
         raise AttributeError(f"module 'runpod' has no attribute {name!r}")
@@ -281,12 +294,14 @@ def __getattr__(name):
     return value
 
 
+# importlib.reload(runpod) re-executes this module in the same namespace; drop
+# a previously resolved key so the reload picks up the current environment
+globals().pop("api_key", None)
+
 # ------------------------------- Config Paths ------------------------------- #
 SSH_KEY_PATH = os.path.expanduser("~/.runpod/ssh")
 
 profile = _selected_profile()  # pylint: disable=invalid-name
-
-api_key = _load_api_key()  # pylint: disable=invalid-name
 
 endpoint_url_base = os.environ.get(
     "RUNPOD_ENDPOINT_BASE_URL", "https://api.runpod.ai/v2"

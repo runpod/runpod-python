@@ -1,0 +1,149 @@
+"""Import-weight and public-surface guards for `import runpod` / `runpod.serverless`.
+
+Heavy modules must stay out of ``sys.modules`` after a bare import (cold start
+cost for every serverless worker and for tools that only need ``runpod``), while
+every name that was importable before must still resolve.
+"""
+
+import json
+import subprocess
+import sys
+import textwrap
+
+import pytest
+
+# names present on the package before the lazy-import refactor (dunders excluded)
+RUNPOD_NAMES = ["DEFAULT_PROFILE", "SSH_KEY_PATH", "_LAZY_ATTRS", "_health", "_load_api_key", "_selected_profile", "_startup", "_version", "api_key", "cli", "endpoint_url_base", "importlib", "logging", "os", "profile", "run_import_checks", "version"]
+SERVERLESS_NAMES = ["Any", "RunPodLogger", "VolumeCache", "_get_realtime_concurrency", "_get_realtime_port", "_has_prestart_hooks", "_set_config_args", "_signal_handler", "_validate_prestart_mode", "argparse", "json", "log", "modules", "os", "parser", "progress_update", "register_fitness_check", "register_prestart_hook", "runpod_version", "signal", "start", "sys", "time", "utils", "worker"]
+
+HEAVY_FOR_BARE_RUNPOD = ["aiohttp", "yarl", "tomlkit", "tomli", "importlib.metadata", "requests"]
+HEAVY_FOR_SERVERLESS = ["aiohttp", "aiohttp_retry", "yarl", "tomlkit", "tomli", "importlib.metadata"]
+
+
+def _run_isolated(code: str, env_extra=None) -> subprocess.CompletedProcess:
+    """Run code in a fresh interpreter so test ordering cannot pollute sys.modules."""
+    import os
+
+    env = {k: v for k, v in os.environ.items() if k != "RUNPOD_API_KEY"}
+    env.update(env_extra or {})
+    return subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+
+
+def _loaded_after_import(statement: str, modules: list[str]) -> list[str]:
+    result = _run_isolated(
+        f"""
+        import json, sys
+        {statement}
+        print(json.dumps([m for m in {modules!r} if m in sys.modules]))
+        """
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.parametrize("module", HEAVY_FOR_BARE_RUNPOD)
+def test_import_runpod_does_not_load_heavy_module(module):
+    assert module not in _loaded_after_import("import runpod", [module])
+
+
+@pytest.mark.parametrize("module", HEAVY_FOR_SERVERLESS)
+def test_import_serverless_does_not_load_heavy_module(module):
+    assert module not in _loaded_after_import("import runpod.serverless", [module])
+
+
+def test_runpod_names_still_resolve():
+    result = _run_isolated(
+        f"""
+        import runpod
+        missing = [n for n in {RUNPOD_NAMES!r} if not hasattr(runpod, n)]
+        print(missing)
+        """
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "[]"
+
+
+def test_serverless_names_still_resolve():
+    result = _run_isolated(
+        f"""
+        import runpod.serverless as s
+        missing = [n for n in {SERVERLESS_NAMES!r} if not hasattr(s, n)]
+        print(missing)
+        """
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "[]"
+
+
+def test_from_imports_of_public_serverless_names():
+    result = _run_isolated(
+        """
+        from runpod.serverless import (
+            VolumeCache, progress_update, register_fitness_check,
+            register_prestart_hook, runpod_version, start, worker, utils, modules,
+        )
+        from runpod.serverless.utils import (
+            download_files_from_urls, upload_file_to_bucket,
+            upload_in_memory_object, VolumeCache as V2,
+        )
+        from runpod.endpoint.runner import Job
+        assert V2 is VolumeCache
+        print("ok")
+        """
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
+def test_api_key_assignment_and_env_resolution():
+    result = _run_isolated(
+        """
+        import runpod
+        assert runpod.api_key == "from-env"
+        runpod.api_key = "assigned"
+        assert runpod.api_key == "assigned"
+        print("ok")
+        """,
+        env_extra={"RUNPOD_API_KEY": "from-env"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
+def test_version_module_still_exposes_metadata_names():
+    result = _run_isolated(
+        """
+        import sys
+        import runpod.version as v
+        assert "importlib.metadata" not in sys.modules
+        from runpod.version import PackageNotFoundError, version
+        assert callable(version) and issubclass(PackageNotFoundError, Exception)
+        print("ok")
+        """
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
+def test_reload_re_resolves_api_key_from_environment():
+    result = _run_isolated(
+        """
+        import importlib, os
+        import runpod
+        os.environ["RUNPOD_API_KEY"] = "first"
+        importlib.reload(runpod)
+        assert runpod.api_key == "first"
+        os.environ["RUNPOD_API_KEY"] = "second"
+        importlib.reload(runpod)
+        assert runpod.api_key == "second"
+        print("ok")
+        """
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
