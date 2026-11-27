@@ -1,6 +1,5 @@
 """runpod.apps reuses one connection per event loop and closes it with the loop."""
 
-import asyncio
 import json
 import subprocess
 import sys
