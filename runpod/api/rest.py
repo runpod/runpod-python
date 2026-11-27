@@ -9,17 +9,23 @@ from contextlib import nullcontext
 from typing import Any, Mapping, Optional
 
 import aiohttp
-import requests
 
 from runpod import error
+from runpod.loop_session import get_session
 from runpod.user_agent import USER_AGENT
 
 from ._rate_limit import _RetryBudget, _validate_retry_options, rate_limits
+from ._session import shared_requests_session
 
 HTTP_STATUS_NO_CONTENT = 204
 HTTP_STATUS_BAD_REQUEST = 400
 HTTP_STATUS_UNAUTHORIZED = 401
 HTTP_STATUS_NOT_FOUND = 404
+
+# aiohttp replays these after a dropped connection, and a replayed mutation may
+# be applied twice. They run on a dedicated session with replay disabled so the
+# shared session keeps aiohttp's recovery from stale keep-alive connections.
+REPLAY_UNSAFE_METHODS = frozenset({"PUT", "DELETE"})
 
 
 def _resolve_api_key(api_key: Optional[str]) -> str:
@@ -121,7 +127,7 @@ def run_rest_request(
                     time.sleep(wait)
             try:
                 started_at = time.monotonic()
-                response = requests.request(
+                response = shared_requests_session().request(
                     method,
                     url,
                     headers=headers,
@@ -184,10 +190,16 @@ async def run_rest_request_async(
     headers["User-Agent"] = user_agent
     budget = _RetryBudget(max_retries, max_rate_limit_wait, f"{method.upper()} {path}")
     client_timeout = aiohttp.ClientTimeout(total=timeout)
-    context = nullcontext(session) if session is not None else aiohttp.ClientSession()
+    replay_unsafe = method.upper() in REPLAY_UNSAFE_METHODS
+    if session is not None:
+        context = nullcontext(session)
+    elif replay_unsafe:
+        context = aiohttp.ClientSession()
+    else:
+        context = nullcontext(await get_session())
     async with context as session:
-        # aiohttp otherwise replays put/delete requests after an ambiguous disconnect.
-        session._retry_connection = False  # pylint: disable=protected-access
+        if replay_unsafe:
+            session._retry_connection = False  # pylint: disable=protected-access
         with rate_limits.bucket(url, key) as bucket:
             for attempt in range(max_retries + 1):
                 while wait := bucket.acquire(budget):
@@ -307,9 +319,9 @@ async def run_rest_paginated_request_async(
     api_key: Optional[str] = None,
     user_agent: str = USER_AGENT,
 ) -> list[dict[str, Any]]:
-    """read all cursor pages with one session and four transport attempts per page."""
+    """read all cursor pages over the shared session, four transport attempts per page."""
     pagination = _CursorPagination(path, collection)
-    async with aiohttp.ClientSession() as session:
+    async with nullcontext(await get_session()) as session:
         while True:
             for attempt in range(4):
                 try:

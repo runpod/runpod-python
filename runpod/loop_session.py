@@ -1,0 +1,99 @@
+"""One aiohttp ClientSession per running event loop.
+
+An aiohttp session owns a connection pool bound to the loop that created it,
+so it cannot be a plain module global. Creating one per request (the old
+behaviour) pays a TCP and TLS handshake every time; sharing one per loop keeps
+connections alive across calls, retries and polls.
+
+Lifetime rules:
+
+* The session is created lazily, on first use inside a running loop.
+* It is closed when that loop shuts down: a sentinel async generator is
+  started on the loop, and ``asyncio.run`` / ``asyncio.Runner`` finalize
+  async generators (``loop.shutdown_asyncgens``) before closing the loop, which
+  closes the session while the loop can still run its cleanup.
+* Loops that run until process exit (a background loop thread) are covered by
+  an ``atexit`` hook that closes their session on that loop.
+* After ``fork`` the child must not touch pooled sockets shared with the
+  parent, so it forgets every session without closing it.
+
+Callers must not close the returned session and must pass timeouts per
+request, because the session is shared by unrelated callers.
+"""
+
+import asyncio
+import atexit
+import os
+import threading
+import weakref
+from typing import AsyncIterator, List
+
+import aiohttp
+
+ATEXIT_CLOSE_TIMEOUT_SECONDS = 5.0
+
+
+class _LoopSession:
+    """session plus the sentinel generator that closes it with its loop."""
+
+    def __init__(self, session: aiohttp.ClientSession, sentinel: AsyncIterator[None]):
+        self.session = session
+        self.sentinel = sentinel
+
+
+_lock = threading.Lock()
+_sessions: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopSession]" = (
+    weakref.WeakKeyDictionary()
+)
+# Parent-owned sessions inherited through fork. Kept referenced so garbage
+# collection in the child never closes sockets the parent still uses.
+_inherited: List[_LoopSession] = []
+
+
+async def _close_on_loop_shutdown(session: aiohttp.ClientSession) -> AsyncIterator[None]:
+    try:
+        yield
+    finally:
+        await session.close()
+
+
+async def get_session() -> aiohttp.ClientSession:
+    """return the shared session for the running loop, creating it on first use."""
+    loop = asyncio.get_running_loop()
+    with _lock:
+        entry = _sessions.get(loop)
+        if entry is not None and not entry.session.closed:
+            return entry.session
+        session = aiohttp.ClientSession()
+        sentinel = _close_on_loop_shutdown(session)
+        _sessions[loop] = _LoopSession(session, sentinel)
+    # Advance to the first yield so the loop tracks the generator and
+    # finalizes it at shutdown.
+    await sentinel.__anext__()
+    return session
+
+
+def _close_remaining_sessions() -> None:
+    """atexit: close sessions whose loop is still running in another thread."""
+    with _lock:
+        entries = list(_sessions.items())
+    for loop, entry in entries:
+        if loop.is_closed() or not loop.is_running() or entry.session.closed:
+            continue
+        future = asyncio.run_coroutine_threadsafe(entry.session.close(), loop)
+        try:
+            future.result(timeout=ATEXIT_CLOSE_TIMEOUT_SECONDS)
+        except Exception:  # pylint: disable=broad-except
+            future.cancel()
+
+
+def _forget_sessions_in_child() -> None:
+    global _lock  # pylint: disable=global-statement
+    _lock = threading.Lock()
+    _inherited.extend(_sessions.values())
+    _sessions.clear()
+
+
+atexit.register(_close_remaining_sessions)
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_sessions_in_child)
