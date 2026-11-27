@@ -6,9 +6,8 @@ import json
 import os
 from typing import Any
 
-import requests
-
 from runpod import error
+from runpod.api._session import shared_requests_session
 from runpod.user_agent import USER_AGENT
 
 HTTP_STATUS_UNAUTHORIZED = 401
@@ -66,7 +65,7 @@ def run_graphql_query(
     """
     effective_api_key = _resolve_api_key(api_key)
 
-    response = requests.post(
+    response = shared_requests_session().post(
         _graphql_url(),
         headers=_build_headers(effective_api_key),
         data=json.dumps(_build_payload(query, variables)),
@@ -104,19 +103,22 @@ async def run_graphql_query_async(
     """
     import aiohttp  # pylint: disable=import-outside-toplevel
 
+    from runpod.loop_session import get_session  # pylint: disable=import-outside-toplevel
+
     effective_api_key = None if anonymous else _resolve_api_key(api_key)
 
     client_timeout = aiohttp.ClientTimeout(total=timeout)
-    async with aiohttp.ClientSession(timeout=client_timeout) as session:
-        async with session.post(
-            _graphql_url(),
-            headers={**_build_headers(effective_api_key), **(headers or {})},
-            json=_build_payload(query, variables),
-        ) as response:
-            if response.status == HTTP_STATUS_UNAUTHORIZED:
-                raise error.AuthenticationError(
-                    "Unauthorized request, please check your API key."
-                )
-            response_json = await response.json()
+    session = await get_session()
+    async with session.post(
+        _graphql_url(),
+        headers={**_build_headers(effective_api_key), **(headers or {})},
+        json=_build_payload(query, variables),
+        timeout=client_timeout,
+    ) as response:
+        if response.status == HTTP_STATUS_UNAUTHORIZED:
+            raise error.AuthenticationError(
+                "Unauthorized request, please check your API key."
+            )
+        response_json = await response.json()
 
     return _check_response(response_json, query)
