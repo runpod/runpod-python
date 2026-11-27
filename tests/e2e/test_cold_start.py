@@ -68,13 +68,13 @@ async def test_cold_start_under_threshold():
             f"\n--- flash run output (last {LOG_TAIL_LINES} lines) ---\n"
             f"{_tail(log_file.name)}"
         )
-    except (TimeoutError, AssertionError):
+    except (TimeoutError, AssertionError) as err:
         log_file.flush()
         raise AssertionError(
             f"Cold start failed (elapsed={time.monotonic() - start:.1f}s)"
             f"\n--- flash run output (last {LOG_TAIL_LINES} lines) ---\n"
             f"{_tail(log_file.name)}"
-        )
+        ) from err
     finally:
         log_file.close()
         if proc.returncode is None:

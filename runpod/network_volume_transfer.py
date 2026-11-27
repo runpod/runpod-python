@@ -302,7 +302,7 @@ class _Transfer:
                 with self._lock:
                     failures.append((f"{label}: {exc}", is_resumable(exc)))
 
-        self._run([lambda l=label, t=task: guarded(l, t) for label, task in jobs])
+        self._run([lambda lbl=label, t=task: guarded(lbl, t) for label, task in jobs])
         if failures:
             raise NetworkVolumeTransferError(
                 f"{len(failures)} file(s) failed:\n  "

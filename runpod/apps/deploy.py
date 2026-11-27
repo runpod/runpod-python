@@ -192,7 +192,9 @@ def build_manifest(
                         )
             entry["imageName"] = image_for_spec(spec, python_version=python_version)
             entry["customImage"] = bool(spec.image)
-            for mount, volume in zip(entry.get("mounts", []), spec.mounts.values()):
+            for mount, volume in zip(
+                entry.get("mounts", []), spec.mounts.values(), strict=True
+            ):
                 mount["create"] = volume.create
                 if volume.kind == "network":
                     mount["size"] = volume.size
@@ -238,7 +240,7 @@ async def _prepare_task_resources(
             continue
         spec = app.resources[resource["name"]].spec
         bindings = await resolver.resolve_mounts(spec.mounts, specs)
-        for mount, binding in zip(resource.get("mounts", []), bindings):
+        for mount, binding in zip(resource.get("mounts", []), bindings, strict=True):
             mount["id"] = binding["id"]
         registry_id = await resolve_registry_auth(spec.registry_auth, api=client)
         if registry_id:

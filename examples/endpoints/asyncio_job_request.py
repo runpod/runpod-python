@@ -4,7 +4,7 @@ Example of calling an endpoint using asyncio.
 
 import asyncio
 
-import runpod
+import runpod  # noqa: F401 - needed once the api_key line below is uncommented
 from runpod import AsyncioEndpoint, AsyncioJob, http_client
 
 # Run `rp login` once to store your API key, or uncomment the line below:

@@ -19,8 +19,6 @@ from runpod._hosts import console_url
 from runpod.api.rest import _build_url
 from runpod.user_agent import APPS_USER_AGENT
 
-import aiohttp
-
 from ..error import QueryError
 from .api import AppsApiClient
 from .errors import AppError

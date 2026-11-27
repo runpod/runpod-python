@@ -58,7 +58,7 @@ async def test_mock_worker_jobs(endpoints):
     )
 
     failures = []
-    for tc, result in zip(test_cases, results):
+    for tc, result in zip(test_cases, results, strict=True):
         if isinstance(result, Exception):
             failures.append(f"[{tc.get('id', '?')}] {result}")
 

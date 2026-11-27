@@ -92,7 +92,7 @@ class TestJob(IsolatedAsyncioTestCase):
             "runpod.serverless.modules.rp_job.JOB_GET_URL", "http://mock.url"
         ):
             mock_session.get.return_value.__aenter__.return_value = response
-            with self.assertRaises(Exception):
+            with self.assertRaises(TooManyRequests):
                 await rp_job.get_job(mock_session)
 
     async def test_get_job_no_id(self):
@@ -407,7 +407,8 @@ class TestRunJob(IsolatedAsyncioTestCase):
 
         job_result = await rp_job.run_job(mock_handler, self.sample_job)
 
-        self.assertRaises(Exception, job_result)
+        assert "error" in job_result
+        assert "output" not in job_result
 
 
 class TestRunJobGenerator(IsolatedAsyncioTestCase):

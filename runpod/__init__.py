@@ -12,7 +12,7 @@ from ._startup import run_import_checks
 
 run_import_checks()
 
-from .version import __version__
+from .version import __version__  # noqa: E402 - must follow the startup import checks
 
 # public names resolved on first access (PEP 562). keeping the top-level
 # import light means `import runpod` (and the deployed worker that does
