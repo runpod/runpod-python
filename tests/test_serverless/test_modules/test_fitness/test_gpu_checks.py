@@ -228,14 +228,20 @@ GPU 0 memory allocation test passed.
              patch("os.access", return_value=True):
 
             mock_path.return_value = Path("/fake/gpu_test")
-            mock_process = AsyncMock()
+            # kill() is synchronous on a real Process; only communicate() and
+            # wait() are coroutines.
+            mock_process = MagicMock()
             mock_process.communicate = AsyncMock(
                 side_effect=asyncio.TimeoutError()
             )
+            mock_process.wait = AsyncMock()
             mock_exec.return_value = mock_process
 
             with pytest.raises(RuntimeError, match="timed out"):
                 await _run_gpu_test_binary()
+
+            mock_process.kill.assert_called_once_with()
+            mock_process.wait.assert_awaited_once_with()
 
     @pytest.mark.asyncio
     async def test_binary_failure_output(self):
