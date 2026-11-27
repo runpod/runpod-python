@@ -21,14 +21,17 @@ Callers must not close the returned session and must pass timeouts per
 request, because the session is shared by unrelated callers.
 """
 
+from __future__ import annotations
+
 import asyncio
 import atexit
 import os
 import threading
 import weakref
-from typing import AsyncIterator, List
+from typing import TYPE_CHECKING, AsyncIterator, List
 
-import aiohttp
+if TYPE_CHECKING:
+    import aiohttp
 
 ATEXIT_CLOSE_TIMEOUT_SECONDS = 5.0
 
@@ -64,6 +67,10 @@ async def get_session() -> aiohttp.ClientSession:
         entry = _sessions.get(loop)
         if entry is not None and not entry.session.closed:
             return entry.session
+        # imported here so importing this module stays cheap for callers
+        # that never make a request
+        import aiohttp  # pylint: disable=import-outside-toplevel
+
         session = aiohttp.ClientSession()
         sentinel = _close_on_loop_shutdown(session)
         _sessions[loop] = _LoopSession(session, sentinel)
