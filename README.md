@@ -24,7 +24,7 @@ pip install runpod    # or: uv add runpod
 rp login              # authenticate once
 ```
 
-Requires Python 3.10+. Installing the package also installs the `rp` CLI.
+Requires Python 3.11+. Installing the package also installs the `rp` CLI.
 
 ## Example
 

@@ -15,10 +15,10 @@ from typing import Optional
 
 from .spec import ResourceKind, ResourceSpec
 
-# policy: non-EOL cpython versions with torch wheel support. 3.10
-# ages out at its 2026-10 EOL. new versions join once torch ships
-# wheels for them.
-SUPPORTED_PYTHON_VERSIONS = ("3.10", "3.11", "3.12", "3.13", "3.14")
+# policy: non-EOL cpython versions with torch wheel support. new
+# versions join once torch ships wheels for them; a version leaves at
+# its EOL (3.10 left at its 2026-10 EOL).
+SUPPORTED_PYTHON_VERSIONS = ("3.11", "3.12", "3.13", "3.14")
 DEFAULT_PYTHON_VERSION = "3.12"
 
 _REPOS = {
