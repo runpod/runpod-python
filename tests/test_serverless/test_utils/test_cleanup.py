@@ -76,6 +76,14 @@ def workdir(tmp_path, monkeypatch):
     return tmp_path
 
 
+# backoff (third-party, latest release) calls asyncio.iscoroutinefunction when it
+# decorates the per-call download function. Python 3.14 deprecates that API, so
+# scope the ignore to the tests that download instead of widening the global filters.
+_ignore_backoff_deprecation = pytest.mark.filterwarnings(
+    "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning"
+)
+
+
 def _download(job_id):
     with patch(
         "runpod.serverless.utils.rp_download.safe_get", return_value=_FakeResponse()
@@ -84,6 +92,7 @@ def _download(job_id):
     assert os.path.isfile(paths[0])
 
 
+@_ignore_backoff_deprecation
 def test_clean_removes_downloaded_files(workdir):
     _download("job-1")
 
@@ -92,6 +101,7 @@ def test_clean_removes_downloaded_files(workdir):
     assert os.listdir(workdir) == []
 
 
+@_ignore_backoff_deprecation
 def test_clean_removes_downloads_of_every_job(workdir):
     _download("job-1")
     _download("job-2")
@@ -101,6 +111,7 @@ def test_clean_removes_downloads_of_every_job(workdir):
     assert os.listdir(workdir) == []
 
 
+@_ignore_backoff_deprecation
 def test_clean_with_job_id_only_removes_that_job(workdir):
     _download("job-1")
     _download("job-2")
@@ -110,6 +121,7 @@ def test_clean_with_job_id_only_removes_that_job(workdir):
     assert os.listdir(workdir / "jobs") == ["job-2"]
 
 
+@_ignore_backoff_deprecation
 def test_clean_keeps_other_content_in_jobs_dir(workdir):
     _download("job-1")
     (workdir / "jobs" / "job-1" / "notes.txt").write_text("mine")
