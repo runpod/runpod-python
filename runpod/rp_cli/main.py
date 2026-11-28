@@ -165,7 +165,7 @@ def update(version_opt):
 @click.option(
     "--python-version",
     default=None,
-    help="Worker python version for dependency wheels (3.10-3.14). "
+    help="Worker python version for dependency wheels (3.11-3.14). "
     "Defaults to the python running the cli.",
 )
 @click.option(
