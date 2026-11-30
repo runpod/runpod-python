@@ -145,6 +145,36 @@ def test_clean_rejects_job_id_with_path_components(workdir, bad_job_id):
     assert (workdir / "victim" / "downloaded_files").is_dir()
 
 
+def _symlinked_job(workdir):
+    """Make jobs/linked point at an unrelated directory holding downloaded_files."""
+    victim = workdir / "victim"
+    (victim / "downloaded_files").mkdir(parents=True)
+    (workdir / "jobs").mkdir(exist_ok=True)
+    (workdir / "jobs" / "linked").symlink_to(victim, target_is_directory=True)
+    return victim
+
+
+@_ignore_backoff_deprecation
+def test_clean_skips_symlinked_job_dir(workdir):
+    _download("job-1")
+    victim = _symlinked_job(workdir)
+
+    rp_cleanup.clean()
+
+    assert (victim / "downloaded_files").is_dir()
+    assert (workdir / "jobs" / "linked").is_symlink()
+    assert not (workdir / "jobs" / "job-1").exists()
+
+
+def test_clean_with_job_id_skips_symlinked_job_dir(workdir):
+    victim = _symlinked_job(workdir)
+
+    rp_cleanup.clean(job_id="linked")
+
+    assert (victim / "downloaded_files").is_dir()
+    assert (workdir / "jobs" / "linked").is_symlink()
+
+
 def test_clean_with_job_id_keeps_shared_paths(workdir):
     for shared in ("input_objects", "output_objects", "job_files"):
         (workdir / shared).mkdir()

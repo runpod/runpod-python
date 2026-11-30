@@ -19,8 +19,11 @@ def _remove_job_downloads(job_id: str) -> None:
 
     Only the directory rp_download creates is removed; anything else a user
     placed under jobs/ is left alone, and parents are removed only if empty.
+    A symlinked job directory is skipped so cleanup never deletes through it.
     """
     job_dir = os.path.join(JOBS_DIR, job_id)
+    if os.path.islink(job_dir):
+        return
     downloads = os.path.join(job_dir, DOWNLOADED_FILES_DIR)
     if not os.path.isdir(downloads):
         return  # nothing of ours here; do not prune a directory we did not create
