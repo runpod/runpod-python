@@ -244,7 +244,9 @@ async def _request_json(
     attempts = (
         JOB_PROPAGATION_ATTEMPTS
         if retry_not_found
-        else RETRY_ATTEMPTS if retry_transient else 1
+        else RETRY_ATTEMPTS
+        if retry_transient
+        else 1
     )
     for attempt in range(attempts):
         if attempt:
@@ -261,8 +263,13 @@ async def _request_json(
                     ):
                         # job routes on a live endpoint: the endpoint exists,
                         # so a 404 means the job id is unknown. retrying
-                        # cannot help.
-                        raise JobNotFound(job_id, method, url)
+                        # cannot help. reuse the sanitized diagnostics.
+                        try:
+                            await raise_for_status(resp, job_id=job_id)
+                        except AppHTTPError as exc:
+                            raise JobNotFound(
+                                job_id, exc.method, exc.url, exc.body_excerpt
+                            ) from None
                     if resp.status == 404 and job_id is None:
                         last_exc = EndpointNotFound(app_name, resource_name)
                         if retry_not_found and attempt < attempts - 1:

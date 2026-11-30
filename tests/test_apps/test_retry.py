@@ -220,3 +220,24 @@ async def test_endpoint_404_on_run_still_maps_to_endpoint_not_found(
 
     with pytest.raises(EndpointNotFound):
         await client.run({"input": {}})
+
+
+async def test_unknown_job_404_uses_sanitized_diagnostics(flaky_server, monkeypatch):
+    import runpod
+
+    secret = "synthetic-header-secret"
+    monkeypatch.setattr(runpod, "endpoint_url_base", flaky_server.url)
+    flaky_server.state["script"] = [404]
+    client = QueueClient(
+        "endpoint",
+        lambda: {"Authorization": f"Bearer {secret}"},
+        app_name="a",
+        resource_name="r",
+    )
+
+    with pytest.raises(JobNotFound) as exc_info:
+        await client.cancel(secret)
+
+    assert secret not in exc_info.value.url
+    assert exc_info.value.url.endswith("/cancel/%5Bredacted%5D")
+    assert exc_info.value.body_excerpt == "scripted"
