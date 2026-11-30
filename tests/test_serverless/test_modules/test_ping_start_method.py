@@ -1,0 +1,148 @@
+"""
+Regression test: the heartbeat process must not re-import the user's handler.
+
+Python 3.14 changed the default multiprocessing start method on Linux from
+"fork" to "forkserver". Under forkserver (and spawn) the child re-imports the
+parent's __main__ module as __mp_main__. Serverless handler scripts call
+runpod.serverless.start() at module level, so the ping child re-ran the user's
+module, tried to start another process during bootstrapping, crashed, and never
+sent a ping. The worker then looked dead to the platform.
+
+The test forces "forkserver" as the default start method so it reproduces the
+3.14 behavior on every supported Python version.
+"""
+
+import http.server
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+
+import pytest
+
+linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="Serverless workers run on Linux; fork is only used there.",
+)
+
+PING_WAIT_SECONDS = 15
+SHUTDOWN_WAIT_SECONDS = 5
+HANDLER_SCRIPT = textwrap.dedent(
+    """
+    import multiprocessing
+    import os
+    import time
+
+    multiprocessing.set_start_method("forkserver", force=True)
+
+    with open(os.environ["IMPORT_LOG"], "a", encoding="utf-8") as log:
+        log.write(__name__ + "\\n")
+
+    from runpod.serverless.modules.rp_ping import Heartbeat
+    from runpod.serverless.modules.worker_state import PingJobMirror
+
+    Heartbeat().start_ping(PingJobMirror())
+    time.sleep(float(os.environ["HOLD_SECONDS"]))
+    """
+)
+
+
+class _PingRecorder(http.server.BaseHTTPRequestHandler):
+    pings = []
+
+    def do_GET(self):  # noqa: N802 - http.server API
+        _PingRecorder.pings.append(self.path)
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *_args):
+        return
+
+
+@pytest.fixture(name="ping_server")
+def fixture_ping_server():
+    _PingRecorder.pings = []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _PingRecorder)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def _wait_for_ping(timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _PingRecorder.pings:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+@linux_only
+def test_heartbeat_pings_without_reimporting_handler(tmp_path, ping_server):
+    handler = tmp_path / "handler.py"
+    handler.write_text(HANDLER_SCRIPT, encoding="utf-8")
+    import_log = tmp_path / "imports.log"
+    port = ping_server.server_address[1]
+
+    env = {
+        **os.environ,
+        "IMPORT_LOG": str(import_log),
+        "HOLD_SECONDS": str(PING_WAIT_SECONDS),
+        "RUNPOD_AI_API_KEY": "test-key",
+        "RUNPOD_POD_ID": "test-pod",
+        "RUNPOD_WEBHOOK_PING": f"http://127.0.0.1:{port}/ping/$RUNPOD_POD_ID",
+    }
+    proc = subprocess.Popen(
+        [sys.executable, str(handler)],
+        cwd=tmp_path,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    try:
+        pinged = _wait_for_ping(PING_WAIT_SECONDS)
+    finally:
+        # The forked ping child shares the pipe; kill the whole group.
+        os.killpg(proc.pid, signal.SIGKILL)
+        output = proc.communicate(timeout=SHUTDOWN_WAIT_SECONDS)[0]
+        output = output.decode(errors="replace")
+
+    imports = import_log.read_text(encoding="utf-8").split()
+    assert imports == ["__main__"], f"handler re-imported in child:\n{output}"
+    assert pinged, f"heartbeat never pinged:\n{output}"
+    assert _PingRecorder.pings[0].startswith("/ping/test-pod")
+
+
+def test_ping_process_context_forks_on_linux(monkeypatch):
+    from runpod.serverless.modules import worker_state
+
+    # Record the requested start method instead of building a real context:
+    # "fork" does not exist on Windows, where this test also runs.
+    requested = []
+    sentinel = object()
+
+    def fake_get_context(method=None):
+        requested.append(method)
+        return sentinel
+
+    monkeypatch.setattr(worker_state.sys, "platform", "linux")
+    monkeypatch.setattr(worker_state.multiprocessing, "get_context", fake_get_context)
+
+    assert worker_state.ping_process_context() is sentinel
+    assert requested == ["fork"]
+
+
+def test_ping_process_context_keeps_default_elsewhere(monkeypatch):
+    import multiprocessing
+
+    from runpod.serverless.modules import worker_state
+
+    monkeypatch.setattr(worker_state.sys, "platform", "darwin")
+    expected = multiprocessing.get_context().get_start_method()
+    assert worker_state.ping_process_context().get_start_method() == expected
