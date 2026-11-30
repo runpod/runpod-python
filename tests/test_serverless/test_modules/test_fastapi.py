@@ -1,4 +1,4 @@
-""" Tests for runpod.serverless.modules.rp_fastapi.py """
+"""Tests for runpod.serverless.modules.rp_fastapi.py"""
 
 # pylint: disable=protected-access
 
@@ -63,16 +63,12 @@ class TestFastAPI(unittest.TestCase):
         Tests the start_serverless() method with the realtime option.
         """
         module_location = "runpod.serverless.modules.rp_fastapi"
-        with patch(
-            f"{module_location}.Heartbeat.start_ping", Mock()
-        ) as mock_ping, patch(
-            f"{module_location}.FastAPI", Mock()
-        ) as mock_fastapi, patch(
-            f"{module_location}.APIRouter", return_value=Mock()
-        ) as mock_router, patch(
-            f"{module_location}.uvicorn", Mock()
-        ) as mock_uvicorn:
-
+        with (
+            patch(f"{module_location}.Heartbeat.start_ping", Mock()) as mock_ping,
+            patch(f"{module_location}.FastAPI", Mock()) as mock_fastapi,
+            patch(f"{module_location}.APIRouter", return_value=Mock()) as mock_router,
+            patch(f"{module_location}.uvicorn", Mock()) as mock_uvicorn,
+        ):
             rp_fastapi.RUNPOD_REALTIME_PORT = "1111"
             rp_fastapi.RUNPOD_ENDPOINT_ID = "test_endpoint_id"
 
@@ -99,14 +95,11 @@ class TestFastAPI(unittest.TestCase):
         instance to the ping; job tracking then syncs it. Regression guard for
         the API-mode ping reporting job_id=None (PR #517 review)."""
         module_location = "runpod.serverless.modules.rp_fastapi"
-        with patch(
-            f"{module_location}.Heartbeat.start_ping", Mock()
-        ) as mock_ping, patch(
-            f"{module_location}.FastAPI", Mock()
-        ), patch(
-            f"{module_location}.APIRouter", return_value=Mock()
-        ), patch(
-            f"{module_location}.uvicorn", Mock()
+        with (
+            patch(f"{module_location}.Heartbeat.start_ping", Mock()) as mock_ping,
+            patch(f"{module_location}.FastAPI", Mock()),
+            patch(f"{module_location}.APIRouter", return_value=Mock()),
+            patch(f"{module_location}.uvicorn", Mock()),
         ):
             rp_fastapi.job_list.clear()
             rp_fastapi.job_list._mirror = None
@@ -158,16 +151,13 @@ class TestFastAPI(unittest.TestCase):
         """
 
         module_location = "runpod.serverless.modules.rp_fastapi"
-        with patch(
-            f"{module_location}.Heartbeat.start_ping", Mock()
-        ) as mock_ping, patch(f"{module_location}.FastAPI", Mock()), patch(
-            f"{module_location}.APIRouter", return_value=Mock()
-        ), patch(
-            f"{module_location}.uvicorn", Mock()
-        ), patch(
-            f"{module_location}.uuid.uuid4", return_value="123"
+        with (
+            patch(f"{module_location}.Heartbeat.start_ping", Mock()) as mock_ping,
+            patch(f"{module_location}.FastAPI", Mock()),
+            patch(f"{module_location}.APIRouter", return_value=Mock()),
+            patch(f"{module_location}.uvicorn", Mock()),
+            patch(f"{module_location}.uuid.uuid4", return_value="123"),
         ):
-
             job_object = rp_fastapi.Job(
                 id="test_job_id", input={"test_input": "test_input"}
             )
@@ -198,7 +188,6 @@ class TestFastAPI(unittest.TestCase):
             )
             assert generator_run_return == {"id": "test-123", "status": "IN_PROGRESS"}
 
-
     @pytest.mark.asyncio
     def test_runsync(self):
         """
@@ -206,14 +195,13 @@ class TestFastAPI(unittest.TestCase):
         """
 
         module_location = "runpod.serverless.modules.rp_fastapi"
-        with patch(f"{module_location}.FastAPI", Mock()), patch(
-            f"{module_location}.APIRouter", return_value=Mock()
-        ), patch(f"{module_location}.uvicorn", Mock()), patch(
-            f"{module_location}.uuid.uuid4", return_value="123"
-        ), patch(
-            f"{module_location}.threading"
-        ) as mock_threading:
-
+        with (
+            patch(f"{module_location}.FastAPI", Mock()),
+            patch(f"{module_location}.APIRouter", return_value=Mock()),
+            patch(f"{module_location}.uvicorn", Mock()),
+            patch(f"{module_location}.uuid.uuid4", return_value="123"),
+            patch(f"{module_location}.threading") as mock_threading,
+        ):
             default_input_object = rp_fastapi.DefaultRequest(
                 input={"test_input": "test_input"}
             )
@@ -258,7 +246,6 @@ class TestFastAPI(unittest.TestCase):
             asyncio.run(worker_api._sim_runsync(input_object_with_webhook))
             assert mock_threading.Thread.called
 
-
     @pytest.mark.asyncio
     def test_stream(self):
         """
@@ -266,14 +253,13 @@ class TestFastAPI(unittest.TestCase):
         """
 
         module_location = "runpod.serverless.modules.rp_fastapi"
-        with patch(f"{module_location}.FastAPI", Mock()), patch(
-            f"{module_location}.APIRouter", return_value=Mock()
-        ), patch(f"{module_location}.uvicorn", Mock()), patch(
-            f"{module_location}.uuid.uuid4", return_value="123"
-        ), patch(
-            f"{module_location}.threading"
-        ) as mock_threading:
-
+        with (
+            patch(f"{module_location}.FastAPI", Mock()),
+            patch(f"{module_location}.APIRouter", return_value=Mock()),
+            patch(f"{module_location}.uvicorn", Mock()),
+            patch(f"{module_location}.uuid.uuid4", return_value="123"),
+            patch(f"{module_location}.threading") as mock_threading,
+        ):
             default_input_object = rp_fastapi.DefaultRequest(
                 input={"test_input": "test_input"}
             )
@@ -321,7 +307,6 @@ class TestFastAPI(unittest.TestCase):
             asyncio.run(generator_worker_api._sim_stream("test-123"))
             assert mock_threading.Thread.called
 
-
     @pytest.mark.asyncio
     def test_status(self):
         """
@@ -329,14 +314,13 @@ class TestFastAPI(unittest.TestCase):
         """
 
         module_location = "runpod.serverless.modules.rp_fastapi"
-        with patch(f"{module_location}.FastAPI", Mock()), patch(
-            f"{module_location}.APIRouter", return_value=Mock()
-        ), patch(f"{module_location}.uvicorn", Mock()), patch(
-            f"{module_location}.uuid.uuid4", return_value="123"
-        ), patch(
-            f"{module_location}.threading"
-        ) as mock_threading:
-
+        with (
+            patch(f"{module_location}.FastAPI", Mock()),
+            patch(f"{module_location}.APIRouter", return_value=Mock()),
+            patch(f"{module_location}.uvicorn", Mock()),
+            patch(f"{module_location}.uuid.uuid4", return_value="123"),
+            patch(f"{module_location}.threading") as mock_threading,
+        ):
             worker_api = rp_fastapi.WorkerAPI({"handler": self.handler})
 
             default_input_object = rp_fastapi.DefaultRequest(
@@ -392,7 +376,6 @@ class TestFastAPI(unittest.TestCase):
             assert "error" in error_status_return
 
 
-
 # Packages that only the fastapi[all] / uvicorn[standard] extras install.
 EXTRAS_ONLY_MODULES = (
     "fastapi_cli",
@@ -432,3 +415,68 @@ def test_worker_api_serves_without_fastapi_extras():
     )
     assert result.returncode == 0, result.stderr
     assert "H11Protocol" in result.stdout
+
+
+# Hard bounds for the live-server smoke test, in seconds.
+SMOKE_STEP_TIMEOUT = 10
+SMOKE_PROCESS_TIMEOUT = 60
+
+
+def test_worker_api_serves_runsync_without_fastapi_extras():
+    """A real Uvicorn server runs the lifespan and answers /runsync on localhost.
+
+    The server runs in a child process with the extras-only modules blocked,
+    listens on an ephemeral 127.0.0.1 port, and shuts down after one request.
+    Every wait is bounded so a hang fails the test instead of stalling CI.
+    """
+    import json
+    import os
+    import subprocess
+    import sys
+
+    blocked = ", ".join(repr(name) for name in EXTRAS_ONLY_MODULES)
+    script = (
+        "import sys\n"
+        f"for name in ({blocked},): sys.modules[name] = None\n"
+        "import http.client, json, socket, threading, time, uvicorn\n"
+        "from runpod.serverless.modules.rp_fastapi import WorkerAPI\n"
+        f"step_timeout = {SMOKE_STEP_TIMEOUT}\n"
+        "api = WorkerAPI({'handler': lambda job: {'echo': job['input']}})\n"
+        "sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
+        "sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+        "sock.bind(('127.0.0.1', 0))\n"
+        "port = sock.getsockname()[1]\n"
+        "config = uvicorn.Config(api.rp_app, log_level='warning', lifespan='on')\n"
+        "server = uvicorn.Server(config)\n"
+        "thread = threading.Thread(target=server.run, kwargs={'sockets': [sock]})\n"
+        "thread.start()\n"
+        "deadline = time.monotonic() + step_timeout\n"
+        "while not server.started and thread.is_alive() and time.monotonic() < deadline:\n"
+        "    time.sleep(0.05)\n"
+        "try:\n"
+        "    assert server.started, 'server did not start'\n"
+        "    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=step_timeout)\n"
+        "    body = json.dumps({'input': {'x': 1}})\n"
+        "    conn.request('POST', '/runsync', body, {'Content-Type': 'application/json'})\n"
+        "    resp = conn.getresponse()\n"
+        "    print(json.dumps({'status': resp.status, 'body': json.loads(resp.read())}))\n"
+        "    conn.close()\n"
+        "finally:\n"
+        "    server.should_exit = True\n"
+        "    thread.join(step_timeout)\n"
+        "assert not thread.is_alive(), 'server did not shut down'\n"
+    )
+    env = {key: val for key, val in os.environ.items() if not key.startswith("RUNPOD_")}
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+        timeout=SMOKE_PROCESS_TIMEOUT,
+    )
+    assert result.returncode == 0, result.stderr
+    response = json.loads(result.stdout.strip().splitlines()[-1])
+    assert response["status"] == 200
+    assert response["body"]["status"] == "COMPLETED"
+    assert response["body"]["output"] == {"echo": {"x": 1}}
