@@ -15,6 +15,8 @@ no persistent local state.
 """
 
 import os
+import sys
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 from .context import Context, current_context
@@ -57,6 +59,7 @@ class App:
             raise InvalidResourceError("App name must be a non-empty string")
         self.name = name
         self.env = env
+        self._source_file = Path(sys._getframe(1).f_code.co_filename).resolve()
         self._resources: Dict[str, Union[FunctionHandle, ApiHandle]] = {}
         self._dev_events: Optional[object] = None
         self._dev_targets: Dict[str, InvocationTarget] = {}
@@ -99,7 +102,11 @@ class App:
         accelerate_downloads: bool = True,
         container_disk_gb: Optional[int] = None,
     ) -> Callable[[Callable], FunctionHandle]:
-        """declare a queue-based serverless endpoint from a function."""
+        """declare a queue-based serverless endpoint from a function.
+
+        gpu resources default to min_cuda_version="12.8", including custom
+        images. set an explicit version to select a different host cuda floor.
+        """
 
         def decorator(fn: Callable) -> FunctionHandle:
             spec = ResourceSpec(
@@ -155,6 +162,9 @@ class App:
 
         remote task arguments and results use json in every execution
         context. use .local() for direct python execution without transport.
+
+        gpu resources default to min_cuda_version="12.8", including custom
+        images. set an explicit version to select a different host cuda floor.
         """
 
         def decorator(fn: Callable) -> FunctionHandle:
@@ -208,6 +218,9 @@ class App:
     ) -> Callable[[Any], ApiHandle]:
         """declare a load-balanced serverless endpoint.
 
+        gpu resources default to min_cuda_version="12.8", including custom
+        images. set an explicit version to select a different host cuda floor.
+
         decorate a class with route markers for the native experience, or
         a zero-argument function returning an asgi app to serve an
         existing fastapi/starlette application:
@@ -226,6 +239,15 @@ class App:
                 server = FastAPI()
                 ...
                 return server
+
+        native routes use literal paths. GET methods take only self.
+        POST/PUT/PATCH/DELETE methods take self and optionally one required
+        positional argument containing the complete JSON object. its
+        annotation may be omitted, dict, typing.Dict, Any, dict[str, Any],
+        or typing.Dict[str, Any], including imported aliases. defaults,
+        keyword-only arguments, variadics, non-string dictionary keys,
+        and body schemas are unsupported.
+        use a fastapi factory for path/query binding and field validation.
         """
 
         def decorator(target: Any) -> ApiHandle:

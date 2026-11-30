@@ -3,13 +3,12 @@
 import json
 import logging
 import os
+import secrets
 import tarfile
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional, Set, Tuple
-
-from pathspec import GitIgnoreSpec
+from typing import Any, Dict, List, Optional, Set
 
 from .api import AppsApiClient
 from .app import App
@@ -21,71 +20,18 @@ from .build import (
     build_environment,
 )
 from .errors import InvalidResourceError, ScheduleNotSupported
+from .discovery import resolve_project, validate_apps
 from .schedule import SCHEDULES_ENABLED
 from .shim import runtime_launcher
+from .source import iter_source_files
 from .spec import ResourceKind
 from .utils.events import emit
 
 log = logging.getLogger(__name__)
 
 MANIFEST_VERSION = 1
-
-DEFAULT_IGNORES = [
-    ".venv/",
-    "venv/",
-    "env/",
-    "__pycache__/",
-    "*.pyc",
-    "node_modules/",
-    ".DS_Store",
-    "*.tar.gz",
-    "tests/",
-    "test/",
-    "test_*.py",
-    "*_test.py",
-    ".pytest_cache/",
-    ".mypy_cache/",
-    ".ruff_cache/",
-    ".tox/",
-    ".nox/",
-]
-
-PROTECTED_IGNORES = GitIgnoreSpec.from_lines(
-    [
-        ".git",
-        ".runpod",
-        ".flash",
-        "/env",
-        "/runpod_manifest.json",
-        ".env",
-        ".env.*",
-        "*.env",
-        "*.env.*",
-        "*.pem",
-        "*.key",
-        "id_rsa",
-        "id_rsa.*",
-        "id_dsa",
-        "id_dsa.*",
-        "id_ecdsa",
-        "id_ecdsa.*",
-        "id_ed25519",
-        "id_ed25519.*",
-        ".ssh",
-        ".aws",
-        ".azure",
-        ".kube",
-        ".docker/config.json",
-        "**/.docker/config.json",
-        ".netrc",
-        ".npmrc",
-        ".pypirc",
-        ".git-credentials",
-        ".boto",
-        "service-account*.json",
-        "service_account*.json",
-    ]
-)
+# hex bytes in the suffix that keeps new template names unique (6 chars)
+TEMPLATE_TOKEN_BYTES = 3
 
 
 def _module_path_for(fn, project_root: Path) -> str:
@@ -95,7 +41,7 @@ def _module_path_for(fn, project_root: Path) -> str:
     module = getattr(fn, "__module__", "") or ""
     try:
         source = Path(inspect.getfile(fn)).resolve()
-        rel = source.relative_to(project_root.resolve())
+        rel = source.relative_to(resolve_project(project_root).import_root)
     except (TypeError, ValueError, OSError):
         return module
     parts = list(rel.with_suffix("").parts)
@@ -111,6 +57,44 @@ class DeployResult:
     environment_id: str
     resources: List[str]
     endpoints: Dict[str, str] = field(default_factory=dict)
+
+
+SECRET_LIKE_ENV_SUFFIXES = ("_TOKEN", "_KEY", "_SECRET", "_PASSWORD")
+
+
+def _warn_secret_like_plain_env(resource_name: str, env: Dict[str, Any]) -> None:
+    """warn when a secret-looking env name carries a literal value.
+
+    literal values are stored in the endpoint or task definition as typed;
+    runpod.Secret keeps the value encrypted until the worker boots.
+    """
+    from .secret import Secret
+
+    for key, value in env.items():
+        if isinstance(value, Secret):
+            continue
+        if key.upper().endswith(SECRET_LIKE_ENV_SUFFIXES):
+            log.warning(
+                "resource '%s' sets %s to a literal value; store it with "
+                "`rp secret add` and reference it with runpod.Secret(...)",
+                resource_name,
+                key,
+            )
+
+
+def _without_env(manifest: Dict[str, Any]) -> Dict[str, Any]:
+    """copy of a manifest with every resource's env removed.
+
+    the packaged artifact never needs env: endpoints get it from their
+    template and deployed tasks from the backend's task definition.
+    """
+    if "resources" not in manifest:
+        return dict(manifest)
+    resources = [
+        {k: v for k, v in resource.items() if k != "env"}
+        for resource in manifest["resources"]
+    ]
+    return {**manifest, "resources": resources}
 
 
 def _validate_endpoint_env(env: Dict[str, str]) -> None:
@@ -145,6 +129,7 @@ def build_manifest(
     python_version: str = DEFAULT_PYTHON_VERSION,
 ) -> Dict[str, Any]:
     """serialize an app's resources for the coordinator and workers."""
+    validate_apps([app])
     resources = []
 
     for handle in app.resources.values():
@@ -158,9 +143,13 @@ def build_manifest(
                 f"queue and api names must be at least 3 characters"
             )
 
-        entry = spec.to_manifest()
-        if spec.kind in (ResourceKind.QUEUE, ResourceKind.API):
-            _validate_endpoint_env(entry.get("env", {}))
+        is_endpoint = spec.kind in (ResourceKind.QUEUE, ResourceKind.API)
+        # endpoint env reaches workers through the endpoint template, so it
+        # is never put into the manifest rather than stripped out afterward
+        entry = spec.to_manifest(include_env=not is_endpoint)
+        _warn_secret_like_plain_env(spec.name, spec.env or {})
+        if is_endpoint:
+            _validate_endpoint_env(spec.env or {})
         if spec.kind is ResourceKind.TASK:
             from .images import image_for_spec
 
@@ -248,21 +237,6 @@ async def _prepare_task_resources(
             resource["registryAuth"] = registry_id
 
 
-def _load_ignores(path: Path) -> GitIgnoreSpec:
-    if path.is_symlink() or not path.is_file():
-        return GitIgnoreSpec.from_lines([])
-    return GitIgnoreSpec.from_lines(path.read_text(encoding="utf-8").splitlines())
-
-
-def _is_ignored(rel_path: str, patterns: List[Tuple[str, GitIgnoreSpec]]) -> bool:
-    ignored = False
-    for prefix, spec in patterns:
-        result = spec.check_file(rel_path[len(prefix) :])
-        if result.include is not None:
-            ignored = result.include
-    return ignored
-
-
 ENV_DIR_NAME = "env"
 
 
@@ -283,47 +257,18 @@ def package_project(
         output = Path(tempfile.mkdtemp()) / "artifact.tar.gz"
 
     project_root = project_root.resolve()
+    project = resolve_project(project_root)
+    source_prefix = project_root.relative_to(project.import_root)
     output_resolved = output.resolve()
     env_resolved = env_dir.resolve() if env_dir is not None else None
-    runpod_ignores = _load_ignores(project_root / ".runpodignore")
-    git_ignores = [("", GitIgnoreSpec.from_lines(DEFAULT_IGNORES))]
+    excluded_paths = {output_resolved}
+    if env_resolved is not None:
+        excluded_paths.add(env_resolved)
 
     with tarfile.open(output, "w:gz", dereference=True) as tar:
-        for directory, dirs, files in os.walk(project_root, followlinks=False):
-            root = Path(directory)
-            relative = root.relative_to(project_root).as_posix()
-            prefix = "" if relative == "." else relative + "/"
-            while not prefix.startswith(git_ignores[-1][0]):
-                git_ignores.pop()
-            git_ignores.append((prefix, _load_ignores(root / ".gitignore")))
-            patterns = [*git_ignores, ("", runpod_ignores)]
-            kept_dirs = []
-            for name in sorted(dirs):
-                path = root / name
-                rel = prefix + name + "/"
-                if (
-                    path.is_symlink()
-                    or path == env_resolved
-                    or PROTECTED_IGNORES.match_file(rel)
-                    or _is_ignored(rel, patterns)
-                ):
-                    log.warning("excluded source path %r from deployment artifact", rel)
-                    continue
-                kept_dirs.append(name)
-            dirs[:] = kept_dirs
-            for name in sorted(files):
-                path = root / name
-                rel = prefix + name
-                if (
-                    path.is_symlink()
-                    or not path.is_file()
-                    or path == output_resolved
-                    or PROTECTED_IGNORES.match_file(rel)
-                    or _is_ignored(rel, patterns)
-                ):
-                    log.warning("excluded source path %r from deployment artifact", rel)
-                    continue
-                tar.add(path, arcname=rel, recursive=False)
+        for path in iter_source_files(project_root, excluded_paths=excluded_paths):
+            rel = path.relative_to(project_root)
+            tar.add(path, arcname=(source_prefix / rel).as_posix(), recursive=False)
 
         if env_resolved is not None and env_resolved.is_dir():
             for directory, dirs, files in os.walk(env_resolved, followlinks=False):
@@ -342,7 +287,7 @@ def package_project(
                     rel = path.relative_to(env_resolved).as_posix()
                     tar.add(path, arcname=f"{ENV_DIR_NAME}/{rel}", recursive=False)
 
-        manifest_bytes = json.dumps(manifest, indent=2).encode()
+        manifest_bytes = json.dumps(_without_env(manifest), indent=2).encode()
         info = tarfile.TarInfo(name="runpod_manifest.json")
         info.size = len(manifest_bytes)
         import io
@@ -363,6 +308,22 @@ def _container_disk_gb(spec) -> int:
     return CPU_CONTAINER_DISK_GB if spec.is_cpu else GPU_CONTAINER_DISK_GB
 
 
+def _legacy_template_name(app: App, spec) -> str:
+    """the fixed template name used before names carried a suffix."""
+    return f"{app.name}-{spec.name}-template"
+
+
+def _new_template_name(app: App, spec, token: str) -> str:
+    """a template name for a newly created endpoint.
+
+    template names are unique per owner, and a deleted endpoint keeps
+    its template for a while before the platform removes it, so a fixed
+    name fails when an app is redeployed soon after being deleted, or
+    deployed to a second environment.
+    """
+    return f"{_legacy_template_name(app, spec)}-{token}"
+
+
 def _deployed_endpoint_input(
     app: App,
     spec,
@@ -372,15 +333,19 @@ def _deployed_endpoint_input(
     *,
     env_name: Optional[str] = None,
     pool_members: Optional[Dict[str, Set[str]]] = None,
+    template_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     """saveEndpoint payload for one deployed queue/api resource.
+
+    template_name names the bound template; it defaults to the legacy
+    fixed name (see reconcile_endpoints for why new endpoints vary it).
 
     the endpoint name must equal the resource name: sentinel
     resolution matches X-Flash-Endpoint against endpoint.name within
     the environment. binding via flashEnvironmentId is also what makes
     hosts deliver the build artifact to this endpoint's workers.
     """
-    from .datacenter import CPU3_DATACENTERS, CPU5_DATACENTERS, DataCenter
+    from .datacenter import CPU3_DATACENTERS, CPU5_DATACENTERS, DEFAULT_DATACENTERS
     from .images import image_for_spec
 
     from .secret import render_env
@@ -421,7 +386,7 @@ def _deployed_endpoint_input(
         "scalerValue": spec.scaler_value,
         "executionTimeoutMs": spec.execution_timeout_ms,
         "template": {
-            "name": f"{app.name}-{spec.name}-template",
+            "name": template_name or _legacy_template_name(app, spec),
             "imageName": image_for_spec(spec, python_version=python_version),
             "containerDiskInGb": _container_disk_gb(spec),
             "dockerArgs": "",
@@ -456,13 +421,12 @@ def _deployed_endpoint_input(
 
         payload["gpuIds"] = gpu_ids_value(spec.gpu, pool_members=pool_members)
         payload["gpuCount"] = spec.gpu_count
-        if spec.min_cuda_version:
-            payload["minCudaVersion"] = spec.min_cuda_version
+        payload["minCudaVersion"] = spec.effective_min_cuda_version
         if not spec.datacenter:
             # artifact delivery rides the flash volume (network
             # storage); machines outside storage-cluster regions fail
             # with "requires network storage" and recycle forever
-            payload["locations"] = ",".join(dc.value for dc in DataCenter)
+            payload["locations"] = ",".join(dc.value for dc in DEFAULT_DATACENTERS)
     return payload
 
 
@@ -481,9 +445,21 @@ async def reconcile_endpoints(
     endpoints (matched by name) are updated in place; endpoints whose
     resources disappeared are deleted.
     """
+    from .volume import VolumeResolver, attach_endpoint_volumes
+
     for handle in app.resources.values():
         handle.spec.validate()
-    existing = {e["name"]: e["id"] for e in environment.get("endpoints") or []}
+    if resolver is None:
+        resolver = VolumeResolver(client)
+        await resolver.preflight([handle.spec for handle in app.resources.values()])
+    existing_endpoints = environment.get("endpoints") or []
+    existing = {e["name"]: e["id"] for e in existing_endpoints}
+    # updates send the bound template's current name, so redeploying an
+    # existing endpoint sends the same template name as before.
+    existing_templates = {
+        e["name"]: (e.get("template") or {}).get("name") for e in existing_endpoints
+    }
+    template_token = secrets.token_hex(TEMPLATE_TOKEN_BYTES)
     provisionable = {
         h.spec.name: h
         for h in app.resources.values()
@@ -492,14 +468,16 @@ async def reconcile_endpoints(
 
     from .gpu import needs_gpu_catalog
     from .registry import resolve_registry_auth
-    from .volume import VolumeResolver, attach_endpoint_volumes
 
-    resolver = resolver or VolumeResolver(client)
     endpoints: Dict[str, str] = {}
     for name, handle in sorted(provisionable.items()):
         members = None
         if needs_gpu_catalog(handle.spec.gpu):
             members = await client.gpu_pool_members()
+        if name in existing:
+            template_name = existing_templates.get(name)
+        else:
+            template_name = _new_template_name(app, handle.spec, template_token)
         payload = _deployed_endpoint_input(
             app,
             handle.spec,
@@ -508,6 +486,7 @@ async def reconcile_endpoints(
             python_version,
             env_name=environment["name"],
             pool_members=members or {},
+            template_name=template_name,
         )
         await attach_endpoint_volumes(payload, handle.spec, resolver, app)
         auth_id = await resolve_registry_auth(handle.spec.registry_auth, api=client)
@@ -587,12 +566,9 @@ async def deploy_app(
     events: Optional[object] = None,
 ) -> DeployResult:
     """run the full deploy pipeline for one app."""
+    manifest = build_manifest(app, project_root, python_version=python_version)
     client = api or AppsApiClient()
     env_name = env_name or app.env
-    for handle in app.resources.values():
-        handle.spec.validate()
-
-    manifest = build_manifest(app, project_root, python_version=python_version)
 
     # fail fast on unresolvable secret references (workers would boot
     # with the literal template string otherwise)
@@ -605,6 +581,10 @@ async def deploy_app(
     ]
     await validate_secrets(referenced, api=client)
 
+    from .volume import VolumeResolver
+
+    resolver = VolumeResolver(client, events=events)
+    await resolver.preflight([handle.spec for handle in app.resources.values()])
     _phase(events, "vendor", f"python {python_version}")
     build: BuildResult = build_environment(
         app,
@@ -615,9 +595,6 @@ async def deploy_app(
     )
     if build.excluded:
         manifest["excludedPackages"] = build.excluded
-    from .volume import VolumeResolver
-
-    resolver = VolumeResolver(client, events=events)
     await _prepare_task_resources(app, manifest, client, events, resolver=resolver)
     _phase(events, "package")
     tar_path = package_project(project_root, manifest, env_dir=build.env_dir)

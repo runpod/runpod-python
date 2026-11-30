@@ -275,13 +275,15 @@ class TestPollResult:
             httpd.server_close()
 
     def test_persistent_404_raises(self):
-        import aiohttp
+        from runpod.apps import AppHTTPError
 
         httpd, hits = self._server([(404, {"error": "not found"})])
         try:
             url = f"http://127.0.0.1:{httpd.server_port}"
-            with pytest.raises(aiohttp.ClientResponseError):
+            with pytest.raises(AppHTTPError) as raised:
                 self._poll(url)
+            assert raised.value.status == 404
+            assert raised.value.body_excerpt == '{"error": "not found"}'
             assert hits["count"] == 6
         finally:
             httpd.shutdown()
@@ -717,3 +719,10 @@ class TestCancellationCleanup:
             await TaskJob(execution).wait()
         assert caught.value is failure
         assert execution.pod_id == "pod-recoverable"
+
+
+def test_proxy_url_honors_proxy_domain_override(monkeypatch):
+    from runpod.apps.tasks import TASK_PORT, _proxy_url
+
+    monkeypatch.setenv("RUNPOD_PROXY_DOMAIN", "proxy.example.test")
+    assert _proxy_url("pod1") == f"https://pod1-{TASK_PORT}.proxy.example.test"

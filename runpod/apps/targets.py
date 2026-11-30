@@ -8,17 +8,20 @@ runpod api); no local state is kept.
 import asyncio
 import inspect
 import json
+import math
 from abc import ABC, abstractmethod
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional
 
 import aiohttp
 
-from ..user_agent import USER_AGENT
-from .errors import EndpointNotFound, RemoteExecutionError
+from .._hosts import endpoint_domain
+from ..user_agent import APPS_USER_AGENT
+from .errors import AppHTTPError, EndpointNotFound, RemoteExecutionError
 from .protocol import FORMAT_JSON, FunctionRequest
 from .serialization import require_json_value
 from .spec import ResourceSpec
 from .utils.events import emit
+from .utils.http import raise_for_status
 from .utils.network import api_key as _api_key
 from .utils.network import endpoint_url_base as _endpoint_url_base
 
@@ -27,6 +30,7 @@ from .utils.network import endpoint_url_base as _endpoint_url_base
 SENTINEL_ID = "flash"
 
 DEFAULT_TIMEOUT_SECONDS = 300.0
+QUEUE_EXECUTION_HEADROOM_SECONDS = 60.0
 
 # terminal job statuses on the queue data plane
 FINAL_STATUSES = frozenset({"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"})
@@ -34,9 +38,7 @@ FINAL_STATUSES = frozenset({"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"})
 
 def _lb_domain() -> str:
     """host portion of the data-plane base url, for lb subdomain urls."""
-    base = _endpoint_url_base()
-    host = base.split("://", 1)[-1]
-    return host.split("/", 1)[0]
+    return endpoint_domain()
 
 
 def _headers(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
@@ -44,7 +46,7 @@ def _headers(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
 
     headers = {
         "Content-Type": "application/json",
-        "User-Agent": USER_AGENT,
+        "User-Agent": APPS_USER_AGENT,
     }
     runtime = runtime_headers()
     headers.update(
@@ -226,6 +228,7 @@ async def _request_json(
     app_name: str = "",
     resource_name: str = "",
     retry_not_found: bool = False,
+    job_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """http json call with exponential backoff on transient failures."""
     require_json_value(payload, "remote request body must be JSON-serializable")
@@ -246,23 +249,20 @@ async def _request_json(
                 async with session.request(
                     method, url, json=payload, headers=headers
                 ) as resp:
-                    if resp.status == 404:
+                    if resp.status == 404 and job_id is None:
                         last_exc = EndpointNotFound(app_name, resource_name)
                         if retry_not_found and attempt < attempts - 1:
                             continue
                         raise last_exc
-                    if resp.status in RETRYABLE_STATUSES:
-                        last_exc = aiohttp.ClientResponseError(
-                            resp.request_info,
-                            resp.history,
-                            status=resp.status,
-                            message=await resp.text(),
-                        )
-                        if not retry_transient:
-                            raise last_exc
-                        continue
-                    resp.raise_for_status()
+                    await raise_for_status(resp, job_id=job_id)
                     return await resp.json()
+        except AppHTTPError as exc:
+            if (exc.status == 404 and retry_not_found) or (
+                exc.status in RETRYABLE_STATUSES and retry_transient
+            ):
+                last_exc = exc
+                continue
+            raise
         except (aiohttp.ClientConnectionError, asyncio.TimeoutError) as exc:
             if not retry_transient:
                 raise
@@ -301,6 +301,7 @@ async def _get_json(
     app_name: str = "",
     resource_name: str = "",
     retry_not_found: bool = False,
+    job_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     return await _request_json(
         "GET",
@@ -310,6 +311,7 @@ async def _get_json(
         app_name=app_name,
         resource_name=resource_name,
         retry_not_found=retry_not_found,
+        job_id=job_id,
     )
 
 
@@ -358,6 +360,7 @@ async def _wait_terminal(
             app_name=app_name,
             resource_name=resource_name,
             retry_not_found=True,
+            job_id=job_id,
         )
         if on_status is not None:
             on_status(data)
@@ -408,6 +411,7 @@ class QueueClient:
             retry_not_found=path.startswith(
                 ("status/", "stream/", "cancel/", "retry/")
             ),
+            job_id=path[len("status/") :] if path.startswith("status/") else None,
         )
 
     async def run(
@@ -424,6 +428,24 @@ class QueueClient:
     ) -> Dict[str, Any]:
         import time
 
+        policy = payload.get("policy")
+        execution_timeout = (
+            policy.get("executionTimeout") if isinstance(policy, dict) else None
+        )
+        try:
+            if (
+                isinstance(execution_timeout, (int, float))
+                and not isinstance(execution_timeout, bool)
+                and math.isfinite(execution_timeout)
+                and execution_timeout > 0
+            ):
+                timeout = max(
+                    timeout, execution_timeout / 1000 + QUEUE_EXECUTION_HEADROOM_SECONDS
+                )
+        except OverflowError:
+            raise ValueError(
+                "execution_timeout is too large for the client timeout"
+            ) from None
         start = time.monotonic()
         # leave transport headroom for the server to return a pollable job id.
         wait_ms = int(min(90.0, max(1.0, timeout - 1.0)) * 1000)
@@ -505,7 +527,7 @@ class QueueClient:
             ) as resp:
                 if resp.status == 404 and self._app_name:
                     raise EndpointNotFound(self._app_name, self._resource_name)
-                resp.raise_for_status()
+                await raise_for_status(resp)
                 text = await resp.text()
         try:
             result = json.loads(text)
