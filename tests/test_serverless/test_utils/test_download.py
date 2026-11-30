@@ -79,7 +79,9 @@ class TestDownloadFilesFromUrls(unittest.TestCase):
         self.assertEqual(calculate_chunk_size(1024), 1024)
         self.assertEqual(calculate_chunk_size(1024 * 1024), 1024)
         self.assertEqual(calculate_chunk_size(1024 * 1024 * 1024), 1024 * 1024)
-        self.assertEqual(calculate_chunk_size(1024 * 1024 * 1024 * 10), 1024 * 1024 * 10)
+        self.assertEqual(
+            calculate_chunk_size(1024 * 1024 * 1024 * 10), 1024 * 1024 * 10
+        )
 
     @patch("os.makedirs", return_value=None)
     @patch("runpod.serverless.utils.rp_download.safe_get", side_effect=mock_safe_get)
@@ -88,7 +90,10 @@ class TestDownloadFilesFromUrls(unittest.TestCase):
         """
         Tests download_files_from_urls
         """
-        urls = ("https://example.com/picture.jpg", "https://example.com/file_without_extension",)
+        urls = (
+            "https://example.com/picture.jpg",
+            "https://example.com/file_without_extension",
+        )
         downloaded_files = download_files_from_urls(
             JOB_ID,
             urls,
@@ -104,9 +109,13 @@ class TestDownloadFilesFromUrls(unittest.TestCase):
             self.assertTrue(downloaded_files[index].endswith(".jpg"))
             mock_open_file.assert_any_call(downloaded_files[index], "wb")
 
-        mock_makedirs.assert_called_once_with(os.path.abspath(f"jobs/{JOB_ID}/downloaded_files"), exist_ok=True)
+        mock_makedirs.assert_called_once_with(
+            os.path.abspath(f"jobs/{JOB_ID}/downloaded_files"), exist_ok=True
+        )
 
-        string_download_file = download_files_from_urls(JOB_ID, "https://example.com/picture.jpg")
+        string_download_file = download_files_from_urls(
+            JOB_ID, "https://example.com/picture.jpg"
+        )
         self.assertTrue(string_download_file[0].endswith(".jpg"))
 
         # Check if None is returned when url is None
@@ -138,7 +147,9 @@ class TestDownloadFilesFromUrls(unittest.TestCase):
             },
         )
 
-        downloaded_files = download_files_from_urls(JOB_ID, ["https://example.com/picture.jpg"])
+        downloaded_files = download_files_from_urls(
+            JOB_ID, ["https://example.com/picture.jpg"]
+        )
 
         self.assertEqual(len(downloaded_files), 1)
         self.assertIsNotNone(downloaded_files[0])
@@ -147,7 +158,9 @@ class TestDownloadFilesFromUrls(unittest.TestCase):
     @patch("os.makedirs", return_value=None)
     @patch("runpod.serverless.utils.rp_download.safe_get", side_effect=mock_safe_get)
     @patch("builtins.open", new_callable=mock_open)
-    def test_download_files_from_urls_signed(self, mock_open_file, mock_get, mock_makedirs):
+    def test_download_files_from_urls_signed(
+        self, mock_open_file, mock_get, mock_makedirs
+    ):
         """
         Tests download_files_from_urls with signed urls
         """
@@ -168,7 +181,9 @@ class TestDownloadFilesFromUrls(unittest.TestCase):
         self.assertTrue(downloaded_files[0].endswith(".jpg"))
 
         mock_open_file.assert_called_once_with(downloaded_files[0], "wb")
-        mock_makedirs.assert_called_once_with(os.path.abspath(f"jobs/{JOB_ID}/downloaded_files"), exist_ok=True)
+        mock_makedirs.assert_called_once_with(
+            os.path.abspath(f"jobs/{JOB_ID}/downloaded_files"), exist_ok=True
+        )
 
 
 class FileDownloaderTestCase(unittest.TestCase):
@@ -208,7 +223,9 @@ class FileDownloaderTestCase(unittest.TestCase):
         Tests file() using filename from Content-Disposition
         """
         mock_get.return_value = MockResponse(
-            b"file content", 200, {"Content-Disposition": 'inline; filename="test_file.txt"'}
+            b"file content",
+            200,
+            {"Content-Disposition": 'inline; filename="test_file.txt"'},
         )
 
         result = file("http://test.com/file_without_extension")
@@ -230,7 +247,10 @@ class FileDownloaderTestCase(unittest.TestCase):
         mock_get.return_value = MockResponse(
             b"file content",
             200,
-            {"Content-Disposition": "filename=test_file.txt", "Content-Length": "not-a-number"},
+            {
+                "Content-Disposition": "filename=test_file.txt",
+                "Content-Length": "not-a-number",
+            },
         )
 
         result = file("http://test.com/test_file.txt")
@@ -279,7 +299,9 @@ class FileDownloaderTestCase(unittest.TestCase):
         mock_file().write.assert_called_once_with(b"zip file content")
 
         # Check if no file name is provided (falls back to URL basename)
-        mock_get.return_value = MockResponse(b"zip file content", 200, {"Content-Disposition": ""})
+        mock_get.return_value = MockResponse(
+            b"zip file content", 200, {"Content-Disposition": ""}
+        )
         result = file("http://test.com/test_file.zip")
         self.assertEqual(result["original_name"], "test_file.zip")
 
@@ -343,6 +365,23 @@ class ZipExtractionLimitsTestCase(unittest.TestCase):
 
         self.assertIn("members", str(ctx.exception))
         self.assertEqual(self._job_files_entries(), [])
+
+    def test_counts_implied_parent_directories(self):
+        # One record, but extraction creates a/, a/b/, a/b/c/ and the file.
+        with patch("runpod.serverless.utils.rp_download.MAX_ZIP_MEMBERS", 3):
+            with self.assertRaises(UnsafeZipError) as ctx:
+                self._download({"a/b/c/d.txt": b"x"})
+
+        self.assertIn("4 filesystem entries", str(ctx.exception))
+        self.assertEqual(self._job_files_entries(), [])
+
+    def test_explicit_directory_records_are_not_counted_twice(self):
+        with patch("runpod.serverless.utils.rp_download.MAX_ZIP_MEMBERS", 2):
+            result = self._download({"a/": b"", "a/b.txt": b"x"})
+
+        self.assertTrue(
+            os.path.isfile(os.path.join(result["extracted_path"], "a", "b.txt"))
+        )
 
     def test_rejects_path_traversal(self):
         with self.assertRaises(UnsafeZipError):
