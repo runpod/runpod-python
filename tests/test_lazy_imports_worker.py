@@ -147,3 +147,80 @@ def test_reload_re_resolves_api_key_from_environment():
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ok"
+
+
+def test_api_key_assigned_during_first_load_is_not_overwritten():
+    result = _run_isolated(
+        """
+        import runpod
+
+        original_loader = runpod._load_api_key
+
+        def loader_racing_with_assignment():
+            # another thread assigns the key while the credential store is read
+            runpod.api_key = "assigned-during-load"
+            return original_loader()
+
+        runpod._load_api_key = loader_racing_with_assignment
+        assert runpod.api_key == "assigned-during-load"
+        assert runpod.__dict__["api_key"] == "assigned-during-load"
+        print("ok")
+        """,
+        env_extra={"RUNPOD_API_KEY": "from-env"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
+@pytest.mark.parametrize(
+    ("package", "names"),
+    [
+        ("runpod.serverless", ["VolumeCache", "progress_update", "utils", "worker"]),
+        (
+            "runpod.serverless.utils",
+            [
+                "download_files_from_urls",
+                "upload_file_to_bucket",
+                "upload_in_memory_object",
+                "VolumeCache",
+                "rp_download",
+                "rp_upload",
+                "rp_volume_cache",
+            ],
+        ),
+    ],
+)
+def test_dir_lists_lazy_exports_without_importing_them(package, names):
+    result = _run_isolated(
+        f"""
+        import importlib, json, sys
+        before = set(sys.modules)
+        module = importlib.import_module({package!r})
+        loaded = set(sys.modules) - before
+        listed = dir(module)
+        assert set(sys.modules) - before == loaded, "dir() imported modules"
+        print(json.dumps([n for n in {names!r} if n not in listed]))
+        """
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout.strip()) == []
+
+
+def test_utils_submodule_attributes_resolve_on_fresh_import():
+    result = _run_isolated(
+        """
+        import sys
+        import runpod.serverless.utils as utils
+        assert "runpod.serverless.utils.rp_download" not in sys.modules
+        assert callable(utils.rp_download.download_files_from_urls)
+        assert callable(utils.rp_upload.upload_file_to_bucket)
+        assert utils.rp_volume_cache.VolumeCache is utils.VolumeCache
+        assert set(utils.__all__) == {
+            "download_files_from_urls", "upload_file_to_bucket",
+            "upload_in_memory_object", "VolumeCache",
+        }
+        print("ok")
+        """
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
