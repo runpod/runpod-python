@@ -25,9 +25,8 @@ def check_return_size(return_body):
         size_bytes = len(
             json.dumps(return_body, ensure_ascii=False, allow_nan=False).encode("utf-8")
         )
-        size_mb = round(size_bytes / BYTES_PER_MB, 2)
-
-        if size_mb > RETURN_SIZE_LIMIT_MB:
+        if size_bytes > RETURN_SIZE_LIMIT_MB * BYTES_PER_MB:
+            size_mb = round(size_bytes / BYTES_PER_MB, 2)
             log.tip(
                 f"Your return body is {size_mb} MB which exceeds the "
                 f"{RETURN_SIZE_LIMIT_MB} MB limit. "

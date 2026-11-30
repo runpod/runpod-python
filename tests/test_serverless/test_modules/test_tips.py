@@ -1,4 +1,4 @@
-""" Tests for runpod.serverless.modules.rp_tips.py """
+"""Tests for runpod.serverless.modules.rp_tips.py"""
 
 import unittest
 from unittest.mock import patch
@@ -42,6 +42,21 @@ class TestTips(unittest.TestCase):
     def test_check_return_size_small_nested_payload(self, mock_log):
         """A small dict payload does not trigger the tip."""
         check_return_size({"output": "a" * 10})
+
+        mock_log.assert_not_called()
+
+    @patch("runpod.serverless.modules.rp_tips.log.tip")
+    def test_check_return_size_just_over_limit(self, mock_log):
+        """A body a few KB over the limit triggers the tip despite display rounding."""
+        # json.dumps adds 2 quote bytes: 20_001_000 bytes rounds to 20.0 MB.
+        check_return_size("a" * 20_000_998)
+
+        mock_log.assert_called_once()
+
+    @patch("runpod.serverless.modules.rp_tips.log.tip")
+    def test_check_return_size_at_limit(self, mock_log):
+        """A body exactly at the limit does not trigger the tip."""
+        check_return_size("a" * 19_999_998)
 
         mock_log.assert_not_called()
 
