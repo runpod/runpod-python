@@ -147,6 +147,10 @@ def generator_handler(job):
     yield "test2"
 
 
+class GeneratorHandlerError(Exception):
+    """Raised by generator_handler_exception after its first yield."""
+
+
 def generator_handler_exception(job):
     """
     Test generator_handler
@@ -154,7 +158,7 @@ def generator_handler_exception(job):
     print(job)
     yield "test1"
     print("Raise exception")
-    raise Exception()  # pylint: disable=broad-exception-raised
+    raise GeneratorHandlerError()
 
 
 def test_generator_handler_exception():
@@ -167,7 +171,7 @@ def test_generator_handler_exception():
     assert output == "test1", "First output should be 'test1'"
 
     # Attempt to get the next value, expecting an exception
-    with pytest.raises(Exception):  # noqa: B017 - the handler raises a bare Exception
+    with pytest.raises(GeneratorHandlerError):
         next(gen)
 
 
