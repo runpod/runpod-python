@@ -213,3 +213,65 @@ def test_missing_api_key_message_names_the_real_module():
     assert "`runpod.api_key`" in API_KEY_NOT_SET_MSG
     assert "run_pod" not in API_KEY_NOT_SET_MSG
     assert "'your-key'`" in API_KEY_NOT_SET_MSG
+
+
+def test_output_rejects_a_completion_that_arrives_after_the_deadline():
+    clock = FakeClock()
+    responses = iter(
+        [
+            (0, {"id": "job-1", "status": "IN_PROGRESS"}),
+            (5, {"id": "job-1", "status": "COMPLETED", "output": "late"}),
+        ]
+    )
+    client = Mock()
+
+    def get(*_args, **_kwargs):
+        seconds, response = next(responses)
+        clock.now += seconds
+        return response
+
+    client.get.side_effect = get
+    job = Job("ENDPOINT_ID", "job-1", client)
+
+    with patch("runpod.endpoint.runner.time", clock):
+        with pytest.raises(TimeoutError):
+            job.output(timeout=2)
+
+
+def test_output_bounds_each_status_request_by_the_remaining_budget():
+    clock = FakeClock()
+    client = _slow_unfinished_client(clock, 0)
+    job = Job("ENDPOINT_ID", "job-1", client)
+
+    with patch("runpod.endpoint.runner.time", clock):
+        with pytest.raises(TimeoutError):
+            job.output(timeout=3)
+
+    request_timeouts = [call.kwargs["timeout"] for call in client.get.call_args_list]
+    assert request_timeouts[0] <= 3
+    assert all(timeout <= 3 for timeout in request_timeouts)
+
+
+def test_run_sync_rejects_a_completed_response_after_the_deadline(endpoint):
+    clock = FakeClock()
+    client = Mock()
+    endpoint.rp_client = client
+
+    def slow_post(*_args, **_kwargs):
+        clock.now += 6
+        return {"id": "job-1", "status": "COMPLETED", "output": "late"}
+
+    client.post.side_effect = slow_post
+
+    with patch("runpod.endpoint.runner.time", clock):
+        with pytest.raises(TimeoutError):
+            endpoint.run_sync({"prompt": "hi"}, timeout=5)
+
+
+@pytest.mark.parametrize("method", ["run", "run_sync"])
+def test_sync_client_does_not_rewrap_empty_input(endpoint, method):
+    with patch.object(runpod.endpoint.runner.RunPodClient, "_request") as request:
+        request.return_value = {"id": "job-1", "status": "COMPLETED"}
+        getattr(endpoint, method)({"input": {}})
+
+    assert request.call_args.args[2] == {"input": {}}

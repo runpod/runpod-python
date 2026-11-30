@@ -173,7 +173,7 @@ class Endpoint:
             Newly created job
         """
         # Same rule as the sync client: only wrap input not already wrapped.
-        if not endpoint_input.get("input"):
+        if "input" not in endpoint_input:
             endpoint_input = {"input": endpoint_input}
 
         async with self.session.post(

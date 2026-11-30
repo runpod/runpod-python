@@ -18,6 +18,8 @@ from runpod.endpoint.helpers import (
 
 
 POLL_INTERVAL_SECONDS = 1
+# Per-request cap on a status poll; the caller's remaining budget can be lower.
+STATUS_REQUEST_TIMEOUT_SECONDS = 10
 
 
 # ---------------------------------------------------------------------------- #
@@ -124,10 +126,12 @@ class Job:
         self.job_output = None
         self.job_error = None
 
-    def _fetch_job(self, source: str = "status") -> Dict[str, Any]:
+    def _fetch_job(
+        self, source: str = "status", timeout: float = STATUS_REQUEST_TIMEOUT_SECONDS
+    ) -> Dict[str, Any]:
         """Returns the raw json of the status, raises an exception if invalid"""
         status_url = f"{self.endpoint_id}/{source}/{self.job_id}"
-        job_state = self.rp_client.get(endpoint=status_url)
+        job_state = self.rp_client.get(endpoint=status_url, timeout=timeout)
 
         if is_completed(job_state["status"]):
             self.job_status = job_state["status"]
@@ -158,10 +162,15 @@ class Job:
             # Count elapsed wall-clock time, not sleeps: status requests
             # take time too and must not extend the caller's budget.
             deadline = time.monotonic() + timeout
-            while not is_completed(self.status()):
+            while True:
+                status = self._poll_status(deadline)
+                # Checked after the poll so a result that arrives late is
+                # rejected rather than returned past the caller's budget.
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("Job timed out.")
+                if is_completed(status):
+                    break
                 time.sleep(min(POLL_INTERVAL_SECONDS, remaining))
 
         if self.job_status is None:
@@ -175,6 +184,18 @@ class Job:
 
         raise_for_job_state(self.job_id, self.job_status, self.job_error)
         return self.job_output
+
+    def _poll_status(self, deadline: float) -> str:
+        """Returns the job status, bounding the request by the time left."""
+        if self.job_status is not None:
+            return self.job_status
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Job timed out.")
+
+        request_timeout = min(STATUS_REQUEST_TIMEOUT_SECONDS, remaining)
+        return self._fetch_job(timeout=request_timeout)["status"]
 
     def stream(self) -> Any:
         """Returns a generator that yields the output of the job request."""
@@ -237,7 +258,7 @@ class Endpoint:
         Returns:
             A Job instance for the run request.
         """
-        if not request_input.get("input"):
+        if "input" not in request_input:
             request_input = {"input": request_input}
 
         job_request = self.rp_client.post(
@@ -262,7 +283,7 @@ class Endpoint:
             JobError: The job ended FAILED, TIMED_OUT or CANCELLED.
         """
         deadline = time.monotonic() + timeout
-        if not request_input.get("input"):
+        if "input" not in request_input:
             request_input = {"input": request_input}
 
         job_request = self.rp_client.post(
@@ -271,16 +292,17 @@ class Endpoint:
             timeout=timeout
         )
 
+        # `timeout` is one budget shared by the HTTP call and the polling,
+        # and it applies to completed responses as well.
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Job timed out.")
+
         if is_completed(job_request["status"]):
             raise_for_job_state(
                 job_request.get("id"), job_request["status"], job_request.get("error")
             )
             return job_request.get("output", None)
-
-        # `timeout` is one budget shared by the HTTP call and the polling.
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("Job timed out.")
 
         return Job(
             self.endpoint_id, job_request["id"], self.rp_client

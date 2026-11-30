@@ -354,3 +354,6 @@ class TestEndpointRunInputWrapping(IsolatedAsyncioTestCase):
         assert await self._posted_json({"prompt": "hi"}) == {
             "input": {"prompt": "hi"}
         }
+
+    async def test_already_wrapped_empty_input_is_not_wrapped_again(self):
+        assert await self._posted_json({"input": {}}) == {"input": {}}
