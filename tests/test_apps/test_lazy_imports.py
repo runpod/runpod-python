@@ -78,3 +78,41 @@ def test_error_url_is_redacted_after_lazy_yarl_import():
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "https://example.com/p"
+
+
+def test_first_request_through_lazy_proxy_loads_aiohttp_and_succeeds():
+    result = _run_isolated(
+        """
+        import asyncio
+        import json
+        import sys
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        import runpod.apps
+        from runpod.apps.targets import _request_json
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"ok": True}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}/"
+
+        before = "aiohttp" in sys.modules
+        body = asyncio.run(_request_json("GET", url, {}, 5.0))
+        server.shutdown()
+        print(before, body, "aiohttp" in sys.modules)
+        """
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "False {'ok': True} True"
