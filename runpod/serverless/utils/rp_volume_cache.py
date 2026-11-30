@@ -628,14 +628,17 @@ class VolumeCache:
         (and visible to readers) if the process dies or the disk fills mid-write.
         Only regular files reach here, and the caller has already confined the
         destination to the configured dirs, so tarfile's path filters are not
-        needed. Mode is limited to rwx for owner and rx for group/other.
+        needed. Mode is limited to rwx for owner and rx for group/other. The
+        temp file is created exclusively ("xb"), so a pre-existing file or
+        symlink at the temp path fails the extract instead of being written
+        through.
         """
         dst = os.path.join("/", member.name)
         tmp = _tmp_path(dst)
         source = tf.extractfile(member)
         try:
             os.makedirs(os.path.dirname(dst), exist_ok=True)
-            with open(tmp, "wb") as out:
+            with open(tmp, "xb") as out:
                 shutil.copyfileobj(source, out)
             os.chmod(tmp, (member.mode & _EXTRACT_MODE_MASK) | _OWNER_RW)
             os.utime(tmp, (member.mtime, member.mtime))

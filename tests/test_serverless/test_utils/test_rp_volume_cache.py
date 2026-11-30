@@ -1918,6 +1918,18 @@ def test_small_extract_failure_keeps_old_file_and_leaves_no_tmp(tmp_path, monkey
     assert [p.name for p in small.parent.iterdir()] == ["config.json"]
 
 
+def test_small_extract_does_not_follow_symlink_at_tmp_path(tmp_path):
+    fresh, small = _stale_small_file_setup(tmp_path)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("untouched")
+    os.symlink(victim, vcmod._tmp_path(str(small)))
+
+    assert fresh.hydrate() == 0
+
+    assert victim.read_text() == "untouched"
+    assert small.read_text() == "old"
+
+
 def test_small_extract_preserves_mtime(tmp_path):
     vc, cache, vol = _mk_cache_with_volume(tmp_path)
     small = cache / "config.json"
