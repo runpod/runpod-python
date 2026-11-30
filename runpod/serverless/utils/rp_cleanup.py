@@ -47,23 +47,28 @@ def _remove_downloads(job_id: Optional[str]) -> None:
         _remove_job_downloads(name)
 
 
+def _remove_shared_paths() -> None:
+    """Remove paths shared by every job on the worker, such as rp_download.file()'s job_files."""
+    shutil.rmtree("input_objects", ignore_errors=True)
+    shutil.rmtree("output_objects", ignore_errors=True)
+    shutil.rmtree("job_files", ignore_errors=True)
+    if os.path.exists("output.zip"):
+        os.remove("output.zip")
+
+
 def clean(folder_list: List[str] = None, job_id: Optional[str] = None):
     """
     Removes the download folders created for a job.
 
     Removes input_objects, output_objects, job_files, output.zip and the
     jobs/<job_id>/downloaded_files directories written by rp_download. With
-    ``job_id`` only that job's downloads are removed; otherwise every job's.
+    ``job_id`` only that job's downloads (and ``folder_list``) are removed; the
+    shared paths are left for other jobs. Without it, everything is removed.
     """
     _remove_downloads(job_id)
 
-    shutil.rmtree("input_objects", ignore_errors=True)
-    shutil.rmtree("output_objects", ignore_errors=True)
-
-    shutil.rmtree("job_files", ignore_errors=True)
-
-    if os.path.exists("output.zip"):
-        os.remove("output.zip")
+    if job_id is None:
+        _remove_shared_paths()
 
     if folder_list is not None:
         for folder in folder_list:

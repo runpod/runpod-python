@@ -143,3 +143,23 @@ def test_clean_rejects_job_id_with_path_components(workdir, bad_job_id):
         rp_cleanup.clean(job_id=bad_job_id)
 
     assert (workdir / "victim" / "downloaded_files").is_dir()
+
+
+def test_clean_with_job_id_keeps_shared_paths(workdir):
+    for shared in ("input_objects", "output_objects", "job_files"):
+        (workdir / shared).mkdir()
+    (workdir / "output.zip").write_bytes(b"zip")
+
+    rp_cleanup.clean(job_id="job-1")
+
+    for shared in ("input_objects", "output_objects", "job_files"):
+        assert (workdir / shared).is_dir()
+    assert (workdir / "output.zip").is_file()
+
+
+def test_clean_with_job_id_still_removes_folder_list(workdir):
+    (workdir / "extra").mkdir()
+
+    rp_cleanup.clean(["extra"], job_id="job-1")
+
+    assert not (workdir / "extra").exists()
