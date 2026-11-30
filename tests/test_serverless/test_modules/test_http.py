@@ -228,4 +228,5 @@ class TestTransmitAgainstLocalServer(unittest.IsolatedAsyncioTestCase):
                     )
                 )
 
-        assert sorted(rid for rid, _ in self.received) == [f"job-{i}" for i in range(5)]
+        pairs = sorted((rid, json.loads(body)["output"]) for rid, body in self.received)
+        assert pairs == [(f"job-{i}", i) for i in range(5)]
