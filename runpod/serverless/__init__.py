@@ -50,6 +50,10 @@ def __getattr__(name):
     return value
 
 
+def __dir__():
+    return sorted(set(globals()) | set(_LAZY_ATTRS))
+
+
 log = RunPodLogger()
 
 

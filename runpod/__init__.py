@@ -282,9 +282,10 @@ def __getattr__(name):
     if name == "api_key":
         # resolved on first read so a bare import never touches the credential
         # store (and its toml parsers); assigning runpod.api_key still works
-        # because the assignment lands in module globals and bypasses this hook
-        value = globals()["api_key"] = _load_api_key()
-        return value
+        # because the assignment lands in module globals and bypasses this hook.
+        # setdefault keeps a key another thread assigned while this one was
+        # reading the credential store.
+        return globals().setdefault("api_key", _load_api_key())
     module_path = _LAZY_ATTRS.get(name)
     if module_path is None:
         raise AttributeError(f"module 'runpod' has no attribute {name!r}")
