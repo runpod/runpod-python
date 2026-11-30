@@ -110,3 +110,55 @@ class TestSSHConnection(unittest.TestCase):
             )  # pylint: disable=protected-access
         mock_close.assert_called_once()
         assert mock_exit.called
+
+
+class TestSSHHostKeyHandling(unittest.TestCase):
+    """Host keys are pinned in a runpod-owned file, never blindly trusted."""
+
+    def setUp(self):
+        for target, kwargs in (
+            ("get_pod_ssh_ip_port", {"return_value": ("127.0.0.1", 2222)}),
+            ("find_ssh_key_file", {"return_value": "/keys/id key"}),
+            ("paramiko.SSHClient", {"return_value": MagicMock()}),
+        ):
+            patcher = patch(f"runpod.cli.utils.ssh_cmd.{target}", **kwargs)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.connection = SSHConnection("pod_id_mock")
+
+    @patch("subprocess.run")
+    def test_terminal_uses_accept_new_and_runpod_known_hosts(self, mock_run):
+        from runpod.cli.utils import rp_known_hosts
+
+        self.connection.launch_terminal()
+
+        argv = mock_run.call_args.args[0]
+        self.assertIn("StrictHostKeyChecking=accept-new", argv)
+        self.assertIn(f"UserKnownHostsFile={rp_known_hosts.KNOWN_HOSTS_PATH}", argv)
+        self.assertNotIn("StrictHostKeyChecking=no", argv)
+        self.assertIn("-i", argv)
+
+    @patch("subprocess.run")
+    def test_rsync_transport_never_disables_host_key_checking(self, mock_run):
+        self.connection.rsync("local", "remote")
+
+        argv = mock_run.call_args.args[0]
+        transport = argv[argv.index("-e") + 1]
+        self.assertIn("StrictHostKeyChecking=accept-new", transport)
+        self.assertNotIn("StrictHostKeyChecking=no", transport)
+        # key path with a space must survive the shell-style -e string
+        self.assertIn("'/keys/id key'", transport)
+
+    def test_connect_loads_runpod_known_hosts_and_sets_pinning_policy(self):
+        client = self.connection.ssh
+        client.load_host_keys.assert_called_once()
+        policy = client.set_missing_host_key_policy.call_args.args[0]
+        self.assertNotIsInstance(policy, paramiko.AutoAddPolicy)
+
+    def test_missing_key_file_fails_with_clear_error(self):
+        with patch("runpod.cli.utils.ssh_cmd.find_ssh_key_file", return_value=None):
+            with patch("builtins.print") as mock_print, self.assertRaises(SystemExit):
+                SSHConnection("pod_id_mock")
+        printed = " ".join(str(arg) for call in mock_print.call_args_list for arg in call.args)
+        self.assertIn("No SSH key", printed)
+        self.assertNotIn("None", printed.replace("No SSH key", ""))
