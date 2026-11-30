@@ -1,5 +1,8 @@
 """tests for sync/async invocation wrappers."""
 
+import subprocess
+import sys
+
 import pytest
 
 from runpod.apps.invoker import StreamInvoker
@@ -69,3 +72,50 @@ def test_failure_inside_async_generator_propagates():
     assert next(iterator) == 1
     with pytest.raises(ValueError, match="stream broke"):
         next(iterator)
+
+
+def test_interrupt_during_pending_advance_preserves_keyboard_interrupt():
+    """an interrupted advance whose cleanup outlives the bridge deadline must
+    surface the KeyboardInterrupt, not a RuntimeError from a concurrent aclose().
+    """
+    script = """
+import asyncio
+import os
+import signal
+import threading
+from runpod.apps import context
+from runpod.apps.invoker import StreamInvoker
+
+context.BRIDGE_CLEANUP_TIMEOUT = 0.05
+waiting = threading.Event()
+
+async def stream():
+    yield 0
+    try:
+        waiting.set()
+        await asyncio.Future()
+    finally:
+        await asyncio.sleep(1)
+
+def interrupt():
+    assert waiting.wait(5)
+    os.kill(os.getpid(), signal.SIGINT)
+
+iterator = StreamInvoker(stream)()
+assert next(iterator) == 0
+threading.Thread(target=interrupt, daemon=True).start()
+try:
+    next(iterator)
+except KeyboardInterrupt:
+    pass
+else:
+    raise AssertionError("interruption was swallowed")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
