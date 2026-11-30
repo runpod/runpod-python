@@ -216,3 +216,42 @@ def test_loops_closed_by_hand_do_not_log_unclosed_sessions():
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "0"
     assert "Unclosed" not in result.stderr
+
+
+def test_last_loop_closed_by_hand_does_not_log_unclosed_session_at_exit():
+    """with no later call to drop it, the exit hook must mark the session closed."""
+    script = textwrap.dedent(
+        """
+        import asyncio, threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from runpod import loop_session
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_address[1]}/"
+
+        async def call():
+            session = await loop_session.get_session()
+            async with session.get(url) as response:
+                await response.read()
+
+        loop = asyncio.new_event_loop()
+        loop.run_until_complete(call())
+        loop.close()
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Unclosed" not in result.stderr

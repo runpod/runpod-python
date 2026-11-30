@@ -16,7 +16,8 @@ Lifetime rules:
   an ``atexit`` hook that closes their session on that loop.
 * A loop closed with plain ``loop.close()`` skips that finalization. Its
   entry is dropped the next time any loop asks for a session, because the
-  session references its loop and would otherwise keep it alive. The session
+  session references its loop and would otherwise keep it alive, or at exit
+  when no later call comes. The session
   is marked closed first, since it can no longer be awaited closed on that
   loop, so aiohttp does not report it as leaked; its sockets are released
   when they are garbage collected.
@@ -143,11 +144,16 @@ async def get_session() -> aiohttp.ClientSession:
 
 
 def _close_remaining_sessions() -> None:
-    """atexit: close sessions whose loop is still running in another thread."""
+    """atexit: close sessions whose loop is still running in another thread.
+
+    Sessions of loops already closed by hand are marked closed here too, since
+    no later get_session call will drop them.
+    """
     with _lock:
+        _drop_closed_loops()
         entries = list(_sessions.items())
     for loop, entry in entries:
-        if loop.is_closed() or not loop.is_running() or entry.session.closed:
+        if not loop.is_running() or entry.session.closed:
             continue
         future = asyncio.run_coroutine_threadsafe(entry.session.close(), loop)
         try:
