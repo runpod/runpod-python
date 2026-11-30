@@ -40,7 +40,7 @@ from .._serialization import normalize_json
 from .context import Context, block, current_context
 from .discovery_state import DiscoveryInvocationError, in_discovery
 from .errors import InvalidResourceError
-from .invoker import Invoker, StreamInvoker
+from .invoker import Invoker, StreamInvoker, close_iterator
 from .job import Job
 from .markers import INIT_ATTR, is_init, route_of
 from .schedule import SCHEDULE_ATTR
@@ -197,19 +197,26 @@ class FunctionHandle:
         if ctx is Context.WORKER and self._is_current_worker():
             args, kwargs = self._json_value([args, kwargs])
             gen = self._fn(*args, **kwargs)
-            if inspect.isasyncgen(gen):
-                async for chunk in gen:
-                    yield self._json_value(chunk)
-            else:
-                for chunk in gen:
-                    yield self._json_value(chunk)
+            try:
+                if inspect.isasyncgen(gen):
+                    async for chunk in gen:
+                        yield self._json_value(chunk)
+                else:
+                    for chunk in gen:
+                        yield self._json_value(chunk)
+            finally:
+                await close_iterator(gen)
             return
 
         target = await self._app._resolve(self.spec)
         payload = target.build_payload(self._fn, self.spec, args, kwargs)
         data = await target.submit(self._apply_options(payload))
-        async for chunk in target.stream_job(data["id"]):
-            yield chunk
+        stream = target.stream_job(data["id"])
+        try:
+            async for chunk in stream:
+                yield chunk
+        finally:
+            await close_iterator(stream)
 
     def _guard_generator(self) -> None:
         if self.spec.kind is ResourceKind.TASK:

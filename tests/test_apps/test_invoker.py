@@ -119,3 +119,130 @@ else:
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+class SyncProbe:
+    """sync generator counterpart of Probe for worker-local generator functions."""
+
+    def __init__(self):
+        self.finalized = False
+        self.generators = []
+
+    def stream(self, count=5):
+        gen = self._stream(count)
+        self.generators.append(gen)
+        return gen
+
+    def _stream(self, count):
+        try:
+            yield from range(count)
+        finally:
+            self.finalized = True
+
+
+class ProbeTarget:
+    """target whose stream_job hands out generators retained by a Probe."""
+
+    def __init__(self):
+        self.probe = Probe()
+
+    async def submit(self, payload):
+        return {"id": "job-1", "status": "IN_QUEUE"}
+
+    def build_payload(self, fn, spec, args, kwargs):
+        return {"input": {}}
+
+    def stream_job(self, job_id, *, timeout=300.0):
+        return self.probe.stream()
+
+
+def _close_after_first(iterator):
+    assert next(iterator) == 0
+    iterator.close()
+
+
+def _local_env(monkeypatch):
+    for var in ("RUNPOD_ENDPOINT_ID", "RUNPOD_POD_ID", "RUNPOD_DEV_SESSION"):
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_job_stream_early_close_closes_retained_target_stream():
+    from runpod.apps.job import Job
+
+    target = ProbeTarget()
+    _close_after_first(Job({"id": "job-1"}, target).stream())
+    assert target.probe.finalized
+
+
+def test_queue_stub_stream_early_close_closes_retained_target_stream(monkeypatch):
+    import runpod
+
+    target = ProbeTarget()
+    stub = runpod.Queue(app="other-app", name="q")
+    monkeypatch.setattr(stub, "_target", lambda: target)
+    _close_after_first(stub.stream(prompt="hi"))
+    assert target.probe.finalized
+
+
+def test_handle_remote_stream_early_close_closes_retained_target_stream(
+    monkeypatch,
+):
+    from runpod.apps import App
+    from runpod.apps.app import _clear_registry
+
+    _local_env(monkeypatch)
+    _clear_registry()
+    try:
+        app = App("my-app")
+
+        @app.queue(name="gen")
+        def gen(n):
+            yield from range(n)
+
+        target = ProbeTarget()
+
+        async def resolve(spec):
+            return target
+
+        monkeypatch.setattr(app, "_resolve", resolve)
+        _close_after_first(gen.stream(2))
+        assert target.probe.finalized
+    finally:
+        _clear_registry()
+
+
+@pytest.mark.parametrize("probe_cls", [Probe, SyncProbe])
+def test_handle_worker_stream_early_close_closes_retained_generator(
+    monkeypatch, probe_cls
+):
+    from runpod.apps import App, Context
+    from runpod.apps import handles
+    from runpod.apps.app import _clear_registry
+
+    _clear_registry()
+    try:
+        app = App("my-app")
+        probe = probe_cls()
+        handle = app.queue(name="gen")(probe.stream)
+        monkeypatch.setattr(handles, "current_context", lambda: Context.WORKER)
+        monkeypatch.setattr(type(handle), "_is_current_worker", lambda self: True)
+        monkeypatch.setattr(type(handle), "_guard_generator", lambda self: None)
+        _close_after_first(handle.stream())
+        assert probe.finalized
+    finally:
+        _clear_registry()
+
+
+async def test_live_target_stream_early_close_closes_retained_client_stream():
+    from runpod.apps.targets import LiveTarget
+
+    target = LiveTarget("ep123", "chat")
+    probe = Probe()
+    target._client = type(
+        "Client", (), {"stream": lambda self, job_id, timeout: probe.stream()}
+    )()
+    target._unwrap_response = lambda chunk: chunk
+    stream = target.stream_job("j1", timeout=10)
+    assert await stream.__anext__() == 0
+    await stream.aclose()
+    assert probe.finalized

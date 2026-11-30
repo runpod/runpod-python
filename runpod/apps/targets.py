@@ -22,6 +22,7 @@ from .errors import (
     JobNotFound,
     RemoteExecutionError,
 )
+from .invoker import close_iterator
 from .protocol import FORMAT_JSON, FunctionRequest
 from .serialization import require_json_value
 from .spec import ResourceSpec
@@ -837,8 +838,12 @@ class LiveTarget(InvocationTarget):
     ) -> AsyncIterator[Any]:
         # live workers stream serialized chunk envelopes through the
         # same /stream route deployed workers use
-        async for chunk in self._client.stream(job_id, timeout=timeout):
-            yield self._unwrap_response(chunk)
+        stream = self._client.stream(job_id, timeout=timeout)
+        try:
+            async for chunk in stream:
+                yield self._unwrap_response(chunk)
+        finally:
+            await close_iterator(stream)
 
     async def wait(
         self,

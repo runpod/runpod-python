@@ -36,6 +36,23 @@ class Invoker:
         return self._factory(*args, **kwargs)
 
 
+async def close_iterator(iterator: Any) -> None:
+    """close an inner iterator owned by a forwarding generator.
+
+    `async for` does not close its iterator when the enclosing generator is
+    closed, so a forwarding generator must close its source itself; otherwise
+    a source the caller still references stays suspended and its cleanup
+    never runs. closing an exhausted generator is a no-op.
+    """
+    aclose = getattr(iterator, "aclose", None)
+    if aclose is not None:
+        await aclose()
+        return
+    close = getattr(iterator, "close", None)
+    if close is not None:
+        close()
+
+
 class StreamInvoker:
     __slots__ = ("_factory",)
 

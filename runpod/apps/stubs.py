@@ -18,7 +18,7 @@ only their own app and environment, including when using stubs.
 import os
 from typing import Any, AsyncIterator, Optional
 
-from .invoker import Invoker, StreamInvoker
+from .invoker import Invoker, StreamInvoker, close_iterator
 from .job import Job
 from .targets import SentinelTarget
 
@@ -111,8 +111,12 @@ class Queue(_StubBase):
     async def _stream_async(self, **kwargs: Any) -> AsyncIterator[Any]:
         target = self._target()
         data = await target.submit(self._payload(kwargs))
-        async for chunk in target.stream_job(data["id"]):
-            yield chunk
+        stream = target.stream_job(data["id"])
+        try:
+            async for chunk in stream:
+                yield chunk
+        finally:
+            await close_iterator(stream)
 
     async def _job_async(self, job_id: str) -> Job:
         return Job(
