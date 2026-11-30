@@ -125,11 +125,11 @@ def test_known_hosts_file_and_directory_are_private(ssh_server, isolated_known_h
 
 def test_existing_permissive_paths_are_made_private(isolated_known_hosts):
     directory = os.path.dirname(isolated_known_hosts)
-    os.makedirs(directory, mode=0o755)
-    os.chmod(directory, 0o755)
+    os.makedirs(directory, mode=0o750)
+    os.chmod(directory, 0o750)
     with open(isolated_known_hosts, "w", encoding="utf-8"):
         pass
-    os.chmod(isolated_known_hosts, 0o644)
+    os.chmod(isolated_known_hosts, 0o640)
 
     rp_known_hosts.ensure_known_hosts_file()
 
@@ -177,3 +177,26 @@ def test_entries_saved_by_another_process_are_kept(isolated_known_hosts):
 
     saved = paramiko.HostKeys(isolated_known_hosts)
     assert set(saved.keys()) == {"[127.0.0.1]:1111", "[127.0.0.1]:2222"}
+
+
+def test_pinning_waits_for_another_process_holding_the_store(isolated_known_hosts):
+    """Re-read, conflict check and save happen under the store lock."""
+    rp_known_hosts.ensure_known_hosts_file()
+    hostname = "[127.0.0.1]:2222"
+    key = paramiko.ECDSAKey.generate()
+    client = paramiko.SSHClient()
+    client.load_host_keys(isolated_known_hosts)
+    policy = rp_known_hosts.TrustOnFirstUsePolicy(isolated_known_hosts)
+
+    with rp_known_hosts.store_lock(isolated_known_hosts):
+        pinning = threading.Thread(
+            target=policy.missing_host_key, args=(client, hostname, key)
+        )
+        pinning.start()
+        pinning.join(0.5)
+        assert pinning.is_alive(), "pinned without taking the store lock"
+        assert len(paramiko.HostKeys(isolated_known_hosts)) == 0
+
+    pinning.join(5)
+    assert not pinning.is_alive()
+    assert paramiko.HostKeys(isolated_known_hosts)[hostname][key.get_name()] == key

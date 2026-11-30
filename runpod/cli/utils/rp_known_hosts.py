@@ -12,7 +12,9 @@ The file deliberately sits next to, not inside, the SSH_KEY_PATH directory:
 key discovery treats every regular file in that directory as a private key.
 """
 
+import contextlib
 import os
+import sys
 import tempfile
 
 import paramiko
@@ -39,6 +41,44 @@ def ensure_known_hosts_file():
     os.chmod(directory, _DIR_MODE)
     os.chmod(path, _FILE_MODE)
     return path
+
+
+@contextlib.contextmanager
+def store_lock(path):
+    """Hold an exclusive lock on the store across processes.
+
+    The lock lives on a sidecar file so the store itself can be replaced by
+    rename while the lock is held. Blocks until the lock is free.
+    """
+    fd = os.open(f"{path}.lock", os.O_CREAT | os.O_RDWR, _FILE_MODE)
+    try:
+        _lock(fd)
+        try:
+            yield
+        finally:
+            _unlock(fd)
+    finally:
+        os.close(fd)
+
+
+if sys.platform == "win32":  # pragma: no cover - CI runs on Linux
+    import msvcrt
+
+    def _lock(fd):
+        # LK_LOCK retries for about 10 seconds before raising OSError.
+        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+
+    def _unlock(fd):
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _lock(fd):
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def _unlock(fd):
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 def _save_atomically(host_keys, path):
@@ -69,15 +109,17 @@ class TrustOnFirstUsePolicy(paramiko.MissingHostKeyPolicy):
 
     def missing_host_key(self, client, hostname, key):
         # Another CLI process may have pinned this host after our client
-        # loaded the file; re-read it so we never replace that key.
-        stored = paramiko.HostKeys(self.path)
-        pinned = (stored.lookup(hostname) or {}).get(key.get_name())
-        if pinned is not None and pinned != key:
-            raise paramiko.BadHostKeyException(hostname, key, pinned)
+        # loaded the file. Re-read, check and save under the store lock so
+        # that key is never replaced and concurrent pins are never lost.
+        with store_lock(self.path):
+            stored = paramiko.HostKeys(self.path)
+            pinned = (stored.lookup(hostname) or {}).get(key.get_name())
+            if pinned is not None and pinned != key:
+                raise paramiko.BadHostKeyException(hostname, key, pinned)
 
-        stored.add(hostname, key.get_name(), key)
+            stored.add(hostname, key.get_name(), key)
+            _save_atomically(stored, self.path)
         client.get_host_keys().add(hostname, key.get_name(), key)
-        _save_atomically(stored, self.path)
 
 
 def apply_host_key_policy(client):
