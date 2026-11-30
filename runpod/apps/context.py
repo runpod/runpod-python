@@ -7,7 +7,7 @@ import os
 import threading
 import time
 from enum import Enum
-from typing import Any, Coroutine, Optional, Tuple
+from typing import Any, Callable, Coroutine, Optional, Tuple
 
 log = logging.getLogger(__name__)
 CLEANUP_TIMEOUT = 30.0
@@ -110,13 +110,30 @@ class _LoopThread:
             finally:
                 completed.set()
 
+        bridged = run()
+
+        def release_unscheduled():
+            # queued after cancel(), so a scheduled task has started by now
+            if running:
+                return
+            bridged.close()
+            coro.close()
+            completed.set()
+
         def cancel():
+            # idempotent: a signal can interrupt the request after it queued
+            if interrupted.is_set():
+                return
             interrupted.set()
             if running:
                 running[0].cancel()
+                return
+            loop.call_soon(release_unscheduled)
 
-        future = asyncio.run_coroutine_threadsafe(run(), loop)
+        # schedule inside the try: a signal can land while scheduling is
+        # still returning, after the loop thread has started the operation
         try:
+            future = asyncio.run_coroutine_threadsafe(bridged, loop)
             while True:
                 try:
                     return future.result(timeout=0.2)
@@ -124,18 +141,40 @@ class _LoopThread:
                     if future.done():
                         raise
         except BaseException:
-            loop.call_soon_threadsafe(cancel)
-            deadline = time.monotonic() + BRIDGE_CLEANUP_TIMEOUT
-            while not completed.is_set():
-                try:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        log.warning("interrupted operation cleanup is still pending")
-                        break
-                    completed.wait(min(remaining, 0.2))
-                except BaseException:
-                    continue
+            cls._await_cleanup(loop, cancel, completed)
             raise
+
+    @staticmethod
+    def _await_cleanup(
+        loop: asyncio.AbstractEventLoop,
+        cancel: Callable[[], None],
+        completed: threading.Event,
+    ) -> None:
+        """request cancellation, then wait for the operation's cleanup.
+
+        every step runs inside the try, so further signals are absorbed and
+        the caller re-raises the first one. a signal can interrupt the cancel
+        request after it was queued; the request is repeated, so cancel must
+        be idempotent.
+        """
+        deadline = None
+        requested = False
+        while True:
+            try:
+                if completed.is_set():
+                    return
+                if deadline is None:
+                    deadline = time.monotonic() + BRIDGE_CLEANUP_TIMEOUT
+                if not requested:
+                    loop.call_soon_threadsafe(cancel)
+                    requested = True
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    log.warning("interrupted operation cleanup is still pending")
+                    return
+                completed.wait(min(remaining, 0.2))
+            except BaseException:
+                continue
 
 
 def block(coro: Coroutine[Any, Any, Any]) -> Any:
