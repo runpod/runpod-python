@@ -122,8 +122,20 @@ def test_heartbeat_pings_without_reimporting_handler(tmp_path, ping_server):
 def test_ping_process_context_forks_on_linux(monkeypatch):
     from runpod.serverless.modules import worker_state
 
+    # Record the requested start method instead of building a real context:
+    # "fork" does not exist on Windows, where this test also runs.
+    requested = []
+    sentinel = object()
+
+    def fake_get_context(method=None):
+        requested.append(method)
+        return sentinel
+
     monkeypatch.setattr(worker_state.sys, "platform", "linux")
-    assert worker_state.ping_process_context().get_start_method() == "fork"
+    monkeypatch.setattr(worker_state.multiprocessing, "get_context", fake_get_context)
+
+    assert worker_state.ping_process_context() is sentinel
+    assert requested == ["fork"]
 
 
 def test_ping_process_context_keeps_default_elsewhere(monkeypatch):
