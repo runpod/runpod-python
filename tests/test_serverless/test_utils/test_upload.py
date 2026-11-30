@@ -267,6 +267,37 @@ class TestUploadImage(unittest.TestCase):
         mock_boto_client.generate_presigned_url.assert_called_once()
 
 
+class TestFiles(unittest.TestCase):
+    """Tests for files(), which uploads a list in worker threads"""
+
+    def test_returns_urls_in_input_order(self):
+        with patch(
+            "runpod.serverless.utils.rp_upload.upload_image",
+            side_effect=lambda job_id, path: f"url-{path}",
+        ):
+            result = rp_upload.files("job", ["a.png", "b.png"])
+
+        self.assertEqual(result, ["url-a.png", "url-b.png"])
+
+    def test_worker_error_reaches_caller(self):
+        """A failed upload must raise, not return None in its slot."""
+        env = {"BUCKET_ENDPOINT_URL": "https://bucket.example.com"}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch(
+                "runpod.serverless.utils.rp_upload._import_boto3_dependencies",
+                side_effect=ImportError("boto3 is required"),
+            ),
+        ):
+            with self.assertRaises(ImportError) as ctx:
+                rp_upload.files("job", ["example.png"])
+
+        self.assertIn("pip install boto3", str(ctx.exception))
+
+    def test_empty_list_returns_empty(self):
+        self.assertEqual(rp_upload.files("job", []), [])
+
+
 class TestLocalFallback(unittest.TestCase):
     """Tests for _save_to_local_fallback helper function"""
 

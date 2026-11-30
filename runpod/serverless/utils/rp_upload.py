@@ -7,9 +7,9 @@ import logging
 import multiprocessing
 import os
 import shutil
-import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -237,27 +237,22 @@ def upload_image(
 # ---------------------------------------------------------------------------- #
 #                                Files To Upload                               #
 # ---------------------------------------------------------------------------- #
-def files(job_id, file_list):  # pragma: no cover
+def files(job_id, file_list):
     """
-    Uploads a list of files in parallel.
-    Once all files are uploaded, the function returns the presigned URLs list.
+    Uploads a list of files in parallel, one thread per file.
+    Returns the presigned URLs in input order. If any upload fails, the first
+    failure (in input order) is raised after every upload has finished.
     """
-    upload_progress = []  # List of threads
-    file_urls = [None] * len(file_list)  # Resulting list of URLs for each file
+    if not file_list:
+        return []
 
-    for index, selected_file in enumerate(file_list):
-        new_upload = threading.Thread(
-            target=upload_image, args=(job_id, selected_file, index, file_urls)
-        )
+    with ThreadPoolExecutor(max_workers=len(file_list)) as executor:
+        uploads = [
+            executor.submit(upload_image, job_id, selected_file)
+            for selected_file in file_list
+        ]
 
-        new_upload.start()
-        upload_progress.append(new_upload)
-
-    # Wait for all uploads to finish
-    for upload in upload_progress:
-        upload.join()
-
-    return file_urls
+    return [upload.result() for upload in uploads]
 
 
 # --------------------------- Custom Bucket Upload --------------------------- #
