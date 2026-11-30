@@ -5,13 +5,12 @@ The heartbeat is responsible for sending periodic pings to the Runpod server.
 
 import os
 import time
-from multiprocessing import Process
 import requests
 from urllib3.util.retry import Retry
 
 from runpod.http_client import SyncClientSession
 from runpod.serverless.modules.rp_logger import RunPodLogger
-from runpod.serverless.modules.worker_state import WORKER_ID
+from runpod.serverless.modules.worker_state import WORKER_ID, ping_process_context
 from runpod.version import __version__ as runpod_version
 
 log = RunPodLogger()
@@ -81,7 +80,7 @@ class Heartbeat:
             return
 
         if not Heartbeat._process_started:
-            process = Process(target=Heartbeat.process_loop, args=(mirror, test))
+            process = ping_process_context().Process(target=Heartbeat.process_loop, args=(mirror, test))
             process.daemon = True
             process.start()
             Heartbeat._process_started = True

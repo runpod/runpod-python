@@ -3,7 +3,9 @@ Handles getting stuff from environment variables and updating the global state l
 """
 
 import multiprocessing
+import multiprocessing.context
 import os
+import sys
 import time
 import uuid
 from typing import Any, Dict, Optional, Set
@@ -18,6 +20,22 @@ REF_COUNT_ZERO = time.perf_counter()  # Used for benchmarking with the debugger.
 WORKER_ID = os.environ.get("RUNPOD_POD_ID", str(uuid.uuid4()))
 
 PING_MIRROR_CAPACITY = 65536  # bytes; ample headroom for a job-id snapshot
+
+
+def ping_process_context() -> multiprocessing.context.BaseContext:
+    """
+    Multiprocessing context for the heartbeat process and its shared state.
+
+    Linux workers use "fork" explicitly. Python 3.14 changed the Linux default
+    to "forkserver", which re-imports the parent's __main__ in the child. A
+    handler script that calls runpod.serverless.start() at module level would
+    then run again inside the ping process, reload the user's model, fail
+    during bootstrapping and never send a ping. Forking keeps the behavior
+    workers had through Python 3.13. Other platforms keep their default.
+    """
+    if sys.platform.startswith("linux"):
+        return multiprocessing.get_context("fork")
+    return multiprocessing.get_context()
 
 
 # ----------------------------------- Flags ---------------------------------- #
@@ -184,7 +202,7 @@ class PingJobMirror:
     """
 
     def __init__(self, capacity: int = PING_MIRROR_CAPACITY, ctx=None):
-        ctx = ctx or multiprocessing
+        ctx = ctx or ping_process_context()
         self._capacity = capacity
         self._buffer = ctx.Array("c", capacity)  # SynchronizedString with .get_lock()
 

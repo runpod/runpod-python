@@ -95,7 +95,7 @@ class TestHeartbeat:
     def test_start_ping_missing_api_key(self, mock_logger, mock_worker_id):
         """Test start_ping when API key is missing"""
         with patch.dict(os.environ, {"RUNPOD_POD_ID": "test", "RUNPOD_WEBHOOK_PING": "test"}, clear=True):
-            with patch("multiprocessing.Process") as mock_process:
+            with patch("runpod.serverless.modules.rp_ping.ping_process_context") as mock_process:
                 heartbeat = Heartbeat()
                 heartbeat.start_ping()
                 
@@ -108,7 +108,7 @@ class TestHeartbeat:
     def test_start_ping_missing_pod_id(self, mock_logger, mock_worker_id):
         """Test start_ping when POD_ID is missing"""
         with patch.dict(os.environ, {"RUNPOD_AI_API_KEY": "test"}, clear=True):
-            with patch("multiprocessing.Process") as mock_process:
+            with patch("runpod.serverless.modules.rp_ping.ping_process_context") as mock_process:
                 heartbeat = Heartbeat()
                 heartbeat.start_ping()
                 
@@ -121,7 +121,7 @@ class TestHeartbeat:
     def test_start_ping_missing_webhook_url(self, mock_logger, mock_worker_id):
         """Test start_ping when webhook URL is not set"""
         with patch.dict(os.environ, {"RUNPOD_AI_API_KEY": "test", "RUNPOD_POD_ID": "test"}, clear=True):
-            with patch("multiprocessing.Process") as mock_process:
+            with patch("runpod.serverless.modules.rp_ping.ping_process_context") as mock_process:
                 heartbeat = Heartbeat()
                 heartbeat.start_ping()
                 
@@ -131,7 +131,7 @@ class TestHeartbeat:
                     "Ping URL not set, cannot start ping."
                 )
 
-    @patch("runpod.serverless.modules.rp_ping.Process")
+    @patch("runpod.serverless.modules.rp_ping.ping_process_context")
     @patch("runpod.serverless.modules.rp_ping.SyncClientSession")
     @patch("runpod.serverless.modules.rp_ping.WORKER_ID", "test_worker_123")
     @patch.dict(os.environ, {
@@ -140,12 +140,13 @@ class TestHeartbeat:
         "RUNPOD_POD_ID": "test_pod_id",
         "RUNPOD_PING_INTERVAL": "5000"
     })
-    def test_start_ping_success(self, mock_session_class, mock_process_class):
+    def test_start_ping_success(self, mock_session_class, mock_context):
         """Test successful start_ping"""
         # Reset the class variable
         Heartbeat._process_started = False
         
         mock_process = MagicMock()
+        mock_process_class = mock_context.return_value.Process
         mock_process_class.return_value = mock_process
         
         heartbeat = Heartbeat()
@@ -168,7 +169,7 @@ class TestHeartbeat:
         """Test start_ping when process is already started"""
         Heartbeat._process_started = True
         
-        with patch("multiprocessing.Process") as mock_process:
+        with patch("runpod.serverless.modules.rp_ping.ping_process_context") as mock_process:
             heartbeat = Heartbeat()
             heartbeat.start_ping()
             
