@@ -520,9 +520,7 @@ else:
         assert finished.is_set()
 
     @pytest.mark.timeout(5)
-    def test_second_interrupt_while_requesting_cancel_keeps_waiting(
-        self, monkeypatch
-    ):
+    def test_second_interrupt_while_requesting_cancel_keeps_waiting(self, monkeypatch):
         """a second signal can land while the cancel request is returning."""
         started = threading.Event()
         cleaning = threading.Event()
@@ -546,10 +544,12 @@ else:
 
         loop = _LoopThread._ensure_loop()
         request = loop.call_soon_threadsafe
+        second_raised = threading.Event()
 
         def interrupted_after_cancel_request(callback, *args):
             handle = request(callback, *args)
-            if callback.__name__ == "cancel" and not cleaning.is_set():
+            if callback.__name__ == "cancel" and not second_raised.is_set():
+                second_raised.set()
                 assert cleaning.wait(5)
                 raise KeyboardInterrupt("second")
             return handle
@@ -565,6 +565,7 @@ else:
             block(operation())
         assert raised.value.args == ("first",)
         assert finished.is_set()
+        assert second_raised.is_set()
 
     @pytest.mark.timeout(5)
     def test_interrupt_before_scheduling_releases_operation(self, monkeypatch):
