@@ -25,6 +25,8 @@ SLOW_RESPONSE_SECONDS = 0.05
 
 class _CountingServer(ThreadingHTTPServer):
     daemon_threads = True
+    # the default backlog of 5 makes macOS reset concurrent connects
+    request_queue_size = THREADS
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

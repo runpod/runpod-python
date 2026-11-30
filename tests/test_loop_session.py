@@ -2,6 +2,7 @@
 
 import asyncio
 import gc
+import os
 import subprocess
 import sys
 import textwrap
@@ -72,6 +73,54 @@ def test_loop_closed_without_shutdown_is_dropped_on_next_use():
 
     assert loop_ref() is None
     assert len(loop_session._sessions) == 0
+
+
+def test_closed_loop_is_dropped_on_cache_hit():
+    """a loop closed by hand is released even when the next call reuses a session."""
+    live = asyncio.new_event_loop()
+    closed = asyncio.new_event_loop()
+    try:
+        live.run_until_complete(loop_session.get_session())
+        closed.run_until_complete(loop_session.get_session())
+        closed.close()
+
+        live.run_until_complete(loop_session.get_session())
+
+        assert closed not in loop_session._sessions
+        assert live in loop_session._sessions
+    finally:
+        live.run_until_complete(live.shutdown_asyncgens())
+        live.close()
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_forked_child_does_not_close_parent_session():
+    """finalizing an inherited loop in a child must leave the parent's session open."""
+    script = textwrap.dedent(
+        """
+        import asyncio, os, selectors
+        from runpod import loop_session
+
+        # select() has no kernel object to lose across fork, unlike kqueue
+        loop = asyncio.SelectorEventLoop(selectors.SelectSelector())
+        session = loop.run_until_complete(loop_session.get_session())
+
+        pid = os.fork()
+        if pid == 0:
+            loop.run_until_complete(loop.shutdown_asyncgens())
+            os._exit(0 if not session.closed else 1)
+
+        _, status = os.waitpid(pid, 0)
+        print(os.waitstatus_to_exitcode(status))
+        loop.run_until_complete(loop.shutdown_asyncgens())
+        loop.close()
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "0", result.stderr
 
 
 def test_shared_session_has_no_connection_cap():

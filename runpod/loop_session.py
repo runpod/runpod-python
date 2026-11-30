@@ -21,7 +21,8 @@ Lifetime rules:
   loop, so aiohttp does not report it as leaked; its sockets are released
   when they are garbage collected.
 * After ``fork`` the child must not touch pooled sockets shared with the
-  parent, so it forgets every session without closing it.
+  parent, so it forgets every session without closing it, and a sentinel
+  finalized in the child does not close the session either.
 
 The session has no connection cap, matching ``runpod.http_client``, and keeps
 no cookies: callers with different API keys share it, so a cookie set for one
@@ -69,11 +70,15 @@ _inherited: List[_LoopSession] = []
 async def _close_on_loop_shutdown(
     loop: asyncio.AbstractEventLoop, session: aiohttp.ClientSession
 ) -> AsyncIterator[None]:
+    owner_pid = os.getpid()
     try:
         yield
     finally:
-        await session.close()
-        _forget(loop, session)
+        # a forked child that finalizes the inherited loop must leave the
+        # parent's pooled sockets alone
+        if os.getpid() == owner_pid:
+            await session.close()
+            _forget(loop, session)
 
 
 def _forget(loop: asyncio.AbstractEventLoop, session: aiohttp.ClientSession) -> None:
@@ -124,10 +129,10 @@ async def get_session() -> aiohttp.ClientSession:
     """return the shared session for the running loop, creating it on first use."""
     loop = asyncio.get_running_loop()
     with _lock:
+        _drop_closed_loops()
         entry = _sessions.get(loop)
         if entry is not None and not entry.session.closed:
             return entry.session
-        _drop_closed_loops()
         session = _new_session()
         sentinel = _close_on_loop_shutdown(loop, session)
         _sessions[loop] = _LoopSession(session, sentinel)
