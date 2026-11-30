@@ -395,8 +395,15 @@ class VolumeCache:
         tmp = _tmp_path(dst)
         try:
             os.makedirs(os.path.dirname(dst), exist_ok=True)
+            # Pin src's identity around the copy. A write landing between the
+            # byte copy and the metadata stamp would leave old bytes under the
+            # new mtime, which later compares equal to src and is never
+            # recopied. Abort instead; the next sync copies the settled file.
+            identity = _file_identity(os.stat(src))
             shutil.copyfile(src, tmp)
             _copy_metadata(src, tmp, policy=metadata)
+            if _file_identity(os.stat(src)) != identity:
+                raise OSError("source changed during copy")
             os.replace(tmp, dst)  # atomic; last-writer-wins under concurrency
             return True
         except OSError as exc:

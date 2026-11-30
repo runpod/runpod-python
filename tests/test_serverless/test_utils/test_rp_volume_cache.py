@@ -500,6 +500,35 @@ def test_sync_recopies_same_size_update_when_volume_rejects_utime(tmp_path, monk
     assert f.read_bytes() == _big_payload(2)
 
 
+def test_sync_never_mirrors_old_bytes_under_new_mtime(tmp_path, monkeypatch):
+    # A same-size source write landing between the byte copy and the metadata
+    # stamp must not leave the mirror holding the old bytes under the new
+    # mtime. If it did, the next sync would see a size+mtime match, call the
+    # mirror current, and a cold hydrate would restore the stale bytes.
+    vc, cache, vol = _mk_cache_with_volume(tmp_path)
+    f = cache / "model.safetensors"
+    now = time.time()
+    f.write_bytes(_big_payload(1))
+    _set_mtime(f, now - 1000)
+    real_copy_metadata = vcmod._copy_metadata
+    calls = []
+
+    def write_before_metadata(src, dst, *args, **kwargs):
+        if not calls:
+            f.write_bytes(_big_payload(2))
+            _set_mtime(f, now - 500)
+        calls.append(src)
+        return real_copy_metadata(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(vcmod, "_copy_metadata", write_before_metadata)
+    vc.sync(background=False)
+    vc.sync(background=False)
+    f.unlink()
+    VolumeCache([str(cache)], namespace="ep1", volume_path=str(vol)).hydrate()
+
+    assert f.read_bytes() == _big_payload(2)
+
+
 def test_hydrate_keeps_newer_local_file_when_volume_rejects_utime(tmp_path, monkeypatch):
     vc, cache, vol = _mk_cache_with_volume(tmp_path)
     f = cache / "model.safetensors"
