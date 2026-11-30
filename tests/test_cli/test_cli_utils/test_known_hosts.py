@@ -47,7 +47,9 @@ def ssh_server():
                 transport.start_server(server=_AcceptAllServer())
                 transport.accept(5)
             except (paramiko.SSHException, EOFError, OSError):
-                pass
+                # The client hung up early (e.g. it rejected the host key);
+                # that outcome is what the test asserts, not a server error.
+                return
 
         threading.Thread(target=serve, daemon=True).start()
         return sock.getsockname()[1]
@@ -119,3 +121,59 @@ def test_known_hosts_file_and_directory_are_private(ssh_server, isolated_known_h
     dir_mode = stat.S_IMODE(os.stat(os.path.dirname(isolated_known_hosts)).st_mode)
     assert file_mode == 0o600
     assert dir_mode == 0o700
+
+
+def test_existing_permissive_paths_are_made_private(isolated_known_hosts):
+    directory = os.path.dirname(isolated_known_hosts)
+    os.makedirs(directory, mode=0o755)
+    os.chmod(directory, 0o755)
+    with open(isolated_known_hosts, "w", encoding="utf-8"):
+        pass
+    os.chmod(isolated_known_hosts, 0o644)
+
+    rp_known_hosts.ensure_known_hosts_file()
+
+    assert stat.S_IMODE(os.stat(isolated_known_hosts).st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(directory).st_mode) == 0o700
+
+
+def test_key_saved_by_another_process_is_not_overwritten(isolated_known_hosts):
+    """Two CLIs can load an empty store and then meet different keys."""
+    rp_known_hosts.ensure_known_hosts_file()
+    first, second = paramiko.ECDSAKey.generate(), paramiko.ECDSAKey.generate()
+    hostname = "[127.0.0.1]:2222"
+
+    stale = paramiko.SSHClient()
+    stale.load_host_keys(isolated_known_hosts)
+
+    other = paramiko.SSHClient()
+    other.load_host_keys(isolated_known_hosts)
+    rp_known_hosts.TrustOnFirstUsePolicy(isolated_known_hosts).missing_host_key(
+        other, hostname, first
+    )
+
+    with pytest.raises(paramiko.BadHostKeyException):
+        rp_known_hosts.TrustOnFirstUsePolicy(isolated_known_hosts).missing_host_key(
+            stale, hostname, second
+        )
+
+    saved = paramiko.HostKeys(isolated_known_hosts)
+    assert saved[hostname][first.get_name()] == first
+
+
+def test_entries_saved_by_another_process_are_kept(isolated_known_hosts):
+    rp_known_hosts.ensure_known_hosts_file()
+    stale = paramiko.SSHClient()
+    stale.load_host_keys(isolated_known_hosts)
+
+    other = paramiko.SSHClient()
+    other.load_host_keys(isolated_known_hosts)
+    rp_known_hosts.TrustOnFirstUsePolicy(isolated_known_hosts).missing_host_key(
+        other, "[127.0.0.1]:1111", paramiko.ECDSAKey.generate()
+    )
+    rp_known_hosts.TrustOnFirstUsePolicy(isolated_known_hosts).missing_host_key(
+        stale, "[127.0.0.1]:2222", paramiko.ECDSAKey.generate()
+    )
+
+    saved = paramiko.HostKeys(isolated_known_hosts)
+    assert set(saved.keys()) == {"[127.0.0.1]:1111", "[127.0.0.1]:2222"}

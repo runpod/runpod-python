@@ -177,7 +177,10 @@ def sync_pods(source_pod_id, dest_pod_id, source_workspace, dest_workspace):
             # Create tar.gz archive of the workspace
             click.echo(f"📦 Creating archive of {source_workspace}...")
             archive_path = f"/tmp/{temp_zip_name}"
-            tar_command = f"cd {shlex.quote(os.path.dirname(source_workspace))} && tar -czf {shlex.quote(archive_path)} {shlex.quote(os.path.basename(source_workspace))}"
+            # "." covers a bare relative name; "--" keeps a name such as
+            # "-data" from being read as a tar option.
+            source_parent = os.path.dirname(source_workspace) or "."
+            tar_command = f"cd {shlex.quote(source_parent)} && tar -czf {shlex.quote(archive_path)} -- {shlex.quote(os.path.basename(source_workspace))}"
             source_ssh.run_commands([tar_command])
             
             # Check if archive was created successfully
