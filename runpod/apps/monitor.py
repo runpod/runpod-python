@@ -2,9 +2,11 @@
 
 while a dev call is in flight, a WorkerMonitor watches the endpoint's
 rest worker summary for state transitions (initializing, throttled, ready)
-and, once the job is assigned a worker, follows that worker's container
-logs over the rest sse stream. everything surfaces through a duck-typed
-event sink; missing handlers are silently skipped.
+and follows worker container logs over the rest sse stream. a queue job
+names its assigned worker in the job status. an api request has no job,
+so every worker the endpoint reports as serving is followed. everything
+surfaces through a duck-typed event sink; missing handlers are silently
+skipped.
 """
 
 import asyncio
@@ -22,6 +24,18 @@ METRICS_POLL_INTERVAL = 2.0
 
 # worker states worth reporting, in display order
 _TRACKED_STATES = ("initializing", "ready", "running", "throttled", "unhealthy")
+
+# listed worker statuses that can serve a request
+_SERVING_STATUSES = frozenset({"RUNNING", "IDLE"})
+
+# uvicorn's lifecycle and access-log lines from the api runtime's server
+_SERVER_NOISE = re.compile(
+    r"^INFO:\s+(?:"
+    r'\S+ - "[A-Z]+ \S+ HTTP/[\d.]+" \d{3}'
+    r"|Started server process|Finished server process|Uvicorn running on"
+    r"|Waiting for application|Application (?:startup|shutdown) complete"
+    r"|Shutting down)"
+)
 
 # leading iso timestamp on hapi log lines
 _TS_PREFIX = re.compile(
@@ -46,10 +60,13 @@ def _filter_line(line: str) -> Optional[str]:
     """what to show from a raw container log line.
 
     the serverless sdk's own frames (fitness checks, queue counts,
-    started/finished) are runtime noise; user prints pass through
-    verbatim, and sdk error/warn frames surface as their message.
+    started/finished) and the api server's lifecycle and access-log
+    lines are runtime noise; user prints pass through verbatim, and
+    sdk error/warn frames surface as their message.
     """
     if line.startswith("--- Starting Serverless Worker"):
+        return None
+    if _SERVER_NOISE.match(line):
         return None
     frame = _worker_frame(line)
     if frame is None:
@@ -76,13 +93,14 @@ class PodLogStream:
         events: object,
         *,
         endpoint_id: Optional[str] = None,
+        since: Optional[str] = None,
     ):
         self.pod_id = pod_id
         self.name = resource_name
         self.events = events
         self.endpoint_id = endpoint_id
         self._task: Optional[asyncio.Task] = None
-        self._since = datetime.now(timezone.utc).isoformat()
+        self._since = since or datetime.now(timezone.utc).isoformat()
         self._lines_emitted = 0
         # (ts, line) pairs already shown; reconnect backfill overlaps
         # the previous window and must not replay lines
@@ -181,6 +199,12 @@ class WorkerMonitor:
     start() launches a metrics poller; on_status(payload) should be fed
     every job-status payload so the assigned worker's log stream can
     attach as soon as a workerId appears. stop() tears everything down.
+
+    with follow_pool, the poller also attaches to every serving worker
+    it lists, and their logs are shown from the moment the monitor was
+    created. api requests use this because no job status names a worker.
+    worker_ready is emitted only when the pool goes from nothing serving
+    to serving, which is the end of a cold start.
     """
 
     def __init__(
@@ -189,16 +213,21 @@ class WorkerMonitor:
         resource_name: str,
         events: object,
         api=None,
+        *,
+        follow_pool: bool = False,
     ):
         self.endpoint_id = endpoint_id
         self.name = resource_name
         self.events = events
+        self.follow_pool = follow_pool
         from .utils.client import default_client
 
         self.api = default_client(api)
         self._tasks: List[asyncio.Task] = []
         self._streams: Dict[str, PodLogStream] = {}
         self._last_counts: Optional[Dict[str, int]] = None
+        self._since = datetime.now(timezone.utc).isoformat()
+        self._pool_listed = False
 
     async def start(self) -> None:
         self._tasks.append(asyncio.ensure_future(self._poll_metrics()))
@@ -208,14 +237,18 @@ class WorkerMonitor:
         worker_id = data.get("workerId")
         if worker_id and worker_id not in self._streams:
             emit(self.events, "worker_ready", self.name, str(worker_id))
-            stream = PodLogStream(
-                str(worker_id),
-                self.name,
-                self.events,
-                endpoint_id=self.endpoint_id,
-            )
-            stream.attach()
-            self._streams[str(worker_id)] = stream
+            self._attach(str(worker_id))
+
+    def _attach(self, worker_id: str, since: Optional[str] = None) -> None:
+        stream = PodLogStream(
+            worker_id,
+            self.name,
+            self.events,
+            endpoint_id=self.endpoint_id,
+            since=since,
+        )
+        stream.attach()
+        self._streams[worker_id] = stream
 
     async def stop(self) -> None:
         for task in self._tasks:
@@ -223,8 +256,14 @@ class WorkerMonitor:
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
-        for stream in self._streams.values():
-            await stream.stop()
+        if self.follow_pool and not self._streams:
+            # a request shorter than the first poll still gets its
+            # output through the stream's snapshot fallback
+            try:
+                self._attach_pool(await self.api.endpoint_workers(self.endpoint_id))
+            except Exception:  # noqa: BLE001 - observability is best-effort
+                log.debug("worker listing for %s failed", self.name, exc_info=True)
+        await asyncio.gather(*(stream.stop() for stream in self._streams.values()))
 
     async def _poll_metrics(self) -> None:
         while True:
@@ -235,8 +274,28 @@ class WorkerMonitor:
             except Exception:  # noqa: BLE001 - observability is best-effort
                 await asyncio.sleep(METRICS_POLL_INTERVAL)
                 continue
+            if self.follow_pool:
+                self._attach_pool(data)
             self._report_counts(data)
             await asyncio.sleep(METRICS_POLL_INTERVAL)
+
+    def _attach_pool(self, data: Dict[str, Any]) -> None:
+        workers = data.get("workers")
+        if not isinstance(workers, list):
+            return
+        cold_start_ended = self._pool_listed and not self._streams
+        self._pool_listed = True
+        for worker in workers:
+            if not isinstance(worker, dict) or not worker.get("id"):
+                continue
+            worker_id = str(worker["id"])
+            if (
+                str(worker.get("status") or "").upper() in _SERVING_STATUSES
+                and worker_id not in self._streams
+            ):
+                if cold_start_ended:
+                    emit(self.events, "worker_ready", self.name, worker_id)
+                self._attach(worker_id, since=self._since)
 
     def _report_counts(self, data: Dict[str, Any]) -> None:
         # once a worker picked the job up, pool churn is noise

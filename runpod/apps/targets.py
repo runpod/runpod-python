@@ -640,6 +640,10 @@ class LiveTarget(InvocationTarget):
         # source hash the worker last confirmed; None forces a sync
         self._synced_hash: Optional[str] = None
         self._sync_lock = asyncio.Lock()
+        # overlapping api requests share one monitor so each worker log
+        # line is shown once
+        self._request_monitor: Optional[Any] = None
+        self._requests_in_flight = 0
 
     def attach_source(
         self, target: Any, resource: str, spec: Optional[ResourceSpec] = None
@@ -723,7 +727,7 @@ class LiveTarget(InvocationTarget):
             return unwrap_function_response(output)
         return output
 
-    def _monitor(self):
+    def _monitor(self, *, follow_pool: bool = False):
         if self.events is None:
             return None
         from .monitor import WorkerMonitor
@@ -733,6 +737,7 @@ class LiveTarget(InvocationTarget):
             self.resource_name,
             self.events,
             api=self.api,
+            follow_pool=follow_pool,
         )
 
     async def invoke(
@@ -813,6 +818,12 @@ class LiveTarget(InvocationTarget):
 
         emit(self.events, "dispatch", self.resource_name, f"{method} {path}")
         start = time.monotonic()
+        self._requests_in_flight += 1
+        if self._request_monitor is None:
+            self._request_monitor = self._monitor(follow_pool=True)
+            if self._request_monitor is not None:
+                await self._request_monitor.start()
+        monitor = self._request_monitor
         try:
             require_json_value(body, "api request body must be JSON-serializable")
             await self._sync_source(timeout)
@@ -825,6 +836,12 @@ class LiveTarget(InvocationTarget):
                 time.monotonic() - start,
             )
             raise
+        finally:
+            self._requests_in_flight -= 1
+            if not self._requests_in_flight:
+                self._request_monitor = None
+                if monitor is not None:
+                    await monitor.stop()
         emit(
             self.events,
             "request_completed",

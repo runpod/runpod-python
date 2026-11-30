@@ -108,6 +108,132 @@ class TestReportCounts:
         assert sink.events == []
 
 
+class TestFollowPool:
+    def _monitor(self, sink, api=None):
+        return WorkerMonitor("ep1", "chat", sink, api=api, follow_pool=True)
+
+    def test_warm_pool_followed_without_announcement(self):
+        sink = Sink()
+        monitor = self._monitor(sink)
+        listing = {
+            "workers": [
+                {"id": "w1", "status": "RUNNING"},
+                {"id": "w2", "status": "IDLE"},
+                {"id": "w3", "status": "INITIALIZING"},
+            ]
+        }
+        with patch("runpod.apps.monitor.PodLogStream.attach") as attach:
+            monitor._attach_pool(listing)
+            monitor._attach_pool(listing)
+
+        assert attach.call_count == 2
+        assert set(monitor._streams) == {"w1", "w2"}
+        assert sink.events == []
+
+    def test_logs_shown_from_request_start(self):
+        monitor = self._monitor(Sink())
+        with patch("runpod.apps.monitor.PodLogStream.attach"):
+            monitor._attach_pool({"workers": [{"id": "w1", "status": "RUNNING"}]})
+
+        assert monitor._streams["w1"]._since == monitor._since
+
+    def test_cold_start_end_announced(self):
+        sink = Sink()
+        monitor = self._monitor(sink)
+        with patch("runpod.apps.monitor.PodLogStream.attach"):
+            monitor._attach_pool({"workers": [{"id": "w1", "status": "INITIALIZING"}]})
+            assert sink.events == []
+            monitor._attach_pool({"workers": [{"id": "w1", "status": "RUNNING"}]})
+            monitor._attach_pool(
+                {
+                    "workers": [
+                        {"id": "w1", "status": "RUNNING"},
+                        {"id": "w2", "status": "RUNNING"},
+                    ]
+                }
+            )
+
+        assert sink.events == [("worker_ready", "chat", "w1")]
+        assert set(monitor._streams) == {"w1", "w2"}
+
+    def test_malformed_listing_ignored(self):
+        sink = Sink()
+        monitor = self._monitor(sink)
+        monitor._attach_pool({})
+        monitor._attach_pool({"workers": [None, {"status": "RUNNING"}]})
+        assert monitor._streams == {}
+
+    async def test_poller_follows_listed_workers(self):
+        sink = Sink()
+        api = AsyncMock()
+        polled = asyncio.Event()
+
+        async def workers(endpoint_id):
+            polled.set()
+            return {
+                "summary": {"running": 1},
+                "workers": [{"id": "w1", "status": "RUNNING"}],
+            }
+
+        api.endpoint_workers.side_effect = workers
+        monitor = self._monitor(sink, api)
+        with (
+            patch("runpod.apps.monitor.PodLogStream.attach") as attach,
+            patch("runpod.apps.monitor.PodLogStream.stop", AsyncMock()) as stop,
+        ):
+            await monitor.start()
+            await asyncio.wait_for(polled.wait(), timeout=1)
+            await asyncio.sleep(0)
+            await monitor.stop()
+
+        assert attach.call_count == 1
+        assert stop.await_count == 1
+        assert api.endpoint_workers.await_count == 1
+
+    async def test_request_shorter_than_first_poll_still_collects_output(self):
+        api = AsyncMock()
+        api.endpoint_workers.return_value = {
+            "workers": [{"id": "w1", "status": "RUNNING"}]
+        }
+        monitor = self._monitor(Sink(), api)
+        with (
+            patch("runpod.apps.monitor.PodLogStream.attach"),
+            patch("runpod.apps.monitor.PodLogStream.stop", AsyncMock()) as stop,
+        ):
+            await monitor.stop()
+
+        assert set(monitor._streams) == {"w1"}
+        assert stop.await_count == 1
+
+    async def test_failed_listing_on_stop_ignored(self):
+        api = AsyncMock()
+        api.endpoint_workers.side_effect = RuntimeError("503")
+        monitor = self._monitor(Sink(), api)
+        await monitor.stop()
+        assert monitor._streams == {}
+
+    async def test_job_monitor_ignores_worker_listing(self):
+        api = AsyncMock()
+        polled = asyncio.Event()
+
+        async def workers(endpoint_id):
+            polled.set()
+            return {
+                "summary": {"running": 1},
+                "workers": [{"id": "w1", "status": "RUNNING"}],
+            }
+
+        api.endpoint_workers.side_effect = workers
+        monitor = WorkerMonitor("ep1", "calc", Sink(), api=api)
+        await monitor.start()
+        await asyncio.wait_for(polled.wait(), timeout=1)
+        await asyncio.sleep(0)
+        await monitor.stop()
+
+        assert monitor._streams == {}
+        assert api.endpoint_workers.await_count == 1
+
+
 class TestLineFiltering:
     def test_user_prints_pass_through(self):
         from runpod.apps.monitor import _filter_line
@@ -140,6 +266,29 @@ class TestLineFiltering:
 
         # user code printing json without the sdk frame shape
         assert _filter_line('{"result": 5}') == '{"result": 5}'
+
+    def test_api_server_info_lines_hidden(self):
+        from runpod.apps.monitor import _filter_line
+
+        for line in (
+            "INFO:     Started server process [1]",
+            "INFO:     Waiting for application startup.",
+            "INFO:     Application startup complete.",
+            "INFO:     Uvicorn running on http://0.0.0.0:80 (Press CTRL+C to quit)",
+            'INFO:     100.64.0.76:37168 - "GET /ping HTTP/1.1" 200 OK',
+            'INFO:     100.64.0.70:58832 - "POST /generate HTTP/1.1" 200 OK',
+        ):
+            assert _filter_line(line) is None
+
+    def test_api_server_problems_and_user_lines_pass_through(self):
+        from runpod.apps.monitor import _filter_line
+
+        for line in (
+            "ERROR:    Exception in ASGI application",
+            "WARNING:  Invalid HTTP request received.",
+            "INFO: loading model weights",
+        ):
+            assert _filter_line(line) == line
 
 
 class TestPodLogStream:

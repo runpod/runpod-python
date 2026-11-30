@@ -542,6 +542,83 @@ class TestLiveTarget:
         assert await asyncio.gather(first, second) == [{"result": 6}, {"result": 10}]
         assert state["uploads"] == 1
 
+    @pytest.fixture
+    def request_monitors(self, monkeypatch):
+        monitors = []
+
+        class Monitor:
+            def __init__(self, endpoint_id, resource_name, events, api=None, **kwargs):
+                self.kwargs = kwargs
+                self.started = 0
+                self.stopped = 0
+                monitors.append(self)
+
+            async def start(self):
+                self.started += 1
+
+            async def stop(self):
+                self.stopped += 1
+
+        monkeypatch.setattr("runpod.apps.monitor.WorkerMonitor", Monitor)
+        return monitors
+
+    async def test_api_request_observes_workers(
+        self, live_api_server, request_monitors
+    ):
+        _, _, release = live_api_server
+        release.set()
+        target = LiveTarget("ep123", "calculate", events=object())
+        target.attach_source(self._spec, "calculate", self._spec())
+
+        assert await target.request("POST", "/calculate", {"value": 3}) == {"result": 6}
+        assert await target.request("POST", "/calculate", {"value": 4}) == {"result": 8}
+
+        assert [m.kwargs for m in request_monitors] == [{"follow_pool": True}] * 2
+        assert [(m.started, m.stopped) for m in request_monitors] == [(1, 1), (1, 1)]
+
+    async def test_overlapping_api_requests_share_one_monitor(
+        self, live_api_server, request_monitors
+    ):
+        _, entered, release = live_api_server
+        target = LiveTarget("ep123", "calculate", events=object())
+        target.attach_source(self._spec, "calculate", self._spec())
+        first = asyncio.create_task(target.request("POST", "/calculate", {"value": 3}))
+        await entered.wait()
+        second = asyncio.create_task(target.request("POST", "/calculate", {"value": 5}))
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(first, second)
+
+        (monitor,) = request_monitors
+        assert (monitor.started, monitor.stopped) == (1, 1)
+
+    async def test_failed_api_request_stops_the_monitor(
+        self, live_api_server, request_monitors
+    ):
+        from runpod.apps import AppHTTPError
+
+        state, _, release = live_api_server
+        state["reject_sync"] = True
+        release.set()
+        target = LiveTarget("ep123", "calculate", events=object())
+        target.attach_source(self._spec, "calculate", self._spec())
+        with pytest.raises(AppHTTPError):
+            await target.request("POST", "/calculate", {"value": 7})
+
+        (monitor,) = request_monitors
+        assert (monitor.started, monitor.stopped) == (1, 1)
+
+    async def test_api_request_without_event_sink_skips_monitoring(
+        self, live_api_server, request_monitors
+    ):
+        _, _, release = live_api_server
+        release.set()
+        target = LiveTarget("ep123", "calculate")
+        target.attach_source(self._spec, "calculate", self._spec())
+
+        assert await target.request("POST", "/calculate", {"value": 3}) == {"result": 6}
+        assert request_monitors == []
+
     async def test_failed_source_sync_prevents_execution_and_can_retry(
         self, live_api_server
     ):
