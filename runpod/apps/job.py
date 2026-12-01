@@ -2,7 +2,7 @@
 
 from typing import Any, AsyncIterator, Dict, TYPE_CHECKING
 
-from .invoker import Invoker, StreamInvoker
+from .invoker import Invoker, StreamInvoker, close_iterator
 from .targets import FINAL_STATUSES, DEFAULT_TIMEOUT_SECONDS
 
 if TYPE_CHECKING:
@@ -72,8 +72,12 @@ class Job:
     async def _stream_async(
         self, timeout: float = DEFAULT_TIMEOUT_SECONDS
     ) -> AsyncIterator[Any]:
-        async for chunk in self._target.stream_job(self.id, timeout=timeout):
-            yield chunk
+        stream = self._target.stream_job(self.id, timeout=timeout)
+        try:
+            async for chunk in stream:
+                yield chunk
+        finally:
+            await close_iterator(stream)
 
     def __repr__(self) -> str:
         status = self._data.get("status", "UNKNOWN")
