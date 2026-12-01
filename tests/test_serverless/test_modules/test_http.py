@@ -16,6 +16,8 @@ from aiohttp.test_utils import TestServer
 
 from runpod.serverless.modules import rp_http
 
+STALL_TIMEOUT_SECONDS = 0.1
+
 
 class MockRequestInfo:
     """Mock aiohttp.RequestInfo class."""
@@ -170,10 +172,6 @@ class TestHTTP(unittest.IsolatedAsyncioTestCase):
             )
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestTransmitAgainstLocalServer(unittest.IsolatedAsyncioTestCase):
     """Exercise result delivery over real sockets against a local server."""
 
@@ -230,3 +228,36 @@ class TestTransmitAgainstLocalServer(unittest.IsolatedAsyncioTestCase):
 
         pairs = sorted((rid, json.loads(body)["output"]) for rid, body in self.received)
         assert pairs == [(f"job-{i}", i) for i in range(5)]
+
+    async def test_total_timeout_on_every_attempt_is_logged_not_raised(self):
+        """A session timeout on the last retry is logged instead of escaping."""
+        self.release = asyncio.Event()
+        app = web.Application()
+
+        async def stall(request):
+            await self.release.wait()
+            return web.Response(text="ok")
+
+        app.router.add_post("/done", stall)
+        stall_server = TestServer(app)
+        await stall_server.start_server()
+        url_template = str(stall_server.make_url("/done?id=$ID"))
+        timeout = aiohttp.ClientTimeout(total=STALL_TIMEOUT_SECONDS)
+
+        try:
+            with (
+                patch.object(rp_http, "JOB_DONE_URL", url_template),
+                patch.object(rp_http, "log") as mock_log,
+            ):
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    await rp_http.send_result(session, {"output": "x"}, {"id": "job-1"})
+        finally:
+            self.release.set()
+            await stall_server.close()
+
+        mock_log.error.assert_called_once()
+        assert "Failed to return job results." in mock_log.error.call_args[0][0]
+
+
+if __name__ == "__main__":
+    unittest.main()
