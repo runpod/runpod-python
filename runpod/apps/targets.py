@@ -222,6 +222,20 @@ RETRY_ATTEMPTS = 4
 JOB_PROPAGATION_ATTEMPTS = 7
 RETRY_BASE_DELAY = 0.5
 
+# problem-details "detail" the queue api returns when the endpoint is missing
+ENDPOINT_NOT_FOUND_DETAIL = "endpoint not found"
+
+
+def _is_endpoint_not_found(body: str) -> bool:
+    """true when a 404 body says the endpoint, not the job, is missing."""
+    try:
+        problem = json.loads(body)
+    except ValueError:
+        return False
+    return (
+        isinstance(problem, dict) and problem.get("detail") == ENDPOINT_NOT_FOUND_DETAIL
+    )
+
 
 async def _request_json(
     method: str,
@@ -261,12 +275,17 @@ async def _request_json(
                         and job_id is not None
                         and not retry_not_found
                     ):
-                        # job routes on a live endpoint: the endpoint exists,
-                        # so a 404 means the job id is unknown. retrying
-                        # cannot help. reuse the sanitized diagnostics.
+                        # a 404 on a job route means either the job id or the
+                        # endpoint is unknown; the problem body tells them
+                        # apart. retrying cannot help either case. reuse the
+                        # sanitized diagnostics.
                         try:
                             await raise_for_status(resp, job_id=job_id)
                         except AppHTTPError as exc:
+                            if _is_endpoint_not_found(exc.body_excerpt):
+                                raise EndpointNotFound(
+                                    app_name, resource_name
+                                ) from None
                             raise JobNotFound(
                                 job_id, exc.method, exc.url, exc.body_excerpt
                             ) from None

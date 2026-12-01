@@ -41,7 +41,7 @@ def flaky_server():
                 status = state["script"][state["hits"] - 1]
                 self.send_response(status)
                 self.end_headers()
-                self.wfile.write(b"scripted")
+                self.wfile.write(state.get("body", b"scripted"))
                 return
             body = json.dumps({"ok": True, "hits": state["hits"]}).encode()
             self.send_response(200)
@@ -207,6 +207,30 @@ async def test_unknown_job_404_fails_fast(flaky_server, monkeypatch, operation):
     assert exc_info.value.job_id == "missing-job"
     assert exc_info.value.status == 404
     assert not isinstance(exc_info.value, EndpointNotFound)
+
+
+ENDPOINT_NOT_FOUND_BODY = json.dumps(
+    {"status": 404, "title": "Not Found", "detail": "endpoint not found"}
+).encode()
+
+
+@pytest.mark.parametrize("operation", sorted(JOB_SCOPED_CALLS))
+async def test_missing_endpoint_404_on_job_route_maps_to_endpoint_not_found(
+    flaky_server, monkeypatch, operation
+):
+    import runpod
+
+    monkeypatch.setattr(runpod, "endpoint_url_base", flaky_server.url)
+    flaky_server.state["script"] = [404] * JOB_PROPAGATION_ATTEMPTS
+    flaky_server.state["body"] = ENDPOINT_NOT_FOUND_BODY
+    client = QueueClient("endpoint", lambda: {}, app_name="a", resource_name="r")
+
+    with pytest.raises(EndpointNotFound) as exc_info:
+        await JOB_SCOPED_CALLS[operation](client)
+
+    assert flaky_server.state["hits"] == 1
+    assert exc_info.value.app_name == "a"
+    assert exc_info.value.resource_name == "r"
 
 
 async def test_endpoint_404_on_run_still_maps_to_endpoint_not_found(
