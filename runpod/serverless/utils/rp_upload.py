@@ -1,15 +1,14 @@
-""" PodWorker | modules | upload.py """
+"""PodWorker | modules | upload.py"""
 
 # pylint: disable=too-many-arguments
 
 import io
 import logging
-import multiprocessing
 import os
 import shutil
-import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -31,6 +30,22 @@ if not logger.handlers:
     logger.propagate = False
 
 
+MULTIPART_SIZE_BYTES = 25 * 1024 * 1024
+MAX_TRANSFER_CONCURRENCY = 16
+
+
+def _available_cpu_count() -> int:
+    """
+    CPUs this process may actually use. sched_getaffinity respects container
+    cpusets, whereas cpu_count() reports every CPU on the host. Always at
+    least 1: TransferConfig rejects max_concurrency=0, and os.cpu_count()
+    returns None when the count is unknown.
+    """
+    if hasattr(os, "sched_getaffinity"):
+        return max(1, len(os.sched_getaffinity(0)))
+    return os.cpu_count() or 1
+
+
 def _import_boto3_dependencies():
     """
     Lazy-load boto3 dependencies.
@@ -40,6 +55,7 @@ def _import_boto3_dependencies():
         from boto3 import session
         from boto3.s3.transfer import TransferConfig
         from botocore.config import Config
+
         return session, TransferConfig, Config
     except ImportError as e:
         raise ImportError(
@@ -52,7 +68,7 @@ def _save_to_local_fallback(
     file_name: str,
     source_path: Optional[str] = None,
     file_data: Optional[bytes] = None,
-    directory: str = "local_upload"
+    directory: str = "local_upload",
 ) -> str:
     """
     Save file to local directory as fallback when S3 is unavailable.
@@ -112,7 +128,13 @@ def get_boto_client(
     """
     try:
         session, TransferConfig, Config = _import_boto3_dependencies()
-    except ImportError:
+    except ImportError as err:
+        if bucket_creds or os.environ.get("BUCKET_ENDPOINT_URL"):
+            raise ImportError(
+                "A bucket is configured (bucket credentials or BUCKET_ENDPOINT_URL) "
+                "but boto3 is not installed, so uploads cannot reach it. "
+                "Install with: pip install boto3"
+            ) from err
         logger.warning(
             "boto3 not installed. S3 upload functionality disabled. "
             "Install with: pip install boto3"
@@ -126,9 +148,9 @@ def get_boto_client(
     )
 
     transfer_config = TransferConfig(
-        multipart_threshold=1024 * 25,
-        max_concurrency=multiprocessing.cpu_count(),
-        multipart_chunksize=1024 * 25,
+        multipart_threshold=MULTIPART_SIZE_BYTES,
+        max_concurrency=min(_available_cpu_count(), MAX_TRANSFER_CONCURRENCY),
+        multipart_chunksize=MULTIPART_SIZE_BYTES,
         use_threads=True,
     )
 
@@ -184,9 +206,7 @@ def upload_image(
         # Save the output to a file using fallback helper
         file_name_with_ext = f"{image_name}{file_extension}"
         sim_upload_location = _save_to_local_fallback(
-            file_name_with_ext,
-            file_data=output,
-            directory="simulated_uploaded"
+            file_name_with_ext, file_data=output, directory="simulated_uploaded"
         )
 
         if results_list is not None:
@@ -217,27 +237,22 @@ def upload_image(
 # ---------------------------------------------------------------------------- #
 #                                Files To Upload                               #
 # ---------------------------------------------------------------------------- #
-def files(job_id, file_list):  # pragma: no cover
+def files(job_id, file_list):
     """
-    Uploads a list of files in parallel.
-    Once all files are uploaded, the function returns the presigned URLs list.
+    Uploads a list of files in parallel, one thread per file.
+    Returns the presigned URLs in input order. If any upload fails, the first
+    failure (in input order) is raised after every upload has finished.
     """
-    upload_progress = []  # List of threads
-    file_urls = [None] * len(file_list)  # Resulting list of URLs for each file
+    if not file_list:
+        return []
 
-    for index, selected_file in enumerate(file_list):
-        new_upload = threading.Thread(
-            target=upload_image, args=(job_id, selected_file, index, file_urls)
-        )
+    with ThreadPoolExecutor(max_workers=len(file_list)) as executor:
+        uploads = [
+            executor.submit(upload_image, job_id, selected_file)
+            for selected_file in file_list
+        ]
 
-        new_upload.start()
-        upload_progress.append(new_upload)
-
-    # Wait for all uploads to finish
-    for upload in upload_progress:
-        upload.join()
-
-    return file_urls
+    return [upload.result() for upload in uploads]
 
 
 # --------------------------- Custom Bucket Upload --------------------------- #
