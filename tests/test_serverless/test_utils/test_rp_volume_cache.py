@@ -40,7 +40,9 @@ def _mk_cache_with_volume(tmp_path, namespace="ep1"):
 
 def test_unavailable_when_volume_dir_missing(tmp_path):
     vc = VolumeCache(
-        [str(tmp_path / "cache")], namespace="ep1", volume_path=str(tmp_path / "no-volume")
+        [str(tmp_path / "cache")],
+        namespace="ep1",
+        volume_path=str(tmp_path / "no-volume"),
     )
     assert vc.available is False
 
@@ -76,7 +78,9 @@ def test_namespace_rejects_unsafe_values(tmp_path, bad_namespace):
     vol = tmp_path / "volume"
     vol.mkdir()
     with pytest.raises(ValueError):
-        VolumeCache([str(tmp_path / "cache")], namespace=bad_namespace, volume_path=str(vol))
+        VolumeCache(
+            [str(tmp_path / "cache")], namespace=bad_namespace, volume_path=str(vol)
+        )
 
 
 def test_namespace_accepts_normal_value(tmp_path):
@@ -122,7 +126,9 @@ def test_bytes_volume_path_is_normalized_to_text(tmp_path):
     # TypeError that best-effort mode silently swallows, disabling the cache.
     vol = tmp_path / "volume"
     vol.mkdir()
-    vc = VolumeCache([str(tmp_path / "cache")], namespace="ep1", volume_path=str(vol).encode())
+    vc = VolumeCache(
+        [str(tmp_path / "cache")], namespace="ep1", volume_path=str(vol).encode()
+    )
     assert isinstance(vc._volume_path, str)
     assert vc._mirror_root == os.path.join(str(vol), ".cache", "ep1")
 
@@ -136,7 +142,10 @@ def test_max_workers_rejects_non_positive(tmp_path, bad):
     vol.mkdir()
     with pytest.raises(ValueError):
         VolumeCache(
-            [str(tmp_path / "cache")], namespace="ep1", volume_path=str(vol), max_workers=bad
+            [str(tmp_path / "cache")],
+            namespace="ep1",
+            volume_path=str(vol),
+            max_workers=bad,
         )
 
 
@@ -397,7 +406,9 @@ def test_needs_copy_false_when_src_missing(tmp_path):
 def test_do_sync_skips_missing_dirs(tmp_path):
     vol = tmp_path / "volume"
     vol.mkdir()
-    vc = VolumeCache([str(tmp_path / "does-not-exist")], namespace="ep1", volume_path=str(vol))
+    vc = VolumeCache(
+        [str(tmp_path / "does-not-exist")], namespace="ep1", volume_path=str(vol)
+    )
     assert vc._do_sync() == 0
 
 
@@ -479,7 +490,9 @@ def _set_mtime(path, mtime):
     os.utime(path, (mtime, mtime))
 
 
-def test_sync_recopies_same_size_update_when_volume_rejects_utime(tmp_path, monkeypatch):
+def test_sync_recopies_same_size_update_when_volume_rejects_utime(
+    tmp_path, monkeypatch
+):
     # The mirror copy carries its copy time, not the source's mtime. A same-size
     # update with an mtime between the original and that copy time must still
     # be detected, via the manifest's recorded source metadata.
@@ -529,7 +542,9 @@ def test_sync_never_mirrors_old_bytes_under_new_mtime(tmp_path, monkeypatch):
     assert f.read_bytes() == _big_payload(2)
 
 
-def test_hydrate_keeps_newer_local_file_when_volume_rejects_utime(tmp_path, monkeypatch):
+def test_hydrate_keeps_newer_local_file_when_volume_rejects_utime(
+    tmp_path, monkeypatch
+):
     vc, cache, vol = _mk_cache_with_volume(tmp_path)
     f = cache / "model.safetensors"
     now = time.time()
@@ -568,7 +583,12 @@ def test_sync_needs_copy_ignores_source_older_than_manifest(tmp_path):
 
     # A size change relative to the manifest always recopies, regardless of mtime.
     _set_mtime(src, mid - 100)
-    assert VolumeCache._sync_needs_copy(str(src), str(dst), {"size": len(payload) + 1, "mtime": mid}) is True
+    assert (
+        VolumeCache._sync_needs_copy(
+            str(src), str(dst), {"size": len(payload) + 1, "mtime": mid}
+        )
+        is True
+    )
 
 
 def test_hydrate_restores_source_mtime_so_next_sync_is_noop(tmp_path, monkeypatch):
@@ -587,7 +607,11 @@ def test_hydrate_restores_source_mtime_so_next_sync_is_noop(tmp_path, monkeypatc
 
     copies = []
     real_copy = fresh._copy_file
-    monkeypatch.setattr(fresh, "_copy_file", lambda src, dst, **kw: copies.append(src) or real_copy(src, dst, **kw))
+    monkeypatch.setattr(
+        fresh,
+        "_copy_file",
+        lambda src, dst, **kw: copies.append(src) or real_copy(src, dst, **kw),
+    )
     fresh.sync(background=False)
     assert copies == []
 
@@ -613,7 +637,9 @@ def test_big_file_round_trips_when_volume_rejects_metadata_ops(tmp_path, monkeyp
 
     vc.sync(background=False)
     (cache / "model.safetensors").unlink()
-    restored = VolumeCache([str(cache)], namespace="ep1", volume_path=str(vol)).hydrate()
+    restored = VolumeCache(
+        [str(cache)], namespace="ep1", volume_path=str(vol)
+    ).hydrate()
 
     assert restored == 1
     assert (cache / "model.safetensors").read_bytes() == payload
@@ -621,13 +647,19 @@ def test_big_file_round_trips_when_volume_rejects_metadata_ops(tmp_path, monkeyp
 
 def test_sync_converges_when_volume_rejects_metadata_ops(tmp_path, monkeypatch):
     vc, cache, _vol = _mk_cache_with_volume(tmp_path)
-    (cache / "model.safetensors").write_bytes(os.urandom(vcmod._SMALL_FILE_THRESHOLD + 1))
+    (cache / "model.safetensors").write_bytes(
+        os.urandom(vcmod._SMALL_FILE_THRESHOLD + 1)
+    )
     _deny_metadata_ops(monkeypatch)
     vc.sync(background=False)
 
     copies = []
     real_copy = vc._copy_file
-    monkeypatch.setattr(vc, "_copy_file", lambda src, dst, **kw: copies.append(src) or real_copy(src, dst, **kw))
+    monkeypatch.setattr(
+        vc,
+        "_copy_file",
+        lambda src, dst, **kw: copies.append(src) or real_copy(src, dst, **kw),
+    )
     vc.sync(background=False)
 
     assert copies == []
@@ -645,14 +677,18 @@ def test_join_pending_syncs_swallows_join_exception():
 
 def test_hydrate_noop_when_unavailable(tmp_path):
     vc = VolumeCache(
-        [str(tmp_path / "cache")], namespace="ep1", volume_path=str(tmp_path / "missing")
+        [str(tmp_path / "cache")],
+        namespace="ep1",
+        volume_path=str(tmp_path / "missing"),
     )
     assert vc.hydrate() == 0
 
 
 def test_sync_noop_when_unavailable(tmp_path):
     vc = VolumeCache(
-        [str(tmp_path / "cache")], namespace="ep1", volume_path=str(tmp_path / "missing")
+        [str(tmp_path / "cache")],
+        namespace="ep1",
+        volume_path=str(tmp_path / "missing"),
     )
     assert vc.sync(background=False) is None
 
@@ -707,21 +743,37 @@ def test_meta_satisfied_by_local(tmp_path):
     f = cache / "m.bin"
     f.write_bytes(b"1234")
     st = os.stat(str(f))
-    assert vc._meta_satisfied_by_local({"path": str(f), "size": 4, "mtime": st.st_mtime}) is True
+    assert (
+        vc._meta_satisfied_by_local({"path": str(f), "size": 4, "mtime": st.st_mtime})
+        is True
+    )
     # older manifest mtime -> local (newer/equal) still satisfies
-    assert vc._meta_satisfied_by_local({"path": str(f), "size": 4, "mtime": st.st_mtime - 100}) is True
+    assert (
+        vc._meta_satisfied_by_local(
+            {"path": str(f), "size": 4, "mtime": st.st_mtime - 100}
+        )
+        is True
+    )
     # size mismatch -> not satisfied
-    assert vc._meta_satisfied_by_local({"path": str(f), "size": 5, "mtime": st.st_mtime}) is False
+    assert (
+        vc._meta_satisfied_by_local({"path": str(f), "size": 5, "mtime": st.st_mtime})
+        is False
+    )
     # missing local -> not satisfied
-    assert vc._meta_satisfied_by_local({"path": str(cache / "gone"), "size": 1, "mtime": 1.0}) is False
+    assert (
+        vc._meta_satisfied_by_local(
+            {"path": str(cache / "gone"), "size": 1, "mtime": 1.0}
+        )
+        is False
+    )
 
 
 def test_changed_vs_manifest(tmp_path):
     vc, _cache, _vol = _mk_cache_with_volume(tmp_path)
     manifest = {"small": [{"path": "/a", "size": 1, "mtime": 100.0}], "big": []}
     metas = [
-        {"path": "/a", "size": 1, "mtime": 100.0},   # unchanged
-        {"path": "/c", "size": 2, "mtime": 100.0},   # new
+        {"path": "/a", "size": 1, "mtime": 100.0},  # unchanged
+        {"path": "/c", "size": 2, "mtime": 100.0},  # new
     ]
     changed = vc._changed_vs_manifest(metas, manifest, "small")
     assert [m["path"] for m in changed] == ["/c"]
@@ -815,11 +867,15 @@ def test_sync_reclassifies_small_as_big_without_tar(tmp_path, monkeypatch):
     vc, cache, _vol = _mk_cache_with_volume(tmp_path)
     (cache / "tiny.bin").write_bytes(b"x" * 100)
     monkeypatch.setattr(vc, "_tar_binary", lambda: None)
-    monkeypatch.setattr(tarfile, "open", lambda *a, **k: (_ for _ in ()).throw(OSError("no tar")))
+    monkeypatch.setattr(
+        tarfile, "open", lambda *a, **k: (_ for _ in ()).throw(OSError("no tar"))
+    )
     assert vc._do_sync() == 1
     m = vc._read_manifest()
     assert m["small"] == []  # nothing packed
-    assert [e["path"] for e in m["big"]] == [str(cache / "tiny.bin")]  # unpacked instead
+    assert [e["path"] for e in m["big"]] == [
+        str(cache / "tiny.bin")
+    ]  # unpacked instead
     assert not os.path.exists(vc._small_archive_path)
 
 
@@ -837,7 +893,9 @@ def test_hydrate_ignores_stale_archive_after_reclassify(tmp_path, monkeypatch):
     # the file as big -- the stale small.tar must not survive this.
     tiny.write_bytes(b"v2-longer-content")
     monkeypatch.setattr(vc, "_tar_binary", lambda: None)
-    monkeypatch.setattr(tarfile, "open", lambda *a, **k: (_ for _ in ()).throw(OSError("no tar")))
+    monkeypatch.setattr(
+        tarfile, "open", lambda *a, **k: (_ for _ in ()).throw(OSError("no tar"))
+    )
     vc._do_sync()
 
     manifest = vc._read_manifest()
@@ -1018,7 +1076,9 @@ def test_pack_small_subprocess_tar_failure_leaves_no_partial(tmp_path, monkeypat
 
 def test_extract_small_restores_files(tmp_path, monkeypatch):
     vc, cache, _vol = _mk_cache_with_volume(tmp_path)
-    monkeypatch.setattr(vc, "_tar_binary", lambda: None)  # deterministic pure-Python tarfile pack
+    monkeypatch.setattr(
+        vc, "_tar_binary", lambda: None
+    )  # deterministic pure-Python tarfile pack
     os.makedirs(vc._mirror_root, exist_ok=True)
     (cache / "a.txt").write_text("hello")
     vc._pack_small([str(cache / "a.txt")])
@@ -1029,20 +1089,24 @@ def test_extract_small_restores_files(tmp_path, monkeypatch):
 
 def test_extract_small_skips_unsafe_member(tmp_path, monkeypatch):
     vc, cache, _vol = _mk_cache_with_volume(tmp_path)
-    monkeypatch.setattr(vc, "_tar_binary", lambda: None)  # deterministic pure-Python tarfile pack
+    monkeypatch.setattr(
+        vc, "_tar_binary", lambda: None
+    )  # deterministic pure-Python tarfile pack
     os.makedirs(vc._mirror_root, exist_ok=True)
     outside = tmp_path / "outside" / "evil.txt"
     outside.parent.mkdir()
     outside.write_text("malicious")
-    vc._pack_small([str(outside)])          # archive contains an escaping path
+    vc._pack_small([str(outside)])  # archive contains an escaping path
     outside.unlink()
-    assert vc._extract_small() == 0          # refused by _is_safe_dest
+    assert vc._extract_small() == 0  # refused by _is_safe_dest
     assert not outside.exists()
 
 
 def test_extract_small_incremental_skips_satisfied(tmp_path, monkeypatch):
     vc, cache, _vol = _mk_cache_with_volume(tmp_path)
-    monkeypatch.setattr(vc, "_tar_binary", lambda: None)  # deterministic pure-Python tarfile pack
+    monkeypatch.setattr(
+        vc, "_tar_binary", lambda: None
+    )  # deterministic pure-Python tarfile pack
     os.makedirs(vc._mirror_root, exist_ok=True)
     (cache / "a.txt").write_text("hello")
     vc._pack_small([str(cache / "a.txt")])
@@ -1058,7 +1122,9 @@ def test_extract_small_zero_when_archive_missing(tmp_path):
 
 def test_extract_small_never_raises_when_getmembers_raises(tmp_path, monkeypatch):
     vc, cache, _vol = _mk_cache_with_volume(tmp_path)
-    monkeypatch.setattr(vc, "_tar_binary", lambda: None)  # deterministic pure-Python tarfile pack
+    monkeypatch.setattr(
+        vc, "_tar_binary", lambda: None
+    )  # deterministic pure-Python tarfile pack
     os.makedirs(vc._mirror_root, exist_ok=True)
     (cache / "a.txt").write_text("hello")
     vc._pack_small([str(cache / "a.txt")])
@@ -1173,7 +1239,9 @@ def _fail_pread_on(monkeypatch, marker, err, times=None):
 
 
 def test_hydrate_copies_big_file_in_ranges(tmp_path, monkeypatch):
-    cache, vol, payloads = _synced_big_files(tmp_path, monkeypatch, ["model.safetensors"])
+    cache, vol, payloads = _synced_big_files(
+        tmp_path, monkeypatch, ["model.safetensors"]
+    )
     ranges = []
     real_copy_range = vcmod._copy_range
     monkeypatch.setattr(
@@ -1185,7 +1253,9 @@ def test_hydrate_copies_big_file_in_ranges(tmp_path, monkeypatch):
     size = len(payloads["model.safetensors"])
     assert restored == 1
     assert (cache / "model.safetensors").read_bytes() == payloads["model.safetensors"]
-    assert sorted(ranges) == [(off, min(_CHUNK, size - off)) for off in range(0, size, _CHUNK)]
+    assert sorted(ranges) == [
+        (off, min(_CHUNK, size - off)) for off in range(0, size, _CHUNK)
+    ]
 
 
 def test_hydrate_interleaves_ranges_across_files(tmp_path, monkeypatch):
@@ -1206,7 +1276,9 @@ def test_hydrate_interleaves_ranges_across_files(tmp_path, monkeypatch):
 
 
 def test_hydrate_retries_transient_range_errors(tmp_path, monkeypatch):
-    cache, vol, payloads = _synced_big_files(tmp_path, monkeypatch, ["model.safetensors"])
+    cache, vol, payloads = _synced_big_files(
+        tmp_path, monkeypatch, ["model.safetensors"]
+    )
     failures = _fail_pread_on(monkeypatch, "/big/", errno.ENOMEM, times=3)
 
     restored = _hydrating_cache(cache, vol).hydrate()
@@ -1217,17 +1289,23 @@ def test_hydrate_retries_transient_range_errors(tmp_path, monkeypatch):
 
 
 def test_hydrate_does_not_retry_non_transient_errors(tmp_path, monkeypatch):
-    cache, vol, _payloads = _synced_big_files(tmp_path, monkeypatch, ["model.safetensors"])
+    cache, vol, _payloads = _synced_big_files(
+        tmp_path, monkeypatch, ["model.safetensors"]
+    )
     failures = _fail_pread_on(monkeypatch, "/big/", errno.EACCES)
 
     restored = _hydrating_cache(cache, vol, hydrate_workers=1).hydrate()
 
     assert restored == 0
-    assert len(failures) == 1  # first failure aborts the file; its other ranges are skipped
+    assert (
+        len(failures) == 1
+    )  # first failure aborts the file; its other ranges are skipped
 
 
 def test_hydrate_gives_up_after_max_range_attempts(tmp_path, monkeypatch):
-    cache, vol, _payloads = _synced_big_files(tmp_path, monkeypatch, ["model.safetensors"])
+    cache, vol, _payloads = _synced_big_files(
+        tmp_path, monkeypatch, ["model.safetensors"]
+    )
     failures = _fail_pread_on(monkeypatch, "/big/", errno.EIO)
 
     restored = _hydrating_cache(cache, vol, hydrate_workers=1).hydrate()
@@ -1237,7 +1315,9 @@ def test_hydrate_gives_up_after_max_range_attempts(tmp_path, monkeypatch):
 
 
 def test_hydrate_skips_only_the_failing_file(tmp_path, monkeypatch):
-    cache, vol, payloads = _synced_big_files(tmp_path, monkeypatch, ["bad.bin", "good.bin"])
+    cache, vol, payloads = _synced_big_files(
+        tmp_path, monkeypatch, ["bad.bin", "good.bin"]
+    )
     _fail_pread_on(monkeypatch, "bad.bin", errno.EIO)
 
     restored = _hydrating_cache(cache, vol).hydrate()
@@ -1249,7 +1329,9 @@ def test_hydrate_skips_only_the_failing_file(tmp_path, monkeypatch):
 
 
 def test_hydrate_failure_leaves_existing_local_file_untouched(tmp_path, monkeypatch):
-    cache, vol, _payloads = _synced_big_files(tmp_path, monkeypatch, ["model.safetensors"])
+    cache, vol, _payloads = _synced_big_files(
+        tmp_path, monkeypatch, ["model.safetensors"]
+    )
     stale = cache / "model.safetensors"
     stale.write_bytes(b"older local bytes")
     _set_mtime(stale, 1_000_000_000)
@@ -1262,8 +1344,16 @@ def test_hydrate_failure_leaves_existing_local_file_untouched(tmp_path, monkeypa
 def test_hydrate_treats_short_read_as_failure(tmp_path, monkeypatch):
     # A mirror file truncated after the manifest was written must not be
     # restored as a zero-padded copy of the expected size.
-    cache, vol, _payloads = _synced_big_files(tmp_path, monkeypatch, ["model.safetensors"])
-    mirrored = vol / ".cache" / "ep1" / "big" / os.path.relpath(str(cache / "model.safetensors"), "/")
+    cache, vol, _payloads = _synced_big_files(
+        tmp_path, monkeypatch, ["model.safetensors"]
+    )
+    mirrored = (
+        vol
+        / ".cache"
+        / "ep1"
+        / "big"
+        / os.path.relpath(str(cache / "model.safetensors"), "/")
+    )
     with open(mirrored, "r+b") as fh:
         fh.truncate(_CHUNK + 1)
 
@@ -1277,10 +1367,17 @@ def test_hydrate_tuning_rejects_non_positive(tmp_path, arg, bad):
     vol = tmp_path / "volume"
     vol.mkdir()
     with pytest.raises(ValueError):
-        VolumeCache([str(tmp_path / "cache")], namespace="ep1", volume_path=str(vol), **{arg: bad})
+        VolumeCache(
+            [str(tmp_path / "cache")],
+            namespace="ep1",
+            volume_path=str(vol),
+            **{arg: bad},
+        )
 
 
-@pytest.mark.parametrize("arg", ["max_workers", "hydrate_workers", "hydrate_chunk_size"])
+@pytest.mark.parametrize(
+    "arg", ["max_workers", "hydrate_workers", "hydrate_chunk_size"]
+)
 @pytest.mark.parametrize("bad", [8388608.0, 2.5, True, "64"])
 def test_tuning_rejects_non_integer(tmp_path, arg, bad):
     # A float chunk passes a `< 1` check but fails in range() mid-hydrate, after
@@ -1288,15 +1385,28 @@ def test_tuning_rejects_non_integer(tmp_path, arg, bad):
     vol = tmp_path / "volume"
     vol.mkdir()
     with pytest.raises(ValueError):
-        VolumeCache([str(tmp_path / "cache")], namespace="ep1", volume_path=str(vol), **{arg: bad})
+        VolumeCache(
+            [str(tmp_path / "cache")],
+            namespace="ep1",
+            volume_path=str(vol),
+            **{arg: bad},
+        )
 
 
 def test_hydrate_rejects_source_replaced_between_ranges(tmp_path, monkeypatch):
     # A concurrent sync() atomically replaces the mirror file. Ranges read from
     # two generations would assemble a mixed file of the right size; hydrate must
     # give that file up instead of publishing it.
-    cache, vol, payloads = _synced_big_files(tmp_path, monkeypatch, ["model.safetensors"])
-    mirrored = vol / ".cache" / "ep1" / "big" / os.path.relpath(str(cache / "model.safetensors"), "/")
+    cache, vol, payloads = _synced_big_files(
+        tmp_path, monkeypatch, ["model.safetensors"]
+    )
+    mirrored = (
+        vol
+        / ".cache"
+        / "ep1"
+        / "big"
+        / os.path.relpath(str(cache / "model.safetensors"), "/")
+    )
     replacement = mirrored.with_name("replacement")
     replacement.write_bytes(os.urandom(len(payloads["model.safetensors"])))
     # Identity is size + mtime, so force a distinct mtime instead of relying on timestamp granularity.
@@ -1324,8 +1434,16 @@ def test_hydrate_rejects_source_whose_size_differs_from_manifest(tmp_path, monke
     # A sync that replaced the mirror file after hydrate read the manifest would
     # otherwise have only the manifest's (older, shorter) length copied out of
     # the newer file, publishing a truncated model with no error.
-    cache, vol, payloads = _synced_big_files(tmp_path, monkeypatch, ["model.safetensors"])
-    mirrored = vol / ".cache" / "ep1" / "big" / os.path.relpath(str(cache / "model.safetensors"), "/")
+    cache, vol, payloads = _synced_big_files(
+        tmp_path, monkeypatch, ["model.safetensors"]
+    )
+    mirrored = (
+        vol
+        / ".cache"
+        / "ep1"
+        / "big"
+        / os.path.relpath(str(cache / "model.safetensors"), "/")
+    )
     mirrored.write_bytes(os.urandom(len(payloads["model.safetensors"]) + _CHUNK))
 
     restored = _hydrating_cache(cache, vol).hydrate()
@@ -1393,7 +1511,10 @@ def test_default_hydrate_chunk_keeps_bytes_in_flight_bounded(tmp_path, workers, 
     vol = tmp_path / "volume"
     vol.mkdir()
     vc = VolumeCache(
-        [str(tmp_path / "cache")], namespace="ep1", volume_path=str(vol), hydrate_workers=workers
+        [str(tmp_path / "cache")],
+        namespace="ep1",
+        volume_path=str(vol),
+        hydrate_workers=workers,
     )
     assert vc._hydrate_chunk_size == chunk
     assert vc._hydrate_workers * vc._hydrate_chunk_size <= 512 * MIB
@@ -1402,7 +1523,9 @@ def test_default_hydrate_chunk_keeps_bytes_in_flight_bounded(tmp_path, workers, 
 def test_default_hydrate_chunk_follows_explicit_max_workers(tmp_path):
     vol = tmp_path / "volume"
     vol.mkdir()
-    vc = VolumeCache([str(tmp_path / "cache")], namespace="ep1", volume_path=str(vol), max_workers=32)
+    vc = VolumeCache(
+        [str(tmp_path / "cache")], namespace="ep1", volume_path=str(vol), max_workers=32
+    )
     assert vc._hydrate_workers == 32
     assert vc._hydrate_chunk_size == 16 * MIB
 
@@ -1421,7 +1544,9 @@ def test_explicit_hydrate_chunk_size_is_not_rescaled(tmp_path):
 
 
 def test_hydrate_skips_file_when_local_temp_cannot_be_created(tmp_path, monkeypatch):
-    cache, vol, _payloads = _synced_big_files(tmp_path, monkeypatch, ["model.safetensors"])
+    cache, vol, _payloads = _synced_big_files(
+        tmp_path, monkeypatch, ["model.safetensors"]
+    )
 
     def no_space(*_args, **_kwargs):
         raise OSError(errno.ENOSPC, "No space left on device")
@@ -1433,7 +1558,9 @@ def test_hydrate_skips_file_when_local_temp_cannot_be_created(tmp_path, monkeypa
 
 
 def test_hydrate_cleans_temp_when_rename_fails(tmp_path, monkeypatch):
-    cache, vol, _payloads = _synced_big_files(tmp_path, monkeypatch, ["model.safetensors"])
+    cache, vol, _payloads = _synced_big_files(
+        tmp_path, monkeypatch, ["model.safetensors"]
+    )
 
     def busy(*_args, **_kwargs):
         raise OSError(errno.EBUSY, "Device or resource busy")
@@ -1449,7 +1576,9 @@ def test_hydrate_workers_follow_explicit_max_workers(tmp_path):
     # caller who set it low to keep hydrate light must not silently get 64.
     vol = tmp_path / "volume"
     vol.mkdir()
-    vc = VolumeCache([str(tmp_path / "cache")], namespace="ep1", volume_path=str(vol), max_workers=4)
+    vc = VolumeCache(
+        [str(tmp_path / "cache")], namespace="ep1", volume_path=str(vol), max_workers=4
+    )
     assert vc._hydrate_workers == 4
 
 
@@ -1515,7 +1644,12 @@ def test_run_bounded_stops_workers_when_wait_is_interrupted(monkeypatch):
 
 
 def _leftover_temps(root):
-    return [os.path.join(d, n) for d, _s, files in os.walk(root) for n in files if n.endswith(".rpvc.tmp")]
+    return [
+        os.path.join(d, n)
+        for d, _s, files in os.walk(root)
+        for n in files
+        if n.endswith(".rpvc.tmp")
+    ]
 
 
 def _interrupt_on_call(n, real):
@@ -1533,10 +1667,14 @@ def _interrupt_on_call(n, real):
 def test_hydrate_interrupted_during_preparation_leaves_no_temps(tmp_path, monkeypatch):
     # Temps are pre-sized to the full file, so one left behind by Ctrl-C while
     # later files are still being prepared can hold gigabytes.
-    cache, vol, _payloads = _synced_big_files(tmp_path, monkeypatch, ["a.safetensors", "b.safetensors"])
+    cache, vol, _payloads = _synced_big_files(
+        tmp_path, monkeypatch, ["a.safetensors", "b.safetensors"]
+    )
     # _file_identity's second call is the second file's preparation, after the
     # first file's temp exists.
-    monkeypatch.setattr(vcmod, "_file_identity", _interrupt_on_call(2, vcmod._file_identity))
+    monkeypatch.setattr(
+        vcmod, "_file_identity", _interrupt_on_call(2, vcmod._file_identity)
+    )
 
     with pytest.raises(KeyboardInterrupt):
         _hydrating_cache(cache, vol).hydrate()
@@ -1547,8 +1685,12 @@ def test_hydrate_interrupted_during_preparation_leaves_no_temps(tmp_path, monkey
 def test_hydrate_interrupted_during_finalization_leaves_no_temps(tmp_path, monkeypatch):
     # A temp interrupted between its last range and the rename is a fully
     # copied file that nothing will ever publish or reuse.
-    cache, vol, _payloads = _synced_big_files(tmp_path, monkeypatch, ["a.safetensors", "b.safetensors"])
-    monkeypatch.setattr(vcmod, "_copy_metadata", _interrupt_on_call(1, vcmod._copy_metadata))
+    cache, vol, _payloads = _synced_big_files(
+        tmp_path, monkeypatch, ["a.safetensors", "b.safetensors"]
+    )
+    monkeypatch.setattr(
+        vcmod, "_copy_metadata", _interrupt_on_call(1, vcmod._copy_metadata)
+    )
 
     with pytest.raises(KeyboardInterrupt):
         _hydrating_cache(cache, vol).hydrate()
@@ -1566,7 +1708,9 @@ def _capture_logs(monkeypatch):
     records = []
     for level in ("debug", "info", "warn"):
         monkeypatch.setattr(
-            vcmod.log, level, lambda msg, *_a, _lvl=level, **_kw: records.append((_lvl, msg))
+            vcmod.log,
+            level,
+            lambda msg, *_a, _lvl=level, **_kw: records.append((_lvl, msg)),
         )
     return records
 
@@ -1622,7 +1766,9 @@ def _fail_pread_n_times(monkeypatch, marker, err, times, per_range=None):
 
 
 def test_hydrate_logs_each_range_retry_at_debug(tmp_path, monkeypatch):
-    cache, vol, _payloads = _synced_big_files(tmp_path, monkeypatch, ["model.safetensors"])
+    cache, vol, _payloads = _synced_big_files(
+        tmp_path, monkeypatch, ["model.safetensors"]
+    )
     _fail_pread_n_times(monkeypatch, "/big/", errno.ENOMEM, times=3)
     records = _capture_logs(monkeypatch)
 
@@ -1638,7 +1784,9 @@ def test_hydrate_logs_each_range_retry_at_debug(tmp_path, monkeypatch):
 
 
 def test_hydrate_summary_reports_retry_and_given_up_counts(tmp_path, monkeypatch):
-    cache, vol, _payloads = _synced_big_files(tmp_path, monkeypatch, ["model.safetensors"])
+    cache, vol, _payloads = _synced_big_files(
+        tmp_path, monkeypatch, ["model.safetensors"]
+    )
     _fail_pread_n_times(monkeypatch, "/big/", errno.EAGAIN, times=2)
     records = _capture_logs(monkeypatch)
 
@@ -1650,7 +1798,9 @@ def test_hydrate_summary_reports_retry_and_given_up_counts(tmp_path, monkeypatch
 
 
 def test_hydrate_summary_reports_zero_counters_when_clean(tmp_path, monkeypatch):
-    cache, vol, _payloads = _synced_big_files(tmp_path, monkeypatch, ["model.safetensors"])
+    cache, vol, _payloads = _synced_big_files(
+        tmp_path, monkeypatch, ["model.safetensors"]
+    )
     records = _capture_logs(monkeypatch)
 
     assert _hydrating_cache(cache, vol).hydrate() == 1
@@ -1676,7 +1826,9 @@ def test_hydrate_counts_ranges_given_up_when_retries_exhausted(tmp_path, monkeyp
 
 
 def test_hydrate_counts_non_retryable_failure_as_given_up(tmp_path, monkeypatch):
-    cache, vol, _payloads = _synced_big_files(tmp_path, monkeypatch, ["model.safetensors"])
+    cache, vol, _payloads = _synced_big_files(
+        tmp_path, monkeypatch, ["model.safetensors"]
+    )
     _fail_pread_on(monkeypatch, "/big/", errno.EACCES)
     records = _capture_logs(monkeypatch)
 
@@ -1687,7 +1839,9 @@ def test_hydrate_counts_non_retryable_failure_as_given_up(tmp_path, monkeypatch)
     assert "ranges given up: 1" in summary
 
 
-def test_hydrate_counts_a_failed_file_once_under_concurrent_ranges(tmp_path, monkeypatch):
+def test_hydrate_counts_a_failed_file_once_under_concurrent_ranges(
+    tmp_path, monkeypatch
+):
     # Several ranges of one file can be in flight when the first range fails.
     # The file is given up once; the other in-flight ranges must not each add
     # to the counter. A barrier holds every range past the already-failed
@@ -1711,7 +1865,9 @@ def test_hydrate_counts_a_failed_file_once_under_concurrent_ranges(tmp_path, mon
 
 
 @pytest.mark.parametrize(("failures", "warned"), [(3, False), (4, True), (6, True)])
-def test_hydrate_warns_once_when_retries_exceed_threshold(tmp_path, monkeypatch, failures, warned):
+def test_hydrate_warns_once_when_retries_exceed_threshold(
+    tmp_path, monkeypatch, failures, warned
+):
     cache, vol, _payloads = _synced_big_files(tmp_path, monkeypatch, ["a.bin", "b.bin"])
     monkeypatch.setattr(vcmod, "_HYDRATE_RETRY_WARN_THRESHOLD", 3)
     _fail_pread_n_times(monkeypatch, "/big/", errno.ENOMEM, times=failures)
@@ -1723,9 +1879,13 @@ def test_hydrate_warns_once_when_retries_exceed_threshold(tmp_path, monkeypatch,
     assert len(warnings) == (1 if warned else 0)
 
 
-def test_hydrate_retry_counters_are_exact_under_concurrent_ranges(tmp_path, monkeypatch):
+def test_hydrate_retry_counters_are_exact_under_concurrent_ranges(
+    tmp_path, monkeypatch
+):
     names = [f"shard-{i}.bin" for i in range(6)]
-    cache, vol, payloads = _synced_big_files(tmp_path, monkeypatch, names, size=_CHUNK * 8)
+    cache, vol, payloads = _synced_big_files(
+        tmp_path, monkeypatch, names, size=_CHUNK * 8
+    )
     # Each range fails fewer times than it has attempts, so every range
     # eventually succeeds and every failure is a counted retry, whatever the
     # thread scheduling.
@@ -1751,7 +1911,9 @@ def test_hydrate_retry_counters_are_exact_under_concurrent_ranges(tmp_path, monk
 
 
 def test_hydrate_survives_failing_retry_instrumentation(tmp_path, monkeypatch):
-    cache, vol, payloads = _synced_big_files(tmp_path, monkeypatch, ["model.safetensors"])
+    cache, vol, payloads = _synced_big_files(
+        tmp_path, monkeypatch, ["model.safetensors"]
+    )
     _fail_pread_n_times(monkeypatch, "/big/", errno.ENOMEM, times=2)
 
     def broken_debug(*_a, **_kw):
@@ -1790,7 +1952,10 @@ def test_sync_logs_metadata_eperm_once_and_stops_retrying(tmp_path, monkeypatch)
     assert _messages(records, "debug", "kept") == []  # no per-file metadata lines
     assert attempts.count("utime") == 1
     assert attempts.count("chmod") <= 1
-    assert len(json.loads((vol / ".cache" / "ep1" / "manifest.json").read_text())["big"]) == 5
+    assert (
+        len(json.loads((vol / ".cache" / "ep1" / "manifest.json").read_text())["big"])
+        == 5
+    )
 
 
 def test_sync_still_logs_non_eperm_metadata_errors_per_file(tmp_path, monkeypatch):
@@ -1825,7 +1990,9 @@ def test_each_sync_detects_metadata_eperm_afresh(tmp_path, monkeypatch):
     assert len(_messages(records, "debug", "EPERM")) == 2
 
 
-def test_sync_keeps_mtime_on_every_file_when_only_chmod_is_denied(tmp_path, monkeypatch):
+def test_sync_keeps_mtime_on_every_file_when_only_chmod_is_denied(
+    tmp_path, monkeypatch
+):
     # A volume that accepts utime but rejects chmod: every file still gets its
     # mtime restored, the chmod rejection is logged once, and later files skip
     # only the chmod. A chmod EPERM must not stop the manifest mtime being
@@ -1857,7 +2024,10 @@ def test_sync_keeps_mtime_on_every_file_when_only_chmod_is_denied(tmp_path, monk
     assert len(chmods) == 1  # chmod denied once, then skipped for later files
     assert len(utimes) == 3  # mtime still restored on every file
     assert len(_messages(records, "debug", "EPERM")) == 1
-    assert len(json.loads((vol / ".cache" / "ep1" / "manifest.json").read_text())["big"]) == 3
+    assert (
+        len(json.loads((vol / ".cache" / "ep1" / "manifest.json").read_text())["big"])
+        == 3
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -1976,11 +2146,61 @@ def test_manifest_write_is_fsynced_before_rename(tmp_path, monkeypatch):
     vc, cache, _vol = _mk_cache_with_volume(tmp_path)
     events = []
     real_fsync, real_replace = os.fsync, os.replace
-    monkeypatch.setattr(os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd))[1])
     monkeypatch.setattr(
-        os, "replace", lambda s, d: (events.append(os.path.basename(d)), real_replace(s, d))[1]
+        os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd))[1]
+    )
+    monkeypatch.setattr(
+        os,
+        "replace",
+        lambda s, d: (events.append(os.path.basename(d)), real_replace(s, d))[1],
     )
 
     vc._write_manifest([], [])
 
     assert events.index("fsync") < events.index(vcmod._MANIFEST_NAME)
+
+
+def test_manifest_rename_is_made_durable_by_fsyncing_the_directory(
+    tmp_path, monkeypatch
+):
+    vc, _cache, _vol = _mk_cache_with_volume(tmp_path)
+    events = []
+    real_open, real_fsync, real_replace = os.open, os.fsync, os.replace
+    dir_fds = set()
+
+    def tracking_open(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if os.path.isdir(path):
+            dir_fds.add(fd)
+        return fd
+
+    def tracking_fsync(fd):
+        events.append("dir-fsync" if fd in dir_fds else "file-fsync")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "open", tracking_open)
+    monkeypatch.setattr(os, "fsync", tracking_fsync)
+    monkeypatch.setattr(
+        os, "replace", lambda s, d: (events.append("replace"), real_replace(s, d))[1]
+    )
+
+    vc._write_manifest([], [])
+
+    assert "dir-fsync" in events
+    assert events.index("replace") < events.index("dir-fsync")
+
+
+def test_manifest_write_tolerates_directory_fsync_failure(tmp_path, monkeypatch):
+    vc, _cache, _vol = _mk_cache_with_volume(tmp_path)
+    real_open = os.open
+
+    def deny_dir_open(path, flags, *args, **kwargs):
+        if os.path.isdir(path):
+            raise OSError("directory open not supported")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", deny_dir_open)
+
+    vc._write_manifest([], [])
+
+    assert vc._read_manifest() is not None

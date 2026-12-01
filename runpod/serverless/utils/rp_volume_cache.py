@@ -44,8 +44,12 @@ _MTIME_TOLERANCE = 2.0  # seconds; tolerate coarse (NFS) mtime granularity
 # setgid, sticky or group/other write bits, and the owner can always read/write.
 _EXTRACT_MODE_MASK = 0o755
 _OWNER_RW = 0o600
-_JOIN_TIMEOUT_SECONDS = 30.0  # bound the atexit wait so stalled volume I/O can't hang shutdown
-_SMALL_FILE_THRESHOLD = 256 * 1024  # bytes; <-threshold packs into one tar (metadata collapse)
+_JOIN_TIMEOUT_SECONDS = (
+    30.0  # bound the atexit wait so stalled volume I/O can't hang shutdown
+)
+_SMALL_FILE_THRESHOLD = (
+    256 * 1024
+)  # bytes; <-threshold packs into one tar (metadata collapse)
 _FORMAT_VERSION = 1
 _MANIFEST_NAME = "manifest.json"
 _SMALL_ARCHIVE_NAME = "small.tar"
@@ -107,7 +111,10 @@ class _HydrateStats:
 
     def as_dict(self):
         with self._lock:
-            return {"range_retries": self.range_retries, "ranges_given_up": self.ranges_given_up}
+            return {
+                "range_retries": self.range_retries,
+                "ranges_given_up": self.ranges_given_up,
+            }
 
 
 class _MetadataPolicy:
@@ -239,7 +246,9 @@ class VolumeCache:
             "hydrate_workers", hydrate_workers, max_workers or _HYDRATE_WORKERS
         )
         self._hydrate_chunk_size = _positive_or_default(
-            "hydrate_chunk_size", hydrate_chunk_size, _default_chunk_size(self._hydrate_workers)
+            "hydrate_chunk_size",
+            hydrate_chunk_size,
+            _default_chunk_size(self._hydrate_workers),
         )
 
     @property
@@ -316,6 +325,7 @@ class VolumeCache:
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, self._manifest_path)
+        _fsync_dir(self._mirror_root)
 
     def _read_manifest(self):
         try:
@@ -335,14 +345,21 @@ class VolumeCache:
             st = os.stat(meta["path"])
         except OSError:
             return False
-        return st.st_size == meta["size"] and st.st_mtime >= meta["mtime"] - _MTIME_TOLERANCE
+        return (
+            st.st_size == meta["size"]
+            and st.st_mtime >= meta["mtime"] - _MTIME_TOLERANCE
+        )
 
     def _changed_vs_manifest(self, metas, manifest, key):
         prior = {e["path"]: e for e in (manifest.get(key, []) if manifest else [])}
         changed = []
         for m in metas:
             p = prior.get(m["path"])
-            if p is None or p["size"] != m["size"] or m["mtime"] > p["mtime"] + _MTIME_TOLERANCE:
+            if (
+                p is None
+                or p["size"] != m["size"]
+                or m["mtime"] > p["mtime"] + _MTIME_TOLERANCE
+            ):
                 changed.append(m)
         return changed
 
@@ -385,7 +402,9 @@ class VolumeCache:
         # a sibling that downloaded identical bytes at a different time; recopying
         # there churns every big file across workers and can overwrite newer
         # mirror bytes with older ones.
-        return prior["size"] != s.st_size or s.st_mtime > prior["mtime"] + _MTIME_TOLERANCE
+        return (
+            prior["size"] != s.st_size or s.st_mtime > prior["mtime"] + _MTIME_TOLERANCE
+        )
 
     def _is_safe_dest(self, dst_abs):
         target = os.path.realpath(dst_abs)
@@ -443,7 +462,9 @@ class VolumeCache:
             # pool.map preserves input order, so zip pairs each result with its
             # source. This holds one path per copied file (unavoidable: per-file
             # identity is required to keep failed copies out of the manifest).
-            results = pool.map(lambda sd: self._copy_file(sd[0], sd[1], metadata=metadata), todo)
+            results = pool.map(
+                lambda sd: self._copy_file(sd[0], sd[1], metadata=metadata), todo
+            )
             copied = {s for (s, _), ok in zip(todo, results) if ok}
         return copied, current
 
@@ -476,7 +497,9 @@ class VolumeCache:
             failed = self._copy_ranges(files, stats)
             metadata = _MetadataPolicy()
             return {
-                f.src for i, f in enumerate(files) if self._finish_ranged(f, i in failed, metadata)
+                f.src
+                for i, f in enumerate(files)
+                if self._finish_ranged(f, i in failed, metadata)
             }
         except BaseException:
             for tmp in tmps:
@@ -489,7 +512,9 @@ class VolumeCache:
             if st.st_size != entry["size"]:
                 # A sync replaced the mirror file after the manifest was read;
                 # copying entry["size"] bytes of it would publish a truncated file.
-                raise OSError(f"mirror size {st.st_size} != manifest size {entry['size']}")
+                raise OSError(
+                    f"mirror size {st.st_size} != manifest size {entry['size']}"
+                )
             identity = _file_identity(st)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             with open(tmp, "wb") as fh:
@@ -515,13 +540,23 @@ class VolumeCache:
 
             try:
                 _with_range_retry(
-                    _copy_range, f.src, f.tmp, off, length, f.identity, on_retry=on_retry
+                    _copy_range,
+                    f.src,
+                    f.tmp,
+                    off,
+                    length,
+                    f.identity,
+                    on_retry=on_retry,
                 )
             except OSError as exc:
                 failed.add(i)
-                log.warn(f"VolumeCache: failed to hydrate {f.src} at offset {off}: {exc}")
+                log.warn(
+                    f"VolumeCache: failed to hydrate {f.src} at offset {off}: {exc}"
+                )
 
-        _run_bounded(_iter_ranges(files, self._hydrate_chunk_size), run, self._hydrate_workers)
+        _run_bounded(
+            _iter_ranges(files, self._hydrate_chunk_size), run, self._hydrate_workers
+        )
         # Count once per failed file: concurrent ranges of one file can each
         # raise, but the file is given up only once. ``failed`` is drained.
         stats.record_given_up(len(failed))
@@ -571,7 +606,17 @@ class VolumeCache:
                     with open(listing, "w") as fh:
                         fh.write("\n".join(rels))
                     subprocess.run(
-                        ["tar", "-C", "/", "-c", "--no-recursion", "-f", tmp, "-T", listing],
+                        [
+                            "tar",
+                            "-C",
+                            "/",
+                            "-c",
+                            "--no-recursion",
+                            "-f",
+                            tmp,
+                            "-T",
+                            listing,
+                        ],
                         check=True,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
@@ -601,7 +646,9 @@ class VolumeCache:
             try:
                 members = tf.getmembers()
             except (OSError, tarfile.TarError) as exc:
-                log.debug(f"VolumeCache: corrupt archive {self._small_archive_path}: {exc}")
+                log.debug(
+                    f"VolumeCache: corrupt archive {self._small_archive_path}: {exc}"
+                )
                 return extracted
             for member in members:
                 # Skip non-files (directories, symlinks, etc.)
@@ -716,7 +763,9 @@ class VolumeCache:
         if not self.available:
             return
         if background:
-            t = threading.Thread(target=lambda: self._guard(self._do_sync, 0), daemon=True)
+            t = threading.Thread(
+                target=lambda: self._guard(self._do_sync, 0), daemon=True
+            )
             _register_pending(t)
             t.start()
         else:
@@ -734,7 +783,9 @@ class VolumeCache:
         small_transferred = 0
         if small_meta:
             changed = self._changed_vs_manifest(small_meta, manifest, "small")
-            prior_small = {e["path"] for e in (manifest.get("small", []) if manifest else [])}
+            prior_small = {
+                e["path"] for e in (manifest.get("small", []) if manifest else [])
+            }
             deleted = bool(prior_small - {m["path"] for m in small_meta})
             if changed or deleted:
                 # Repack on any small-set change, including deletions. small.tar
@@ -756,15 +807,22 @@ class VolumeCache:
             # crash can't leave manifest.small=[] with a live archive.
             _silent_remove(self._small_archive_path)
 
-        big_pairs = [(f, os.path.join(self._big_root, os.path.relpath(f, "/"))) for f in big_files]
+        big_pairs = [
+            (f, os.path.join(self._big_root, os.path.relpath(f, "/")))
+            for f in big_files
+        ]
         # Stat BEFORE copying: this is the state the mirror copy is made from.
         # A stat taken afterwards would label bytes copied earlier with the
         # metadata of a later write.
         pre_copy_meta = {f: self._file_meta(f) for f in big_files}
-        prior_big = {e["path"]: e for e in (manifest.get("big", []) if manifest else [])}
+        prior_big = {
+            e["path"]: e for e in (manifest.get("big", []) if manifest else [])
+        }
         copied, current = self._copy_parallel(
             big_pairs,
-            needs_copy=lambda src, dst: self._sync_needs_copy(src, dst, prior_big.get(src)),
+            needs_copy=lambda src, dst: self._sync_needs_copy(
+                src, dst, prior_big.get(src)
+            ),
         )
         # Record only sources the volume actually holds a current copy of.
         # A big file whose copy failed is in neither set, so it is omitted and
@@ -864,7 +922,9 @@ def _iter_ranges(files, chunk):
     drop out once exhausted, so the cost is O(ranges + files) and nothing is
     materialized up front.
     """
-    active = sorted((i for i, f in enumerate(files) if f.size > 0), key=lambda i: files[i].src)
+    active = sorted(
+        (i for i, f in enumerate(files) if f.size > 0), key=lambda i: files[i].src
+    )
     offset = 0
     while active:
         for i in active:
@@ -978,7 +1038,9 @@ def _copy_range(src, dst, offset, length, identity):
             while done < length:
                 buf = os.pread(src_fd, length - done, offset + done)
                 if not buf:
-                    raise OSError(f"short read: {done} of {length} bytes at offset {offset}")
+                    raise OSError(
+                        f"short read: {done} of {length} bytes at offset {offset}"
+                    )
                 _pwrite_all(dst_fd, buf, offset + done)
                 done += len(buf)
         finally:
@@ -1000,6 +1062,26 @@ def _silent_remove(path):
     except OSError:
         # best-effort cleanup; a leftover temp is overwritten or ignored next run
         pass
+
+
+def _fsync_dir(path):
+    """Persist a rename into ``path`` by fsyncing the directory entry.
+
+    Best effort: some filesystems (FUSE mounts, Windows) cannot open or fsync
+    a directory. A lost rename only makes hydrate treat the mirror as absent
+    until the next sync, so failures are logged at debug and ignored.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError as exc:
+        log.debug(f"VolumeCache: cannot open dir {path} for fsync: {exc}")
+        return
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        log.debug(f"VolumeCache: dir fsync {path} failed: {exc}")
+    finally:
+        os.close(fd)
 
 
 # ----------------------------------------------------------------------- #
