@@ -61,25 +61,28 @@ class StreamInvoker:
 
     def __call__(self, *args: Any, **kwargs: Any) -> Iterator[Any]:
         agen = self._factory(*args, **kwargs)
-        advancing = False
+        # true only while agen is suspended at a yield, the one state in which
+        # it is safe and necessary to close it.
+        parked_at_yield = False
         try:
             while True:
-                advancing = True
                 try:
                     item = block(agen.__anext__())
                 except StopAsyncIteration:
                     return
-                advancing = False
+                parked_at_yield = True
                 yield item
+                parked_at_yield = False
         finally:
             # a consumer that stops early (break, exception, close()) would
             # otherwise leave the async generator suspended on the background
             # loop, so its finally blocks and open connections never release.
             # skip when an advance raised: the bridge already cancelled it and
             # its cleanup may still be running, so a concurrent aclose() would
-            # fail and replace the original exception.
+            # fail and replace the original exception. skip after exhaustion
+            # too: there is nothing left to close.
             aclose = getattr(agen, "aclose", None)
-            if aclose is not None and not advancing:
+            if aclose is not None and parked_at_yield:
                 block(aclose())
 
     def aio(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
