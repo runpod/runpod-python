@@ -1,9 +1,12 @@
 """tests for context detection and remote dispatch."""
 
 import asyncio
+import inspect
 import os
 import subprocess
 import sys
+import threading
+import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -11,7 +14,7 @@ import pytest
 import runpod
 from runpod.apps import App, Context, current_context, is_local
 from runpod.apps.app import _clear_registry
-from runpod.apps.context import block
+from runpod.apps.context import _LoopThread, block
 from runpod.apps.errors import (
     EndpointNotFound,
     InvalidResourceError,
@@ -487,6 +490,127 @@ else:
             check=False,
         )
         assert result.returncode == 0, result.stderr
+
+    @pytest.mark.timeout(5)
+    def test_interrupt_while_scheduling_waits_for_cleanup(self, monkeypatch):
+        """a signal can land before scheduling returns, with the operation running."""
+        started = threading.Event()
+        finished = threading.Event()
+
+        async def operation():
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                await asyncio.sleep(0.1)
+                finished.set()
+
+        schedule = asyncio.run_coroutine_threadsafe
+
+        def interrupted_after_scheduling(coro, loop):
+            schedule(coro, loop)
+            assert started.wait(5)
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(
+            asyncio, "run_coroutine_threadsafe", interrupted_after_scheduling
+        )
+
+        with pytest.raises(KeyboardInterrupt):
+            block(operation())
+        assert finished.is_set()
+
+    @pytest.mark.timeout(5)
+    def test_second_interrupt_while_requesting_cancel_keeps_waiting(self, monkeypatch):
+        """a second signal can land while the cancel request is returning."""
+        started = threading.Event()
+        cleaning = threading.Event()
+        finished = threading.Event()
+
+        async def operation():
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cleaning.set()
+                await asyncio.sleep(0.1)
+                finished.set()
+
+        schedule = asyncio.run_coroutine_threadsafe
+
+        def interrupted_after_scheduling(coro, loop):
+            schedule(coro, loop)
+            assert started.wait(5)
+            raise KeyboardInterrupt("first")
+
+        loop = _LoopThread._ensure_loop()
+        request = loop.call_soon_threadsafe
+        second_raised = threading.Event()
+
+        def interrupted_after_cancel_request(callback, *args):
+            handle = request(callback, *args)
+            if callback.__name__ == "cancel" and not second_raised.is_set():
+                second_raised.set()
+                assert cleaning.wait(5)
+                raise KeyboardInterrupt("second")
+            return handle
+
+        monkeypatch.setattr(
+            asyncio, "run_coroutine_threadsafe", interrupted_after_scheduling
+        )
+        monkeypatch.setattr(
+            loop, "call_soon_threadsafe", interrupted_after_cancel_request
+        )
+
+        with pytest.raises(KeyboardInterrupt) as raised:
+            block(operation())
+        assert raised.value.args == ("first",)
+        assert finished.is_set()
+        assert second_raised.is_set()
+
+    @pytest.mark.timeout(5)
+    def test_cleanup_on_closed_loop_waits_without_busy_spin(self, monkeypatch):
+        """a closed loop rejects the cancel request once; cleanup still waits."""
+        cleanup_timeout = 0.3
+        monkeypatch.setattr(
+            "runpod.apps.context.BRIDGE_CLEANUP_TIMEOUT", cleanup_timeout
+        )
+        loop = asyncio.new_event_loop()
+        loop.close()
+        request = loop.call_soon_threadsafe
+        attempts = []
+
+        def counted_request(callback, *args):
+            attempts.append(callback)
+            return request(callback, *args)
+
+        monkeypatch.setattr(loop, "call_soon_threadsafe", counted_request)
+
+        started = time.monotonic()
+        _LoopThread._await_cleanup(loop, lambda: None, threading.Event())
+        elapsed = time.monotonic() - started
+
+        assert len(attempts) == 1
+        assert elapsed >= cleanup_timeout
+
+    @pytest.mark.timeout(5)
+    def test_interrupt_before_scheduling_releases_operation(self, monkeypatch):
+        """a signal before the operation is queued must not wait out cleanup."""
+
+        async def operation():
+            return "never runs"
+
+        def interrupted_before_scheduling(coro, loop):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(
+            asyncio, "run_coroutine_threadsafe", interrupted_before_scheduling
+        )
+        coro = operation()
+
+        with pytest.raises(KeyboardInterrupt):
+            block(coro)
+        assert inspect.getcoroutinestate(coro) == inspect.CORO_CLOSED
 
     def test_remote_inside_running_loop(self, monkeypatch):
         """calling sync .remote() from inside an event loop must not raise."""
