@@ -387,3 +387,23 @@ class TestJob(unittest.TestCase):
         job = runner.Job("endpoint_id", "job_id", mock_client)
         self.assertEqual(list(job.stream()), ["chunk 1"])
         self.assertEqual(job.output(), "final result")
+
+
+class TestRetryAdapters(unittest.TestCase):
+    """The retry policy must apply to the https endpoints the client calls."""
+
+    def test_https_requests_are_retried(self):
+        runpod.api_key = "MOCK_API_KEY"
+        client = RunPodClient()
+
+        adapter = client.rp_session.get_adapter("https://api.runpod.ai/v2/x/run")
+
+        self.assertGreater(adapter.max_retries.total, 0)
+
+    def test_http_requests_are_retried(self):
+        runpod.api_key = "MOCK_API_KEY"
+        client = RunPodClient()
+
+        adapter = client.rp_session.get_adapter("http://localhost:8000/v2/x/run")
+
+        self.assertGreater(adapter.max_retries.total, 0)
