@@ -1,10 +1,9 @@
-""" PodWorker | modules | upload.py """
+"""PodWorker | modules | upload.py"""
 
 # pylint: disable=too-many-arguments
 
 import io
 import logging
-import multiprocessing
 import os
 import shutil
 import time
@@ -38,11 +37,13 @@ MAX_TRANSFER_CONCURRENCY = 16
 def _available_cpu_count() -> int:
     """
     CPUs this process may actually use. sched_getaffinity respects container
-    cpusets, whereas cpu_count() reports every CPU on the host.
+    cpusets, whereas cpu_count() reports every CPU on the host. Always at
+    least 1: TransferConfig rejects max_concurrency=0, and os.cpu_count()
+    returns None when the count is unknown.
     """
     if hasattr(os, "sched_getaffinity"):
-        return len(os.sched_getaffinity(0))
-    return multiprocessing.cpu_count()
+        return max(1, len(os.sched_getaffinity(0)))
+    return os.cpu_count() or 1
 
 
 def _import_boto3_dependencies():
@@ -54,6 +55,7 @@ def _import_boto3_dependencies():
         from boto3 import session
         from boto3.s3.transfer import TransferConfig
         from botocore.config import Config
+
         return session, TransferConfig, Config
     except ImportError as e:
         raise ImportError(
@@ -66,7 +68,7 @@ def _save_to_local_fallback(
     file_name: str,
     source_path: Optional[str] = None,
     file_data: Optional[bytes] = None,
-    directory: str = "local_upload"
+    directory: str = "local_upload",
 ) -> str:
     """
     Save file to local directory as fallback when S3 is unavailable.
@@ -204,9 +206,7 @@ def upload_image(
         # Save the output to a file using fallback helper
         file_name_with_ext = f"{image_name}{file_extension}"
         sim_upload_location = _save_to_local_fallback(
-            file_name_with_ext,
-            file_data=output,
-            directory="simulated_uploaded"
+            file_name_with_ext, file_data=output, directory="simulated_uploaded"
         )
 
         if results_list is not None:

@@ -1,4 +1,4 @@
-""" Tests for my_module | bucket utilities """
+"""Tests for my_module | bucket utilities"""
 
 import importlib
 import io
@@ -36,10 +36,14 @@ class TestBotoConfig(unittest.TestCase):
         """
         Tests _import_boto3_dependencies when boto3 is not available
         """
-        with patch("builtins.__import__", side_effect=ImportError("No module named 'boto3'")):
+        with patch(
+            "builtins.__import__", side_effect=ImportError("No module named 'boto3'")
+        ):
             with self.assertRaises(ImportError) as context:
                 rp_upload._import_boto3_dependencies()
-            self.assertIn("boto3 is required for S3 upload functionality", str(context.exception))
+            self.assertIn(
+                "boto3 is required for S3 upload functionality", str(context.exception)
+            )
 
     def test_get_boto_client(self):
         """
@@ -49,9 +53,10 @@ class TestBotoConfig(unittest.TestCase):
         bucket_creds = BUCKET_CREDENTIALS
 
         # Mock boto3 imports (now lazy-loaded inside the function)
-        with patch("boto3.session.Session") as mock_session, patch(
-            "boto3.s3.transfer.TransferConfig"
-        ) as mock_transfer_config:
+        with (
+            patch("boto3.session.Session") as mock_session,
+            patch("boto3.s3.transfer.TransferConfig") as mock_transfer_config,
+        ):
             mock_session.return_value.client.return_value = self.mock_boto_client
             mock_transfer_config.return_value = self.mock_transfer_config
 
@@ -120,9 +125,10 @@ class TestBotoConfig(unittest.TestCase):
         importlib.reload(rp_upload)
 
         # Mock boto3 imports (now lazy-loaded inside the function)
-        with patch("boto3.session.Session") as mock_session, patch(
-            "boto3.s3.transfer.TransferConfig"
-        ) as mock_transfer_config:
+        with (
+            patch("boto3.session.Session") as mock_session,
+            patch("boto3.s3.transfer.TransferConfig") as mock_transfer_config,
+        ):
             mock_session.return_value.client.return_value = self.mock_boto_client
             mock_transfer_config.return_value = self.mock_transfer_config
 
@@ -151,13 +157,17 @@ class TestTransferConfig(unittest.TestCase):
 
     def test_concurrency_follows_cpu_affinity(self):
         """Concurrency honours the CPUs this process may run on."""
-        with patch.dict(os.environ, self.BUCKET_ENV, clear=True), patch(
-            "runpod.serverless.utils.rp_upload.os.sched_getaffinity",
-            return_value={0, 1},
-            create=True,
-        ), patch(
-            "runpod.serverless.utils.rp_upload.multiprocessing.cpu_count",
-            return_value=64,
+        with (
+            patch.dict(os.environ, self.BUCKET_ENV, clear=True),
+            patch(
+                "runpod.serverless.utils.rp_upload.os.sched_getaffinity",
+                return_value={0, 1},
+                create=True,
+            ),
+            patch(
+                "runpod.serverless.utils.rp_upload.os.cpu_count",
+                return_value=64,
+            ),
         ):
             _, transfer_config = rp_upload.get_boto_client()
 
@@ -165,16 +175,56 @@ class TestTransferConfig(unittest.TestCase):
 
     def test_concurrency_is_bounded(self):
         """A host with many CPUs must not translate into unbounded threads."""
-        with patch.dict(os.environ, self.BUCKET_ENV, clear=True), patch(
-            "runpod.serverless.utils.rp_upload.os.sched_getaffinity",
-            return_value=set(range(256)),
-            create=True,
+        with (
+            patch.dict(os.environ, self.BUCKET_ENV, clear=True),
+            patch(
+                "runpod.serverless.utils.rp_upload.os.sched_getaffinity",
+                return_value=set(range(256)),
+                create=True,
+            ),
         ):
             _, transfer_config = rp_upload.get_boto_client()
 
         self.assertEqual(
             transfer_config.max_concurrency, rp_upload.MAX_TRANSFER_CONCURRENCY
         )
+
+    def test_concurrency_is_at_least_one_with_empty_affinity(self):
+        """An empty affinity set must not yield max_concurrency=0."""
+        with (
+            patch.dict(os.environ, self.BUCKET_ENV, clear=True),
+            patch(
+                "runpod.serverless.utils.rp_upload.os.sched_getaffinity",
+                return_value=set(),
+                create=True,
+            ),
+        ):
+            _, transfer_config = rp_upload.get_boto_client()
+
+        self.assertEqual(transfer_config.max_concurrency, 1)
+
+
+class TestAvailableCpuCount(unittest.TestCase):
+    """CPU count fallback when sched_getaffinity is unavailable"""
+
+    def _os_without_affinity(self, cpu_count):
+        fake_os = Mock(spec=["cpu_count"])
+        fake_os.cpu_count.return_value = cpu_count
+        return fake_os
+
+    def test_uses_os_cpu_count_without_affinity(self):
+        """Without sched_getaffinity, os.cpu_count() is used."""
+        with patch(
+            "runpod.serverless.utils.rp_upload.os", self._os_without_affinity(3)
+        ):
+            self.assertEqual(rp_upload._available_cpu_count(), 3)
+
+    def test_unknown_cpu_count_falls_back_to_one(self):
+        """os.cpu_count() returning None yields 1, not an error."""
+        with patch(
+            "runpod.serverless.utils.rp_upload.os", self._os_without_affinity(None)
+        ):
+            self.assertEqual(rp_upload._available_cpu_count(), 1)
 
 
 class TestMissingBoto3(unittest.TestCase):
@@ -308,7 +358,9 @@ class TestLocalFallback(unittest.TestCase):
         """
         with self.assertRaises(ValueError) as context:
             rp_upload._save_to_local_fallback("test.txt")
-        self.assertIn("Either source_path or file_data must be provided", str(context.exception))
+        self.assertIn(
+            "Either source_path or file_data must be provided", str(context.exception)
+        )
 
 
 class TestUploadUtility(unittest.TestCase):
