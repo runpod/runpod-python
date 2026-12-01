@@ -16,7 +16,12 @@ import aiohttp
 
 from .._hosts import endpoint_domain
 from ..user_agent import APPS_USER_AGENT
-from .errors import AppHTTPError, EndpointNotFound, RemoteExecutionError
+from .errors import (
+    AppHTTPError,
+    EndpointNotFound,
+    JobNotFound,
+    RemoteExecutionError,
+)
 from .protocol import FORMAT_JSON, FunctionRequest
 from .serialization import require_json_value
 from .spec import ResourceSpec
@@ -217,6 +222,20 @@ RETRY_ATTEMPTS = 4
 JOB_PROPAGATION_ATTEMPTS = 7
 RETRY_BASE_DELAY = 0.5
 
+# problem-details "detail" the queue api returns when the endpoint is missing
+ENDPOINT_NOT_FOUND_DETAIL = "endpoint not found"
+
+
+def _is_endpoint_not_found(body: str) -> bool:
+    """true when a 404 body says the endpoint, not the job, is missing."""
+    try:
+        problem = json.loads(body)
+    except ValueError:
+        return False
+    return (
+        isinstance(problem, dict) and problem.get("detail") == ENDPOINT_NOT_FOUND_DETAIL
+    )
+
 
 async def _request_json(
     method: str,
@@ -239,7 +258,9 @@ async def _request_json(
     attempts = (
         JOB_PROPAGATION_ATTEMPTS
         if retry_not_found
-        else RETRY_ATTEMPTS if retry_transient else 1
+        else RETRY_ATTEMPTS
+        if retry_transient
+        else 1
     )
     for attempt in range(attempts):
         if attempt:
@@ -249,6 +270,25 @@ async def _request_json(
                 async with session.request(
                     method, url, json=payload, headers=headers
                 ) as resp:
+                    if (
+                        resp.status == 404
+                        and job_id is not None
+                        and not retry_not_found
+                    ):
+                        # a 404 on a job route means either the job id or the
+                        # endpoint is unknown; the problem body tells them
+                        # apart. retrying cannot help either case. reuse the
+                        # sanitized diagnostics.
+                        try:
+                            await raise_for_status(resp, job_id=job_id)
+                        except AppHTTPError as exc:
+                            if _is_endpoint_not_found(exc.body_excerpt):
+                                raise EndpointNotFound(
+                                    app_name, resource_name
+                                ) from None
+                            raise JobNotFound(
+                                job_id, exc.method, exc.url, exc.body_excerpt
+                            ) from None
                     if resp.status == 404 and job_id is None:
                         last_exc = EndpointNotFound(app_name, resource_name)
                         if retry_not_found and attempt < attempts - 1:
@@ -271,6 +311,17 @@ async def _request_json(
     if last_exc is None:  # pragma: no cover - loop always runs once
         raise RuntimeError("request retry loop exited cleanly")
     raise last_exc
+
+
+JOB_ROUTE_PREFIXES = ("status/", "stream/", "cancel/", "retry/")
+
+
+def _job_id_from_path(path: str) -> Optional[str]:
+    """return the job id for job-scoped routes, None for endpoint routes."""
+    for prefix in JOB_ROUTE_PREFIXES:
+        if path.startswith(prefix):
+            return path[len(prefix) :]
+    return None
 
 
 async def _post_json(
@@ -408,10 +459,8 @@ class QueueClient:
             payload=payload,
             app_name=self._app_name,
             resource_name=self._resource_name,
-            retry_not_found=path.startswith(
-                ("status/", "stream/", "cancel/", "retry/")
-            ),
-            job_id=path[len("status/") :] if path.startswith("status/") else None,
+            retry_not_found=path.startswith("status/"),
+            job_id=_job_id_from_path(path),
         )
 
     async def run(
