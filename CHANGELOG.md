@@ -23,6 +23,27 @@
 * Deployment artifacts apply project ignore rules and mandatory secret-file exclusions while preserving vendored dependency assets.
 * Synchronous calls wait across polling timeouts on Python 3.10 and propagate operation timeouts.
 
+## [2.4.1](https://github.com/runpod/runpod-python/compare/v2.4.0...v2.4.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **apps:** close the async generator when a sync stream stops early ([#767](https://github.com/runpod/runpod-python/issues/767)) ([833779f](https://github.com/runpod/runpod-python/commit/833779fc41f9dc8f20deb4daa3f70488c3a6fc05))
+* **apps:** fail fast on unknown job id for cancel, retry and stream ([#766](https://github.com/runpod/runpod-python/issues/766)) ([e878b7b](https://github.com/runpod/runpod-python/commit/e878b7b2fc16aa5edea6db1b00bff1e5c731398b))
+* **apps:** validate all volume placements before provisioning ([#738](https://github.com/runpod/runpod-python/issues/738)) ([ddd8972](https://github.com/runpod/runpod-python/commit/ddd8972f8a8170c13619ade2a14476ba03ddfb55))
+* **apps:** wait for cleanup when interrupted mid-schedule ([#788](https://github.com/runpod/runpod-python/issues/788)) ([4dceeb2](https://github.com/runpod/runpod-python/commit/4dceeb2d54b174e7ed840f393b3ae27920ee3c1b))
+* **cli:** pin pod SSH host keys and quote remote paths ([#758](https://github.com/runpod/runpod-python/issues/758)) ([09bcfe2](https://github.com/runpod/runpod-python/commit/09bcfe29277af23a7c7fdc4e9cb3f2f1fb4202d5))
+* **endpoint:** fix timeout, cancel, retry and input bugs in clients ([#762](https://github.com/runpod/runpod-python/issues/762)) ([f4d7992](https://github.com/runpod/runpod-python/commit/f4d7992051410817666b8923d9cbdacca7e859f3))
+* **serverless:** clean() removes downloaded files from the jobs dir ([#764](https://github.com/runpod/runpod-python/issues/764)) ([726106f](https://github.com/runpod/runpod-python/commit/726106f7157b59ef74af8ea1ddabfb227d5c57fa))
+* **serverless:** fix S3 transfer config, fail loudly without boto3 ([#763](https://github.com/runpod/runpod-python/issues/763)) ([3c4f14b](https://github.com/runpod/runpod-python/commit/3c4f14b65445c1621fa74d212576867f0f7f38cd))
+* **serverless:** fork the heartbeat process on Linux ([#756](https://github.com/runpod/runpod-python/issues/756)) ([e33b90b](https://github.com/runpod/runpod-python/commit/e33b90b3f70c66054cac8383b481781b05e93566))
+* **serverless:** limit zip size and member count on download ([#757](https://github.com/runpod/runpod-python/issues/757)) ([a0195f0](https://github.com/runpod/runpod-python/commit/a0195f0df00e5664a1652d3d7db2ebc96824592f))
+* **serverless:** make return size tip log and measure serialized size ([#760](https://github.com/runpod/runpod-python/issues/760)) ([bf7112d](https://github.com/runpod/runpod-python/commit/bf7112dc6c2a03b4bd83426a7d2c7405cc956379))
+* **serverless:** make VolumeCache manifest and extract crash-safe ([#765](https://github.com/runpod/runpod-python/issues/765)) ([d69fbaf](https://github.com/runpod/runpod-python/commit/d69fbafd1a06e85743960a0bbe90ae314bd5d7bc))
+* **serverless:** refresh the worker after a stopped job ([#754](https://github.com/runpod/runpod-python/issues/754)) ([d3585ad](https://github.com/runpod/runpod-python/commit/d3585adf6845375f9694883796fd74db29408519))
+* **serverless:** retry result upload on connection errors ([#759](https://github.com/runpod/runpod-python/issues/759)) ([0212f28](https://github.com/runpod/runpod-python/commit/0212f2820f8e4c8956117a8ff35b797844331adc))
+* **serverless:** run one uvicorn worker for realtime concurrency &gt; 1 ([#761](https://github.com/runpod/runpod-python/issues/761)) ([be7cfaa](https://github.com/runpod/runpod-python/commit/be7cfaad15434f48c0b3fa6d958bafdd26f85ffd))
+
 ## [2.4.0](https://github.com/runpod/runpod-python/compare/v2.3.0...v2.4.0) (2026-11-20)
 
 
