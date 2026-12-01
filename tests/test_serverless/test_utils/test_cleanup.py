@@ -193,3 +193,24 @@ def test_clean_with_job_id_still_removes_folder_list(workdir):
     rp_cleanup.clean(["extra"], job_id="job-1")
 
     assert not (workdir / "extra").exists()
+
+
+def test_clean_logs_failed_download_removal(workdir):
+    downloads = workdir / "jobs" / "job-1" / "downloaded_files"
+    downloads.mkdir(parents=True)
+    real_rmtree = rp_cleanup.shutil.rmtree
+
+    def rmtree_denied(path, ignore_errors=False, **kwargs):
+        if not ignore_errors:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_rmtree(path, ignore_errors=ignore_errors, **kwargs)
+
+    with patch("shutil.rmtree", side_effect=rmtree_denied), patch(
+        "runpod._logger.RunPodLogger.warn"
+    ) as mock_warn:
+        rp_cleanup.clean(job_id="job-1")
+
+    mock_warn.assert_called_once()
+    message = mock_warn.call_args.args[0]
+    assert os.path.join("jobs", "job-1", "downloaded_files") in message
+    assert "Permission denied" in message

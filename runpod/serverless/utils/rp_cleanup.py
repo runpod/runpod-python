@@ -8,6 +8,10 @@ import os
 import shutil
 from typing import List, Optional
 
+from runpod.serverless.modules.rp_logger import RunPodLogger
+
+log = RunPodLogger()
+
 # Must match the layout written by rp_download.download_files_from_urls:
 # jobs/<job_id>/downloaded_files
 JOBS_DIR = "jobs"
@@ -27,7 +31,13 @@ def _remove_job_downloads(job_id: str) -> None:
     downloads = os.path.join(job_dir, DOWNLOADED_FILES_DIR)
     if not os.path.isdir(downloads):
         return  # nothing of ours here; do not prune a directory we did not create
-    shutil.rmtree(downloads, ignore_errors=True)
+    try:
+        shutil.rmtree(downloads)
+    except OSError as err:
+        # Surface the failure so leaked disk is visible, then remove what we can.
+        log.warn(f"Failed to remove {downloads}: {err}")
+        shutil.rmtree(downloads, ignore_errors=True)
+        return
     for directory in (job_dir, JOBS_DIR):
         try:
             os.rmdir(directory)
