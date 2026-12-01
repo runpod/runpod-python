@@ -113,7 +113,9 @@ class _LoopThread:
         bridged = run()
 
         def release_unscheduled():
-            # queued after cancel(), so a scheduled task has started by now
+            # queued after cancel(), so a scheduled task has usually started
+            # by now (FIFO call_soon order). the interrupted check in run()
+            # is what closes the race if it has not.
             if running:
                 return
             bridged.close()
@@ -166,7 +168,12 @@ class _LoopThread:
                 if deadline is None:
                     deadline = time.monotonic() + BRIDGE_CLEANUP_TIMEOUT
                 if not requested:
-                    loop.call_soon_threadsafe(cancel)
+                    try:
+                        loop.call_soon_threadsafe(cancel)
+                    except RuntimeError:
+                        # loop is closed: retrying would busy-spin, so
+                        # fall through to the bounded wait instead
+                        log.debug("cancel request rejected by closed loop")
                     requested = True
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:

@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -566,6 +567,31 @@ else:
         assert raised.value.args == ("first",)
         assert finished.is_set()
         assert second_raised.is_set()
+
+    @pytest.mark.timeout(5)
+    def test_cleanup_on_closed_loop_waits_without_busy_spin(self, monkeypatch):
+        """a closed loop rejects the cancel request once; cleanup still waits."""
+        cleanup_timeout = 0.3
+        monkeypatch.setattr(
+            "runpod.apps.context.BRIDGE_CLEANUP_TIMEOUT", cleanup_timeout
+        )
+        loop = asyncio.new_event_loop()
+        loop.close()
+        request = loop.call_soon_threadsafe
+        attempts = []
+
+        def counted_request(callback, *args):
+            attempts.append(callback)
+            return request(callback, *args)
+
+        monkeypatch.setattr(loop, "call_soon_threadsafe", counted_request)
+
+        started = time.monotonic()
+        _LoopThread._await_cleanup(loop, lambda: None, threading.Event())
+        elapsed = time.monotonic() - started
+
+        assert len(attempts) == 1
+        assert elapsed >= cleanup_timeout
 
     @pytest.mark.timeout(5)
     def test_interrupt_before_scheduling_releases_operation(self, monkeypatch):
