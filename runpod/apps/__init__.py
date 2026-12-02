@@ -58,3 +58,12 @@ __all__ = [
     "post",
     "put",
 ]
+
+
+def __getattr__(name):
+    if name == "schedule":
+        raise AttributeError(
+            "recurring schedules are not supported by the runpod api. "
+            "use an external scheduler to invoke a deployed queue function with .spawn()."
+        )
+    raise AttributeError(f"module 'runpod.apps' has no attribute {name!r}")
