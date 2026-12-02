@@ -147,18 +147,26 @@ async def test_wait_timeout_retains_pod_id_after_cleanup(execution, asynchronous
     deletion(execution).assert_awaited_once()
 
 
-async def test_failed_termination_can_be_retried(execution):
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_failed_termination_can_be_retried(execution, asynchronous):
     delete = deletion(execution)
     delete.side_effect = [RuntimeError("delete failed"), None]
     job = TaskJob(execution)
 
     with pytest.raises(RuntimeError, match="delete failed"):
-        await job.cancel.aio()
+        if asynchronous:
+            await job.cancel.aio()
+        else:
+            job.cancel()
     assert job.pod_id == "pod-9"
     assert not job._done
 
-    await job.cancel.aio()
-    await job.cancel.aio()
+    if asynchronous:
+        await job.cancel.aio()
+        await job.cancel.aio()
+    else:
+        job.cancel()
+        job.cancel()
     assert job.pod_id == "pod-9"
     assert delete.await_count == 2
 
