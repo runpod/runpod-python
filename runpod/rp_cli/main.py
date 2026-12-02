@@ -331,6 +331,7 @@ def dev(target, once, entrypoint_selector):
     """
     import logging
 
+    import runpod
     from runpod.apps.dev import DevSession
     from runpod.apps.discovery import discover_apps, resolve_project
     from runpod.apps.entrypoint import (
@@ -342,6 +343,7 @@ def dev(target, once, entrypoint_selector):
     )
     from runpod.apps.utils.names import dev_endpoint_name
     from runpod.apps.watch import FileWatcher
+    from runpod.error import AuthenticationError
     from runpod.rp_cli import console as ui
 
     logging.getLogger("runpod.apps").setLevel(logging.WARNING)
@@ -574,6 +576,12 @@ def dev(target, once, entrypoint_selector):
         sys.exit(asyncio.run(_session()))
     except (KeyboardInterrupt, EOFError, asyncio.CancelledError):
         ui.console.print()
+    except AuthenticationError as exc:
+        if not runpod.api_key:
+            raise click.ClickException(
+                "not logged in. run `rp login` to sign in, or set RUNPOD_API_KEY."
+            ) from exc
+        raise click.ClickException(str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - surface engine errors cleanly
         raise click.ClickException(str(exc)) from exc
 
