@@ -168,7 +168,12 @@ def _pyproject_requirements(
     project = document.get("project", {})
     if not isinstance(project, dict):
         raise BuildError(f"{config}: [project] must be a table")
-    if warn_dynamic and "dependencies" in project.get("dynamic", []):
+    dynamic = project.get("dynamic", [])
+    if not isinstance(dynamic, list) or not all(
+        isinstance(field, str) for field in dynamic
+    ):
+        raise BuildError(f"{config}: [project].dynamic must be an array of strings")
+    if warn_dynamic and "dependencies" in dynamic:
         log.warning(
             "%s: build-backend dynamic dependencies are not evaluated. "
             "Declare static [project].dependencies or supply requirements.txt "

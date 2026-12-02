@@ -7,7 +7,12 @@ import pytest
 
 from runpod.apps import App
 from runpod.apps.app import _clear_registry
-from runpod.apps.build import BuildError, build_environment, collect_requirements
+from runpod.apps.build import (
+    BuildError,
+    _pyproject_requirements,
+    build_environment,
+    collect_requirements,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -354,3 +359,80 @@ def test_project_dependencies_apply_to_cpu_workers_in_mixed_app(tmp_path, depend
         result = build_environment(app, tmp_path, scratch_dir=tmp_path / "scratch")
 
     assert result.excluded == ["torch"]
+
+
+@pytest.mark.parametrize(
+    "dynamic",
+    ["5", "true", '"dependencies"', "{ dependencies = true }", "[5]", '["version", 5]'],
+)
+def test_invalid_dynamic_metadata_fails_before_vendoring(tmp_path, dynamic):
+    config = tmp_path / "pyproject.toml"
+    config.write_text(f"[project]\ndynamic = {dynamic}\n")
+
+    with patch("runpod.apps.build.vendor") as vendor:
+        with pytest.raises(BuildError) as exc:
+            build_environment(
+                App("app-name"), tmp_path, scratch_dir=tmp_path / "scratch"
+            )
+
+    assert str(exc.value) == f"{config}: [project].dynamic must be an array of strings"
+    vendor.assert_not_called()
+
+
+@pytest.mark.parametrize("dynamic", ["5", '["dependencies", 5]'])
+def test_dynamic_metadata_is_validated_when_warnings_are_disabled(tmp_path, dynamic):
+    (tmp_path / "pyproject.toml").write_text(f"[project]\ndynamic = {dynamic}\n")
+
+    with pytest.raises(
+        BuildError, match=r"\[project\].dynamic must be an array of strings"
+    ):
+        _pyproject_requirements(tmp_path, warn_dynamic=False)
+
+
+@pytest.mark.parametrize("dynamic", [[], ["version"]])
+def test_static_dependencies_do_not_warn(tmp_path, caplog, dynamic):
+    write_dependencies(tmp_path, ["pyfiglet==1.0.2"])
+    config = tmp_path / "pyproject.toml"
+    config.write_text(config.read_text() + f"dynamic = {json.dumps(dynamic)}\n")
+
+    assert collect_requirements(tmp_path, App("app-name")) == ["pyfiglet==1.0.2"]
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("other_source", ["requirements.txt", "resource"])
+def test_runpod_in_explicit_worker_dependencies_is_rejected(tmp_path, other_source):
+    write_dependencies(tmp_path, ["runpod>=2.4.1"])
+    app = App("app-name")
+    if other_source == "requirements.txt":
+        (tmp_path / "requirements.txt").write_text("runpod==1.8.0\n")
+    else:
+
+        @app.queue(name="q", cpu="cpu3c-1-2", dependencies=["runpod==1.8.0"])
+        def q():
+            pass
+
+    with patch("runpod.apps.build.vendor") as vendor:
+        with pytest.raises(BuildError, match="RUNPOD_PACKAGE_SPEC"):
+            build_environment(app, tmp_path, scratch_dir=tmp_path / "scratch")
+    vendor.assert_not_called()
+
+
+def test_uv_quickstart_with_sdk_source_uses_client_sdk(tmp_path):
+    config = tmp_path / "pyproject.toml"
+    config.write_text(
+        '[project]\nname = "hello-world"\nversion = "0.1.0"\n'
+        'description = "Add your description here"\nreadme = "README.md"\n'
+        'requires-python = ">=3.12"\ndependencies = ["runpod>=2.4.1"]\n'
+        '[tool.uv.sources]\nrunpod = { path = "../runpod-python", editable = true }\n'
+    )
+    with (
+        patch("runpod.apps.build.vendor") as vendor,
+        patch("runpod.apps.build.sync_running_package") as sync,
+    ):
+        result = build_environment(
+            App("hello-world"), tmp_path, scratch_dir=tmp_path / "scratch"
+        )
+
+    assert collect_requirements(tmp_path, App("hello-world")) == []
+    assert all(not dep.lower().startswith("runpod") for dep in vendor.call_args.args[1])
+    sync.assert_called_once_with(result.env_dir)
