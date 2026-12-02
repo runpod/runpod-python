@@ -6,12 +6,14 @@ import sys
 import pytest
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX SIGINT delivery")
 @pytest.mark.parametrize("deployed", [False, True])
 def test_sync_wait_interrupt_finishes_pod_deletion(deployed):
     script = """
 import asyncio
 import os
 import signal
+import sys
 import threading
 from unittest.mock import AsyncMock, MagicMock
 
@@ -44,7 +46,9 @@ execution.poll_result = poll
 job = TaskJob(execution)
 
 def interrupt():
-    assert polling.wait(5)
+    if not polling.wait(5):
+        print("task did not start polling within 5 seconds", file=sys.stderr, flush=True)
+        os._exit(2)
     os.kill(os.getpid(), signal.SIGINT)
 
 threading.Thread(target=interrupt, daemon=True).start()
