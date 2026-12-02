@@ -110,15 +110,15 @@ def _requirements_txt(project_root: Path) -> List[str]:
 
 def _pyproject_source_override(
     document: dict, requirement: Requirement
-) -> Optional[str]:
-    """source configuration that pip cannot apply to a project requirement."""
+) -> Optional[Tuple[str, bool]]:
+    """unsupported source configuration and whether it applies globally."""
     tool = document.get("tool", {})
     uv = tool.get("uv", {})
     poetry = tool.get("poetry", {})
     name = canonicalize_name(requirement.name)
     for package in uv.get("sources", {}):
         if canonicalize_name(package) == name:
-            return f"[tool.uv.sources].{package}"
+            return f"[tool.uv.sources].{package}", False
     for package, definition in poetry.get("dependencies", {}).items():
         if canonicalize_name(package) != name:
             continue
@@ -128,12 +128,12 @@ def _pyproject_source_override(
             and any(key in entry for key in ("source", "path", "git", "url"))
             for entry in entries
         ):
-            return f"[tool.poetry.dependencies].{package}"
+            return f"[tool.poetry.dependencies].{package}", False
     if requirement.url:
         return None
     for index in uv.get("index", []):
         if not index.get("explicit", False) or index.get("default", False):
-            return "[[tool.uv.index]]"
+            return "[[tool.uv.index]]", True
     for setting in (
         "index-url",
         "extra-index-url",
@@ -143,17 +143,20 @@ def _pyproject_source_override(
         "proxy-index",
     ):
         if uv.get(setting):
-            return f"[tool.uv].{setting}"
+            return f"[tool.uv].{setting}", True
     for source in poetry.get("source", []):
         if source.get("name", "").lower() == "pypi" and not source.get("url"):
             continue
         if source.get("priority") != "explicit":
-            return "[[tool.poetry.source]]"
+            return "[[tool.poetry.source]]", True
     return None
 
 
 def _pyproject_requirements(
-    project_root: Path, *, warn_dynamic: bool = True
+    project_root: Path,
+    *,
+    warn_dynamic: bool = True,
+    image_provided: frozenset = frozenset(),
 ) -> List[str]:
     """static project dependencies from the selected source root."""
     config = project_root / "pyproject.toml"
@@ -195,12 +198,16 @@ def _pyproject_requirements(
             raise BuildError(
                 f"{config}: invalid [project].dependencies entry {dep!r}: {exc}"
             ) from exc
-        if canonicalize_name(parsed.name) == "runpod":
+        name = canonicalize_name(parsed.name)
+        if name == "runpod":
             log.debug(
                 "%s: omitting runpod from project dependencies because the "
                 "worker SDK is supplied by the client or RUNPOD_PACKAGE_SPEC",
                 config,
             )
+            continue
+        if name in image_provided:
+            requirements.append(dep)
             continue
         try:
             source = _pyproject_source_override(document, parsed)
@@ -209,10 +216,25 @@ def _pyproject_requirements(
                 f"{config}: invalid uv or Poetry source configuration"
             ) from exc
         if source:
+            location, global_source = source
+            if global_source:
+                message = (
+                    f"global package source configuration affects dependency "
+                    f"{parsed.name!r}: {location}. This setting applies to all "
+                    "named project dependencies, and worker vendoring cannot "
+                    "honor it. Use PEP 508 direct references that do not rely "
+                    "on this global configuration."
+                )
+            else:
+                message = (
+                    f"dependency {parsed.name!r} uses {location}, which worker "
+                    "vendoring cannot apply. Use a PEP 508 direct reference in "
+                    "[project].dependencies without a package-specific source override."
+                )
             raise BuildError(
-                f"{config}: dependency {parsed.name!r} uses {source}, which worker "
-                "vendoring does not support. Remove that source override and use "
-                "a PEP 508 direct reference in [project].dependencies."
+                f"{config}: {message} --exclude does not bypass source checks. "
+                "Only packages automatically supplied by built-in GPU images "
+                "are exempt in GPU-only apps."
             )
         requirements.append(dep)
     return requirements
@@ -220,12 +242,18 @@ def _pyproject_requirements(
 
 def collect_requirements(project_root: Path, app) -> List[str]:
     """collect constraints and reject incompatible unconditional version pins."""
+    gpu_only = bool(app.resources) and all(
+        handle.spec.gpu and not handle.spec.image for handle in app.resources.values()
+    )
     requirements = [
         (req, "requirements.txt") for req in _requirements_txt(project_root)
     ]
     requirements.extend(
         (req, "pyproject.toml [project].dependencies")
-        for req in _pyproject_requirements(project_root)
+        for req in _pyproject_requirements(
+            project_root,
+            image_provided=SIZE_PROHIBITIVE_PACKAGES if gpu_only else frozenset(),
+        )
     )
 
     for name, handle in app.resources.items():

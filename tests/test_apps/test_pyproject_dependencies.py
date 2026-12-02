@@ -417,7 +417,8 @@ def test_runpod_in_explicit_worker_dependencies_is_rejected(tmp_path, other_sour
     vendor.assert_not_called()
 
 
-def test_uv_quickstart_with_sdk_source_uses_client_sdk(tmp_path):
+def test_uv_quickstart_with_sdk_source_uses_client_sdk(tmp_path, monkeypatch):
+    monkeypatch.delenv("RUNPOD_PACKAGE_SPEC", raising=False)
     config = tmp_path / "pyproject.toml"
     config.write_text(
         '[project]\nname = "hello-world"\nversion = "0.1.0"\n'
@@ -436,3 +437,159 @@ def test_uv_quickstart_with_sdk_source_uses_client_sdk(tmp_path):
     assert collect_requirements(tmp_path, App("hello-world")) == []
     assert all(not dep.lower().startswith("runpod") for dep in vendor.call_args.args[1])
     sync.assert_called_once_with(result.env_dir)
+
+
+@pytest.fixture(
+    params=[
+        """[tool.uv.sources]
+PACKAGE = [{ index = "pytorch-cu124", marker = "sys_platform == 'linux'" }]
+[[tool.uv.index]]
+name = "pytorch-cu124"
+url = "https://download.pytorch.org/whl/cu124"
+explicit = true
+""",
+        """[tool.poetry.dependencies]
+PACKAGE = { source = "pytorch" }
+[[tool.poetry.source]]
+name = "pytorch"
+url = "https://download.pytorch.org/whl/cu124"
+priority = "explicit"
+""",
+    ],
+    ids=["uv", "poetry"],
+)
+def image_package_source(request):
+    return request.param
+
+
+@pytest.mark.parametrize("package", ["torch", "torchvision", "torchaudio", "triton"])
+def test_gpu_only_image_packages_allow_local_source_overrides(
+    tmp_path, monkeypatch, image_package_source, package
+):
+    monkeypatch.delenv("RUNPOD_PACKAGE_SPEC", raising=False)
+    dependency = "Torch==2.5.1" if package == "torch" else package
+    write_dependencies(tmp_path, [dependency, "pyfiglet==1.0.2"])
+    config = tmp_path / "pyproject.toml"
+    config.write_text(
+        config.read_text() + image_package_source.replace("PACKAGE", package)
+    )
+    app = App("gpu-only")
+
+    @app.queue(name="gpu", gpu="AMPERE_16")
+    def gpu():
+        pass
+
+    assert collect_requirements(tmp_path, app) == [dependency, "pyfiglet==1.0.2"]
+    with (
+        patch("runpod.apps.build.vendor") as vendor,
+        patch("runpod.apps.build.sync_running_package"),
+    ):
+        result = build_environment(app, tmp_path, scratch_dir=tmp_path / "scratch")
+
+    vendor.assert_called_once()
+    assert dependency not in vendor.call_args.args[1]
+    assert "pyfiglet==1.0.2" in vendor.call_args.args[1]
+    assert result.excluded == [package]
+
+
+@pytest.mark.parametrize("mode", ["cpu", "mixed", "custom-gpu", "empty"])
+@pytest.mark.parametrize("exclude", [None, ["torch"]])
+def test_image_package_sources_stay_blocked_without_gpu_only_images(
+    tmp_path, image_package_source, mode, exclude
+):
+    write_dependencies(tmp_path, ["torch==2.5.1"])
+    config = tmp_path / "pyproject.toml"
+    config.write_text(
+        config.read_text() + image_package_source.replace("PACKAGE", "torch")
+    )
+    app = App("app-name")
+    if mode in {"mixed", "custom-gpu"}:
+
+        @app.queue(
+            name="gpu",
+            gpu="AMPERE_16",
+            image="example/custom:latest" if mode == "custom-gpu" else None,
+        )
+        def gpu():
+            pass
+
+    if mode in {"cpu", "mixed"}:
+
+        @app.queue(name="cpu", cpu="cpu3c-1-2")
+        def cpu():
+            pass
+
+    with patch("runpod.apps.build.vendor") as vendor:
+        with pytest.raises(BuildError) as exc:
+            build_environment(
+                app, tmp_path, exclude=exclude, scratch_dir=tmp_path / "scratch"
+            )
+
+    vendor.assert_not_called()
+    assert "dependency 'torch'" in str(exc.value)
+    assert "--exclude does not bypass source checks" in str(exc.value)
+    assert "GPU-only apps" in str(exc.value)
+
+
+def test_gpu_only_user_exclusion_does_not_bypass_source_checks(
+    tmp_path, image_package_source
+):
+    write_dependencies(tmp_path, ["acme-utils"])
+    config = tmp_path / "pyproject.toml"
+    config.write_text(
+        config.read_text() + image_package_source.replace("PACKAGE", "acme-utils")
+    )
+    app = App("gpu-only")
+
+    @app.queue(name="gpu", gpu="AMPERE_16")
+    def gpu():
+        pass
+
+    with patch("runpod.apps.build.vendor") as vendor:
+        with pytest.raises(BuildError, match="acme-utils.*--exclude"):
+            build_environment(
+                app, tmp_path, exclude=["acme-utils"], scratch_dir=tmp_path / "scratch"
+            )
+    vendor.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "settings, location",
+    [
+        (
+            '[[tool.uv.index]]\nurl = "https://example.com/simple"\ndefault = true\n',
+            "[[tool.uv.index]]",
+        ),
+        (
+            '[tool.uv]\nindex-url = "https://example.com/simple"\n',
+            "[tool.uv].index-url",
+        ),
+        (
+            '[[tool.poetry.source]]\nname = "internal"\npriority = "primary"\n',
+            "[[tool.poetry.source]]",
+        ),
+    ],
+)
+def test_global_source_error_identifies_the_project_wide_setting(
+    tmp_path, settings, location
+):
+    write_dependencies(tmp_path, ["torch", "pyfiglet==1.0.2"])
+    config = tmp_path / "pyproject.toml"
+    config.write_text(config.read_text() + settings)
+    app = App("gpu-only")
+
+    @app.queue(name="gpu", gpu="AMPERE_16")
+    def gpu():
+        pass
+
+    with patch("runpod.apps.build.vendor") as vendor:
+        with pytest.raises(BuildError) as exc:
+            build_environment(app, tmp_path, scratch_dir=tmp_path / "scratch")
+
+    vendor.assert_not_called()
+    assert str(exc.value).startswith(f"{config}: global package source configuration")
+    assert "dependency 'pyfiglet'" in str(exc.value)
+    assert location in str(exc.value)
+    assert "applies to all named project dependencies" in str(exc.value)
+    assert "direct references" in str(exc.value)
+    assert "example.com" not in str(exc.value)
