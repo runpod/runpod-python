@@ -5,6 +5,7 @@ Tests the fitness check integration with actual subprocess execution
 (using mock binaries) and fitness system interaction.
 """
 
+import asyncio
 import os
 import tempfile
 import pytest
@@ -180,6 +181,12 @@ class TestGpuFitnessIntegration:
     @pytest.mark.asyncio
     async def test_fitness_check_with_timeout(self, mock_gpu_test_binary):
         """Test fitness check handles timeout gracefully."""
+        async def timing_out_wait_for(awaitable, timeout):
+            # Close the awaited coroutine like a real timeout cancels it, so it
+            # is not left un-awaited.
+            awaitable.close()
+            raise asyncio.TimeoutError()
+
         @register_fitness_check
         async def gpu_check():
             with patch(
@@ -187,7 +194,7 @@ class TestGpuFitnessIntegration:
             ) as mock_path, \
                  patch(
                 "asyncio.wait_for",
-                side_effect=TimeoutError()
+                new=timing_out_wait_for
             ), \
                  patch(
                 "runpod.serverless.modules.rp_gpu_fitness._run_gpu_test_fallback"
