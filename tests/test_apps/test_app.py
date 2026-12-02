@@ -1,5 +1,6 @@
 """tests for the App registry and decorators."""
 
+import importlib
 from unittest.mock import patch
 
 import pytest
@@ -264,26 +265,45 @@ def test_api_reserved_path_rejected():
         post("/execute")
 
 
-def test_schedule_below_app_decorator():
+@pytest.mark.parametrize("namespace", [runpod, runpod.apps])
+def test_schedule_below_app_decorator(namespace):
     app = App("a")
 
-    @app.task(name="cron")
-    @runpod.schedule(cron="0 * * * *")
-    async def cron():
-        pass
+    with pytest.raises(AttributeError, match="schedule"):
 
-    assert cron.spec.schedule == "0 * * * *"
+        @app.task(name="cron")
+        @namespace.schedule(cron="0 * * * *")
+        async def cron():
+            pass
+
+    assert app.resources == {}
 
 
-def test_schedule_above_app_decorator():
+@pytest.mark.parametrize("namespace", [runpod, runpod.apps])
+def test_schedule_above_app_decorator(namespace):
     app = App("a")
 
-    @runpod.schedule(cron="*/5 * * * *")
-    @app.task(name="cron")
-    async def cron():
-        pass
+    with pytest.raises(AttributeError, match="schedule"):
 
-    assert cron.spec.schedule == "*/5 * * * *"
+        @namespace.schedule(cron="*/5 * * * *")
+        @app.task(name="cron")
+        async def cron():
+            pass
+
+    assert app.resources == {}
+
+
+@pytest.mark.parametrize("namespace", [runpod, runpod.apps])
+def test_schedule_not_exported(namespace):
+    assert "schedule" not in namespace.__all__
+    assert not hasattr(namespace, "schedule")
+    with pytest.raises(ImportError, match="schedule"):
+        exec(f"from {namespace.__name__} import schedule", {})
+
+
+def test_schedule_module_not_importable():
+    with pytest.raises(ModuleNotFoundError, match="runpod.apps.schedule"):
+        importlib.import_module("runpod.apps.schedule")
 
 
 def test_handle_direct_call_raises():

@@ -16,7 +16,6 @@ from .errors import (
 from .handles import ApiHandle, FunctionHandle
 from .job import Job
 from .markers import delete, get, init, patch, post, put
-from .schedule import schedule
 from .spec import ResourceKind, ResourceSpec, RouteSpec
 from .stubs import Api, Queue, Task
 from .model import Model
@@ -58,5 +57,4 @@ __all__ = [
     "patch",
     "post",
     "put",
-    "schedule",
 ]

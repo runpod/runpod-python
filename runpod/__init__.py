@@ -59,7 +59,6 @@ _LAZY_ATTRS = {
     "Volume": "runpod.apps",
     "is_local": "runpod.apps",
     "local_entrypoint": "runpod.apps",
-    "schedule": "runpod.apps",
     "CpuInstanceType": "runpod.apps.gpu",
     "GpuGroup": "runpod.apps.gpu",
     "GpuType": "runpod.apps.gpu",
