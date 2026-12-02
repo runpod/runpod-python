@@ -331,7 +331,6 @@ def dev(target, once, entrypoint_selector):
     """
     import logging
 
-    import runpod
     from runpod.apps.dev import DevSession
     from runpod.apps.discovery import discover_apps, resolve_project
     from runpod.apps.entrypoint import (
@@ -577,7 +576,9 @@ def dev(target, once, entrypoint_selector):
     except (KeyboardInterrupt, EOFError, asyncio.CancelledError):
         ui.console.print()
     except AuthenticationError as exc:
-        if not runpod.api_key:
+        from runpod import api_key
+
+        if not api_key:
             raise click.ClickException(
                 "not logged in. run `rp login` to sign in, or set RUNPOD_API_KEY."
             ) from exc
