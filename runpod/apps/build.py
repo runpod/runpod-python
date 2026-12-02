@@ -15,6 +15,7 @@ from email.parser import HeaderParser
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+import tomli
 from packaging.markers import Marker
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import (
@@ -107,11 +108,45 @@ def _requirements_txt(project_root: Path) -> List[str]:
     return requirements
 
 
+def _pyproject_requirements(project_root: Path) -> List[str]:
+    """static project dependencies from the selected source root."""
+    config = project_root / "pyproject.toml"
+    if not config.exists():
+        return []
+    try:
+        with config.open("rb") as file:
+            project = tomli.load(file).get("project", {})
+    except (OSError, ValueError) as exc:
+        raise BuildError(f"cannot read {config}: {exc}") from exc
+
+    if not isinstance(project, dict):
+        raise BuildError(f"{config}: [project] must be a table")
+    dependencies = project.get("dependencies", [])
+    if not isinstance(dependencies, list) or not all(
+        isinstance(dep, str) for dep in dependencies
+    ):
+        raise BuildError(
+            f"{config}: [project].dependencies must be an array of strings"
+        )
+    for dep in dependencies:
+        try:
+            Requirement(dep)
+        except InvalidRequirement as exc:
+            raise BuildError(
+                f"{config}: invalid [project].dependencies entry {dep!r}: {exc}"
+            ) from exc
+    return dependencies
+
+
 def collect_requirements(project_root: Path, app) -> List[str]:
     """collect constraints and reject incompatible unconditional version pins."""
     requirements = [
         (req, "requirements.txt") for req in _requirements_txt(project_root)
     ]
+    requirements.extend(
+        (req, "pyproject.toml [project].dependencies")
+        for req in _pyproject_requirements(project_root)
+    )
 
     for name, handle in app.resources.items():
         for dep in handle.spec.dependencies or []:
@@ -151,7 +186,8 @@ def collect_requirements(project_root: Path, app) -> List[str]:
             )
             raise BuildError(
                 f"conflicting dependency requirements for {name}: {details}. "
-                "use compatible versions across requirements.txt and all resources"
+                "use compatible versions across requirements.txt, pyproject.toml, "
+                "and all resources"
             )
     return unique
 
@@ -701,7 +737,7 @@ def vendor(
 
 def _cpu_requirements_closure(project_root: Path, resources, env_dir: Path) -> set:
     """installed distributions the cpu resources' requirements pull in."""
-    roots = _requirements_txt(project_root)
+    roots = _requirements_txt(project_root) + _pyproject_requirements(project_root)
     roots += [
         dep for h in resources if not h.spec.gpu for dep in h.spec.dependencies or []
     ]
