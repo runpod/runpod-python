@@ -362,12 +362,12 @@ def volume_delete(volume_id, yes, kind):
     with api_errors():
         if kind is None or not yes:
             kind, record = _get_volume(volume_id, kind)
+            if not yes:
+                confirm(
+                    f"delete {kind} volume {volume_id} ({_label(record)}) and all its data?",
+                    yes,
+                )
         path = f"/v2/{kind}-volumes/{_path_segment(volume_id)}"
-        if not yes:
-            confirm(
-                f"delete {kind} volume {volume_id} ({_label(record)}) and all its data?",
-                yes,
-            )
         run_rest_request("DELETE", path)
     ui.success(f"deleted {kind} volume [white]{volume_id}[/white]")
 
