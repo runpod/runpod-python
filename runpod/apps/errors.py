@@ -45,6 +45,15 @@ class JobStatusError(AppHTTPError):
         self.args = (f"could not retrieve status for job '{job_id}': {self.args[0]}",)
 
 
+class JobNotFound(AppHTTPError):
+    """a job-scoped request (cancel, retry, stream) named an unknown job."""
+
+    def __init__(self, job_id: str, method: str, url: str, body_excerpt: str = ""):
+        self.job_id = job_id
+        super().__init__(method, url, 404, body_excerpt)
+        self.args = (f"job '{job_id}' was not found: {self.args[0]}",)
+
+
 class ScheduleNotSupported(AppError):
     """@schedule requires backend support that is not yet available."""
 
@@ -57,3 +66,7 @@ class ScheduleNotSupported(AppError):
 
 class InvalidResourceError(AppError):
     """a decorator was applied to an unsupported target or with bad config."""
+
+
+class EndpointReconciliationError(AppError):
+    """endpoint reconciliation failed with rollback results and remaining changes."""

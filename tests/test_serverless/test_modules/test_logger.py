@@ -138,6 +138,28 @@ class TestLogger(unittest.TestCase):
             self.logger.tip("test_tip")
             mock_log.assert_called_once_with("test_tip", "TIP")
 
+    def test_tip_emits_without_raising(self):
+        """A tip is printed and never raises, whatever the configured level."""
+        for level in ("DEBUG", "INFO", "WARN", "ERROR"):
+            with self.subTest(level=level):
+                with patch.object(self.logger, "level", level), patch(
+                    "builtins.print"
+                ) as mock_print:
+                    self.logger.tip("use storage upload")
+
+                mock_print.assert_called_once()
+                assert "use storage upload" in mock_print.call_args.args[0]
+                assert "TIP" in mock_print.call_args.args[0]
+
+    def test_tip_is_silent_when_logging_disabled(self):
+        """NOTSET disables all output, tips included."""
+        with patch.object(self.logger, "level", "NOTSET"), patch(
+            "builtins.print"
+        ) as mock_print:
+            self.logger.tip("use storage upload")
+
+        mock_print.assert_not_called()
+
     def test_log_trace(self):
         """
         Tests that the trace method logs a trace.

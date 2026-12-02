@@ -36,9 +36,8 @@ async def test_queue_routes_escape_ids_and_preserve_base_path(monkeypatch, opera
         f"http://custom.test:8080/api/v2/endpoint%2Fid%20%3F%23%25/{operation}/job%2Fid%20%3F%23%25",
         {"Authorization": "Bearer worker"},
     )
-    assert request.call_args.kwargs["job_id"] == (
-        "job/id ?#%" if operation == "status" else None
-    )
+    assert request.call_args.kwargs["job_id"] == "job/id ?#%"
+    assert request.call_args.kwargs["retry_not_found"] is (operation == "status")
 
 
 async def test_poll_route_escapes_job_id():

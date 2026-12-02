@@ -87,3 +87,191 @@ async def test_async_job_output_raises_on_failure():
         await job.output(timeout=3)
 
     assert caught.value.status == "FAILED"
+
+
+MAX_POLLS_BEFORE_GIVING_UP = 5
+
+
+def _cancelled_stream_responses():
+    """Yield one chunk, then CANCELLED forever; fail if the caller never stops."""
+    yield {"status": "IN_PROGRESS", "stream": [{"output": "partial"}]}
+    for _ in range(MAX_POLLS_BEFORE_GIVING_UP):
+        yield {"status": "CANCELLED", "stream": []}
+    raise AssertionError("stream() kept polling a cancelled job")
+
+
+def test_stream_stops_after_job_is_cancelled():
+    client = Mock()
+    client.get.side_effect = _cancelled_stream_responses()
+    job = Job("ENDPOINT_ID", "job-1", client)
+
+    with patch("runpod.endpoint.runner.time.sleep"):
+        assert list(job.stream()) == ["partial"]
+
+
+async def test_async_stream_stops_after_job_is_cancelled():
+    responses = _cancelled_stream_responses()
+    response = AsyncMock()
+    response.json.side_effect = lambda: next(responses)
+    session = MagicMock()
+    session.request.return_value.__aenter__.return_value = response
+    job = AsyncJob("ENDPOINT_ID", "job-1", session, headers={})
+
+    with patch("runpod.endpoint.asyncio.asyncio_runner.asyncio.sleep"):
+        chunks = [chunk async for chunk in job.stream()]
+
+    assert chunks == ["partial"]
+
+
+def test_stream_tolerates_response_without_stream_key():
+    client = Mock()
+    client.get.side_effect = [
+        {"status": "IN_PROGRESS", "stream": [{"output": "partial"}]},
+        {"status": "FAILED", "error": "boom"},
+    ]
+    job = Job("ENDPOINT_ID", "job-1", client)
+
+    with patch("runpod.endpoint.runner.time.sleep"):
+        assert list(job.stream()) == ["partial"]
+
+
+class FakeClock:
+    """Deterministic stand-in for the `time` module: sleeping advances it."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def _slow_unfinished_client(clock, request_seconds):
+    """A client whose every call takes `request_seconds` and never finishes."""
+    client = Mock()
+
+    def slow_get(*_args, **_kwargs):
+        clock.now += request_seconds
+        return {"id": "job-1", "status": "IN_PROGRESS"}
+
+    client.get.side_effect = slow_get
+    return client
+
+
+def test_output_timeout_counts_elapsed_time_not_sleeps():
+    clock = FakeClock()
+    job = Job("ENDPOINT_ID", "job-1", _slow_unfinished_client(clock, 3))
+
+    with patch("runpod.endpoint.runner.time", clock):
+        with pytest.raises(TimeoutError):
+            job.output(timeout=5)
+
+    assert clock.now < 5 + 3 + 1
+
+
+def test_run_sync_uses_a_single_timeout_budget(endpoint):
+    clock = FakeClock()
+    client = _slow_unfinished_client(clock, 0)
+    endpoint.rp_client = client
+
+    def slow_post(*_args, **_kwargs):
+        clock.now += 4
+        return {"id": "job-1", "status": "IN_PROGRESS"}
+
+    client.post.side_effect = slow_post
+
+    with patch("runpod.endpoint.runner.time", clock):
+        with pytest.raises(TimeoutError):
+            endpoint.run_sync({"prompt": "hi"}, timeout=5)
+
+    assert clock.now <= 5 + 1
+
+
+def test_run_sync_times_out_when_post_consumed_the_whole_budget(endpoint):
+    clock = FakeClock()
+    client = _slow_unfinished_client(clock, 0)
+    endpoint.rp_client = client
+
+    def slow_post(*_args, **_kwargs):
+        clock.now += 5
+        return {"id": "job-1", "status": "IN_PROGRESS"}
+
+    client.post.side_effect = slow_post
+
+    with patch("runpod.endpoint.runner.time", clock):
+        with pytest.raises(TimeoutError):
+            endpoint.run_sync({"prompt": "hi"}, timeout=5)
+
+    client.get.assert_not_called()
+
+
+def test_missing_api_key_message_names_the_real_module():
+    from runpod.endpoint.helpers import API_KEY_NOT_SET_MSG
+
+    assert "`runpod.api_key`" in API_KEY_NOT_SET_MSG
+    assert "run_pod" not in API_KEY_NOT_SET_MSG
+    assert "'your-key'`" in API_KEY_NOT_SET_MSG
+
+
+def test_output_rejects_a_completion_that_arrives_after_the_deadline():
+    clock = FakeClock()
+    responses = iter(
+        [
+            (0, {"id": "job-1", "status": "IN_PROGRESS"}),
+            (5, {"id": "job-1", "status": "COMPLETED", "output": "late"}),
+        ]
+    )
+    client = Mock()
+
+    def get(*_args, **_kwargs):
+        seconds, response = next(responses)
+        clock.now += seconds
+        return response
+
+    client.get.side_effect = get
+    job = Job("ENDPOINT_ID", "job-1", client)
+
+    with patch("runpod.endpoint.runner.time", clock):
+        with pytest.raises(TimeoutError):
+            job.output(timeout=2)
+
+
+def test_output_bounds_each_status_request_by_the_remaining_budget():
+    clock = FakeClock()
+    client = _slow_unfinished_client(clock, 0)
+    job = Job("ENDPOINT_ID", "job-1", client)
+
+    with patch("runpod.endpoint.runner.time", clock):
+        with pytest.raises(TimeoutError):
+            job.output(timeout=3)
+
+    request_timeouts = [call.kwargs["timeout"] for call in client.get.call_args_list]
+    assert request_timeouts[0] <= 3
+    assert all(timeout <= 3 for timeout in request_timeouts)
+
+
+def test_run_sync_rejects_a_completed_response_after_the_deadline(endpoint):
+    clock = FakeClock()
+    client = Mock()
+    endpoint.rp_client = client
+
+    def slow_post(*_args, **_kwargs):
+        clock.now += 6
+        return {"id": "job-1", "status": "COMPLETED", "output": "late"}
+
+    client.post.side_effect = slow_post
+
+    with patch("runpod.endpoint.runner.time", clock):
+        with pytest.raises(TimeoutError):
+            endpoint.run_sync({"prompt": "hi"}, timeout=5)
+
+
+@pytest.mark.parametrize("method", ["run", "run_sync"])
+def test_sync_client_does_not_rewrap_empty_input(endpoint, method):
+    with patch.object(runpod.endpoint.runner.RunPodClient, "_request") as request:
+        request.return_value = {"id": "job-1", "status": "COMPLETED"}
+        getattr(endpoint, method)({"input": {}})
+
+    assert request.call_args.args[2] == {"input": {}}

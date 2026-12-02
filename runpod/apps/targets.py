@@ -8,6 +8,7 @@ runpod api); no local state is kept.
 import asyncio
 import inspect
 import json
+import math
 from abc import ABC, abstractmethod
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional
 
@@ -16,7 +17,13 @@ import aiohttp
 from ..api.http import HTTPClient
 from ..api.routes import Route, endpoint_base_url, load_balancer_base_url
 from ..user_agent import APPS_USER_AGENT
-from .errors import AppHTTPError, EndpointNotFound, RemoteExecutionError
+from .errors import (
+    AppHTTPError,
+    EndpointNotFound,
+    JobNotFound,
+    RemoteExecutionError,
+)
+from .invoker import close_iterator
 from .protocol import FORMAT_JSON, FunctionRequest
 from .serialization import require_json_value
 from .spec import ResourceSpec
@@ -29,6 +36,7 @@ from .utils.network import api_key as _api_key
 SENTINEL_ID = "flash"
 
 DEFAULT_TIMEOUT_SECONDS = 300.0
+QUEUE_EXECUTION_HEADROOM_SECONDS = 60.0
 
 # terminal job statuses on the queue data plane
 FINAL_STATUSES = frozenset({"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"})
@@ -210,6 +218,20 @@ RETRY_ATTEMPTS = 4
 JOB_PROPAGATION_ATTEMPTS = 7
 RETRY_BASE_DELAY = 0.5
 
+# problem-details "detail" the queue api returns when the endpoint is missing
+ENDPOINT_NOT_FOUND_DETAIL = "endpoint not found"
+
+
+def _is_endpoint_not_found(body: str) -> bool:
+    """true when a 404 body says the endpoint, not the job, is missing."""
+    try:
+        problem = json.loads(body)
+    except ValueError:
+        return False
+    return (
+        isinstance(problem, dict) and problem.get("detail") == ENDPOINT_NOT_FOUND_DETAIL
+    )
+
 
 async def _request_json(
     method: str,
@@ -231,7 +253,9 @@ async def _request_json(
     attempts = (
         JOB_PROPAGATION_ATTEMPTS
         if retry_not_found
-        else RETRY_ATTEMPTS if retry_transient else 1
+        else RETRY_ATTEMPTS
+        if retry_transient
+        else 1
     )
     async with HTTPClient(base_url=url) as client:
         for attempt in range(attempts):
@@ -241,6 +265,25 @@ async def _request_json(
                 async with client.stream(
                     Route(method, ""), json=payload, headers=headers, timeout=timeout
                 ) as resp:
+                    if (
+                        resp.status == 404
+                        and job_id is not None
+                        and not retry_not_found
+                    ):
+                        # a 404 on a job route means either the job id or the
+                        # endpoint is unknown; the problem body tells them
+                        # apart. retrying cannot help either case. reuse the
+                        # sanitized diagnostics.
+                        try:
+                            await raise_for_status(resp, job_id=job_id)
+                        except AppHTTPError as exc:
+                            if _is_endpoint_not_found(exc.body_excerpt):
+                                raise EndpointNotFound(
+                                    app_name, resource_name
+                                ) from None
+                            raise JobNotFound(
+                                job_id, exc.method, exc.url, exc.body_excerpt
+                            ) from None
                     if resp.status == 404 and job_id is None:
                         last_exc = EndpointNotFound(app_name, resource_name)
                         if retry_not_found and attempt < attempts - 1:
@@ -263,6 +306,17 @@ async def _request_json(
     if last_exc is None:  # pragma: no cover - loop always runs once
         raise RuntimeError("request retry loop exited cleanly")
     raise last_exc
+
+
+JOB_ROUTE_PREFIXES = ("status/", "stream/", "cancel/", "retry/")
+
+
+def _job_id_from_path(path: str) -> Optional[str]:
+    """return the job id for job-scoped routes, None for endpoint routes."""
+    for prefix in JOB_ROUTE_PREFIXES:
+        if path.startswith(prefix):
+            return path[len(prefix) :]
+    return None
 
 
 async def _post_json(
@@ -402,10 +456,8 @@ class QueueClient:
             payload=payload,
             app_name=self._app_name,
             resource_name=self._resource_name,
-            retry_not_found=path.startswith(
-                ("status/", "stream/", "cancel/", "retry/")
-            ),
-            job_id=job_id,
+            retry_not_found=path.startswith("status/"),
+            job_id=job_id if job_id is not None else _job_id_from_path(path),
         )
 
     async def run(
@@ -422,6 +474,24 @@ class QueueClient:
     ) -> Dict[str, Any]:
         import time
 
+        policy = payload.get("policy")
+        execution_timeout = (
+            policy.get("executionTimeout") if isinstance(policy, dict) else None
+        )
+        try:
+            if (
+                isinstance(execution_timeout, (int, float))
+                and not isinstance(execution_timeout, bool)
+                and math.isfinite(execution_timeout)
+                and execution_timeout > 0
+            ):
+                timeout = max(
+                    timeout, execution_timeout / 1000 + QUEUE_EXECUTION_HEADROOM_SECONDS
+                )
+        except OverflowError:
+            raise ValueError(
+                "execution_timeout is too large for the client timeout"
+            ) from None
         start = time.monotonic()
         # leave transport headroom for the server to return a pollable job id.
         wait_ms = int(min(90.0, max(1.0, timeout - 1.0)) * 1000)
@@ -442,12 +512,16 @@ class QueueClient:
 
     async def cancel(self, job_id: str) -> Dict[str, Any]:
         return await self._call(
-            "POST", Route("POST", "cancel/{job_id}", job_id=job_id).resolved_path
+            "POST",
+            Route("POST", "cancel/{job_id}", job_id=job_id).resolved_path,
+            job_id=job_id,
         )
 
     async def retry(self, job_id: str) -> Dict[str, Any]:
         return await self._call(
-            "POST", Route("POST", "retry/{job_id}", job_id=job_id).resolved_path
+            "POST",
+            Route("POST", "retry/{job_id}", job_id=job_id).resolved_path,
+            job_id=job_id,
         )
 
     async def stream(self, job_id: str, *, timeout: float) -> AsyncIterator[Any]:
@@ -465,7 +539,9 @@ class QueueClient:
                     f"job {job_id} stream did not complete within {timeout}s"
                 )
             data = await self._call(
-                "GET", Route("GET", "stream/{job_id}", job_id=job_id).resolved_path
+                "GET",
+                Route("GET", "stream/{job_id}", job_id=job_id).resolved_path,
+                job_id=job_id,
             )
             if data.get("status") == "FAILED" or data.get("error"):
                 unwrap_job_output(data)
@@ -778,8 +854,12 @@ class LiveTarget(InvocationTarget):
     ) -> AsyncIterator[Any]:
         # live workers stream serialized chunk envelopes through the
         # same /stream route deployed workers use
-        async for chunk in self._client.stream(job_id, timeout=timeout):
-            yield self._unwrap_response(chunk)
+        stream = self._client.stream(job_id, timeout=timeout)
+        try:
+            async for chunk in stream:
+                yield self._unwrap_response(chunk)
+        finally:
+            await close_iterator(stream)
 
     async def wait(
         self,
