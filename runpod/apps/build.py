@@ -108,19 +108,73 @@ def _requirements_txt(project_root: Path) -> List[str]:
     return requirements
 
 
-def _pyproject_requirements(project_root: Path) -> List[str]:
+def _pyproject_source_override(
+    document: dict, requirement: Requirement
+) -> Optional[str]:
+    """source configuration that pip cannot apply to a project requirement."""
+    tool = document.get("tool", {})
+    uv = tool.get("uv", {})
+    poetry = tool.get("poetry", {})
+    name = canonicalize_name(requirement.name)
+    for package in uv.get("sources", {}):
+        if canonicalize_name(package) == name:
+            return f"[tool.uv.sources].{package}"
+    for package, definition in poetry.get("dependencies", {}).items():
+        if canonicalize_name(package) != name:
+            continue
+        entries = definition if isinstance(definition, list) else [definition]
+        if any(
+            isinstance(entry, dict)
+            and any(key in entry for key in ("source", "path", "git", "url"))
+            for entry in entries
+        ):
+            return f"[tool.poetry.dependencies].{package}"
+    if requirement.url:
+        return None
+    for index in uv.get("index", []):
+        if not index.get("explicit", False) or index.get("default", False):
+            return "[[tool.uv.index]]"
+    for setting in (
+        "index-url",
+        "extra-index-url",
+        "default-index",
+        "no-index",
+        "find-links",
+        "proxy-index",
+    ):
+        if uv.get(setting):
+            return f"[tool.uv].{setting}"
+    for source in poetry.get("source", []):
+        if source.get("name", "").lower() == "pypi" and not source.get("url"):
+            continue
+        if source.get("priority") != "explicit":
+            return "[[tool.poetry.source]]"
+    return None
+
+
+def _pyproject_requirements(
+    project_root: Path, *, warn_dynamic: bool = True
+) -> List[str]:
     """static project dependencies from the selected source root."""
     config = project_root / "pyproject.toml"
     if not config.exists():
         return []
     try:
         with config.open("rb") as file:
-            project = tomli.load(file).get("project", {})
+            document = tomli.load(file)
     except (OSError, ValueError) as exc:
         raise BuildError(f"cannot read {config}: {exc}") from exc
 
+    project = document.get("project", {})
     if not isinstance(project, dict):
         raise BuildError(f"{config}: [project] must be a table")
+    if warn_dynamic and "dependencies" in project.get("dynamic", []):
+        log.warning(
+            "%s: build-backend dynamic dependencies are not evaluated. "
+            "Declare static [project].dependencies or supply requirements.txt "
+            "for the worker's dependencies.",
+            config,
+        )
     dependencies = project.get("dependencies", [])
     if not isinstance(dependencies, list) or not all(
         isinstance(dep, str) for dep in dependencies
@@ -128,14 +182,35 @@ def _pyproject_requirements(project_root: Path) -> List[str]:
         raise BuildError(
             f"{config}: [project].dependencies must be an array of strings"
         )
+    requirements = []
     for dep in dependencies:
         try:
-            Requirement(dep)
+            parsed = Requirement(dep)
         except InvalidRequirement as exc:
             raise BuildError(
                 f"{config}: invalid [project].dependencies entry {dep!r}: {exc}"
             ) from exc
-    return dependencies
+        if canonicalize_name(parsed.name) == "runpod":
+            log.debug(
+                "%s: omitting runpod from project dependencies because the "
+                "worker SDK is supplied by the client or RUNPOD_PACKAGE_SPEC",
+                config,
+            )
+            continue
+        try:
+            source = _pyproject_source_override(document, parsed)
+        except (AttributeError, TypeError) as exc:
+            raise BuildError(
+                f"{config}: invalid uv or Poetry source configuration"
+            ) from exc
+        if source:
+            raise BuildError(
+                f"{config}: dependency {parsed.name!r} uses {source}, which worker "
+                "vendoring does not support. Remove that source override and use "
+                "a PEP 508 direct reference in [project].dependencies."
+            )
+        requirements.append(dep)
+    return requirements
 
 
 def collect_requirements(project_root: Path, app) -> List[str]:
@@ -737,7 +812,9 @@ def vendor(
 
 def _cpu_requirements_closure(project_root: Path, resources, env_dir: Path) -> set:
     """installed distributions the cpu resources' requirements pull in."""
-    roots = _requirements_txt(project_root) + _pyproject_requirements(project_root)
+    roots = _requirements_txt(project_root) + _pyproject_requirements(
+        project_root, warn_dynamic=False
+    )
     roots += [
         dep for h in resources if not h.spec.gpu for dep in h.spec.dependencies or []
     ]
