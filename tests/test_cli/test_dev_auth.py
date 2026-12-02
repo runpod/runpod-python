@@ -52,7 +52,7 @@ def test_missing_credentials_explain_how_to_log_in(project, monkeypatch, once, k
     result = CliRunner().invoke(cli, args)
 
     assert result.exit_code == 1
-    assert "not logged in. run `rp login` to sign in" in result.output
+    assert "not logged in: run `rp login`" in result.output
     assert "RUNPOD_API_KEY" in result.output
     assert "No API key provided" not in result.output
     assert "rp flash login" not in result.output
@@ -67,9 +67,16 @@ def test_rejected_credentials_keep_the_authentication_error(project, monkeypatch
         new=AsyncMock(side_effect=AuthenticationError(message)),
     ):
         result = CliRunner().invoke(cli, ["flash", "dev", "--once", str(project)])
+        chained = CliRunner().invoke(
+            cli, ["flash", "dev", "--once", str(project)], standalone_mode=False
+        )
 
     assert result.exit_code == 1
-    assert f"Error: {message}" in result.output
+    assert "Error: the runpod api rejected the api key (401)" in result.output
+    assert "run `rp login` again" in result.output
+    assert "RUNPOD_API_KEY or ~/.runpod/config.toml" in result.output
+    assert isinstance(chained.exception.__cause__, AuthenticationError)
+    assert str(chained.exception.__cause__) == message
     assert "not logged in" not in result.output
     assert "test-key-not-a-real-credential" not in result.output
 
@@ -84,3 +91,45 @@ def test_non_authentication_errors_keep_the_original_diagnostic(project):
     assert result.exit_code == 1
     assert "Error: service unavailable" in result.output
     assert "not logged in" not in result.output
+
+
+@pytest.mark.parametrize("key", [None, "", "test-key-not-a-real-credential"])
+def test_refresh_authentication_errors_use_current_credentials(
+    project, monkeypatch, key
+):
+    monkeypatch.setattr(runpod, "api_key", "test-key-before-refresh")
+    message = "Unauthorized request, please check your API key."
+
+    async def fail_refresh(apps):
+        monkeypatch.setattr(runpod, "api_key", key)
+        raise AuthenticationError(message)
+
+    with (
+        patch("runpod.apps.dev.DevSession.start", new_callable=AsyncMock) as start,
+        patch("runpod.apps.dev.DevSession.stop", new_callable=AsyncMock) as stop,
+        patch(
+            "runpod.apps.dev.DevSession.refresh",
+            new=AsyncMock(side_effect=fail_refresh),
+        ) as refresh,
+        patch("runpod.apps.watch.FileWatcher") as watcher,
+    ):
+        watcher.return_value.changed.side_effect = [
+            True,
+            AssertionError("unexpected reload"),
+        ]
+        result = CliRunner().invoke(cli, ["flash", "dev", str(project)])
+
+    start.assert_awaited_once()
+    refresh.assert_awaited_once()
+    stop.assert_awaited_once()
+    assert result.exit_code == 1
+    if key:
+        assert "Error: the runpod api rejected the api key (401)" in result.output
+        assert "run `rp login` again" in result.output
+        assert "RUNPOD_API_KEY or ~/.runpod/config.toml" in result.output
+        assert "not logged in" not in result.output
+    else:
+        assert "not logged in: run `rp login`" in result.output
+        assert "RUNPOD_API_KEY" in result.output
+    assert "test-key" not in result.output
+    assert "Traceback" not in result.output

@@ -5,6 +5,7 @@ from typing import Any, Dict, Optional
 
 import aiohttp
 
+from ...error import NOT_LOGGED_IN
 from ...user_agent import APPS_USER_AGENT
 from .http import raise_for_status
 
@@ -48,9 +49,7 @@ def api_key() -> str:
 
         key = runpod.api_key
     if not key:
-        raise RuntimeError(
-            "no api key configured. run `rp login` or set RUNPOD_API_KEY."
-        )
+        raise RuntimeError(NOT_LOGGED_IN)
     return key
 
 

@@ -6,6 +6,19 @@ This file contains the error classes for the runpod package.
 
 from typing import Optional
 
+NOT_LOGGED_IN = "not logged in: run `rp login` or set RUNPOD_API_KEY"
+API_KEY_REJECTED = (
+    "the runpod api rejected the api key (401): run `rp login` again or check "
+    "RUNPOD_API_KEY or ~/.runpod/config.toml"
+)
+
+
+def auth_hint() -> str:
+    """recovery guidance for a failed request using the active api key."""
+    from runpod import api_key
+
+    return API_KEY_REJECTED if api_key else NOT_LOGGED_IN
+
 
 class RunPodError(Exception):
     """
