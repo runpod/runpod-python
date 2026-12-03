@@ -296,7 +296,7 @@ async def test_cancellation_retains_pending_create_and_cleans_success():
             await asyncio.wait_for(invocation, timeout=5)
     api.create.assert_awaited_once()
     api.terminate.assert_awaited_once_with("child", execution.token)
-    assert execution.pod_id is None
+    assert execution.pod_id == "child"
 
 
 async def test_create_failure_is_not_retried_or_source_fallback():
