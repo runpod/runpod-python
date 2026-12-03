@@ -56,13 +56,10 @@ class JobNotFound(AppHTTPError):
 
 
 class ScheduleNotSupported(AppError):
-    """@schedule requires backend support that is not yet available."""
+    """recurring schedules require backend support that is not available."""
 
     def __init__(self) -> None:
-        super().__init__(
-            "recurring schedules are not yet supported by the runpod api. "
-            "the @schedule decorator records intent but cannot be deployed."
-        )
+        super().__init__("recurring schedules are not supported by the runpod api.")
 
 
 class InvalidResourceError(AppError):

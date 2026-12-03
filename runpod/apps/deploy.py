@@ -30,7 +30,6 @@ from .errors import (
     ScheduleNotSupported,
 )
 from .discovery import resolve_project, validate_apps
-from .schedule import SCHEDULES_ENABLED
 from .shim import runtime_launcher
 from .source import iter_source_files
 from .spec import ResourceKind
@@ -143,7 +142,7 @@ def build_manifest(
 
     for handle in app.resources.values():
         spec = handle.spec
-        if spec.schedule and not SCHEDULES_ENABLED:
+        if spec.schedule:
             raise ScheduleNotSupported()
 
         if spec.kind in (ResourceKind.QUEUE, ResourceKind.API) and len(spec.name) < 3:

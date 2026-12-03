@@ -1,5 +1,6 @@
 """tests for the App registry and decorators."""
 
+import importlib
 from unittest.mock import patch
 
 import pytest
@@ -264,26 +265,45 @@ def test_api_reserved_path_rejected():
         post("/execute")
 
 
-def test_schedule_below_app_decorator():
+@pytest.mark.parametrize("namespace", [runpod, runpod.apps])
+def test_schedule_not_exported(namespace):
+    assert "schedule" not in namespace.__all__
+    assert not hasattr(namespace, "schedule")
+    with pytest.raises(AttributeError) as exc:
+        namespace.schedule
+    assert str(exc.value) == (
+        "recurring schedules are not supported by the runpod api. "
+        "use an external scheduler to invoke a deployed queue function with .spawn()."
+    )
+    with pytest.raises(ImportError, match="schedule"):
+        exec(f"from {namespace.__name__} import schedule", {})
+
+
+@pytest.mark.parametrize("namespace", [runpod, runpod.apps])
+def test_unknown_attribute(namespace):
+    with pytest.raises(AttributeError) as exc:
+        namespace.unknown_attribute
+    assert str(exc.value) == (
+        f"module '{namespace.__name__}' has no attribute 'unknown_attribute'"
+    )
+
+
+def test_schedule_module_not_importable():
+    with pytest.raises(ModuleNotFoundError, match="runpod.apps.schedule"):
+        importlib.import_module("runpod.apps.schedule")
+
+
+@pytest.mark.parametrize("decorator", ["queue", "task"])
+def test_function_schedule_attribute_is_not_adopted(decorator):
     app = App("a")
 
-    @app.task(name="cron")
-    @runpod.schedule(cron="0 * * * *")
-    async def cron():
-        pass
+    def scheduled():
+        return "ok"
 
-    assert cron.spec.schedule == "0 * * * *"
+    scheduled.__runpod_schedule__ = "0 * * * *"
+    handle = getattr(app, decorator)()(scheduled)
 
-
-def test_schedule_above_app_decorator():
-    app = App("a")
-
-    @runpod.schedule(cron="*/5 * * * *")
-    @app.task(name="cron")
-    async def cron():
-        pass
-
-    assert cron.spec.schedule == "*/5 * * * *"
+    assert handle.spec.schedule is None
 
 
 def test_handle_direct_call_raises():
