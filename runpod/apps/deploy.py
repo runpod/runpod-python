@@ -554,6 +554,8 @@ async def reconcile_endpoints(
         rollback_errors = []
         rollback_progress = []
         rollback_action = "start cleanup"
+        # The handler unbinds `exc` on exit; the closure reads a stable name.
+        failure = exc
 
         async def rollback():
             nonlocal rollback_action
@@ -619,7 +621,7 @@ async def reconcile_endpoints(
                     elif (
                         matches
                         or isinstance(
-                            exc,
+                            failure,
                             (
                                 aiohttp.ClientError,
                                 OSError,
@@ -629,9 +631,9 @@ async def reconcile_endpoints(
                             ),
                         )
                         or (
-                            isinstance(exc, QueryError)
+                            isinstance(failure, QueryError)
                             and (
-                                exc.status_code == 408 or (exc.status_code or 0) >= 500
+                                failure.status_code == 408 or (failure.status_code or 0) >= 500
                             )
                         )
                     ):
