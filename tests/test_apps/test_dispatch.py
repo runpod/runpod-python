@@ -438,7 +438,7 @@ class TestSyncBridge:
     @pytest.mark.timeout(5)
     def test_propagates_operation_timeout(self):
         async def fail():
-            raise asyncio.TimeoutError("operation deadline")
+            raise TimeoutError("operation deadline")
 
         with pytest.raises(asyncio.TimeoutError):
             block(fail())

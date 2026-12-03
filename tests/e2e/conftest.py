@@ -6,8 +6,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import runpod
 
+import runpod
 from tests.e2e.e2e_provisioner import load_test_cases, provision_endpoints
 
 log = logging.getLogger(__name__)

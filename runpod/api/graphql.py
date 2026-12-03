@@ -4,7 +4,7 @@ Runpod | API Wrapper | GraphQL
 
 import json
 import os
-from typing import Any, Dict, Optional
+from typing import Any
 
 import requests
 
@@ -19,7 +19,7 @@ def _graphql_url() -> str:
     return f"{api_url_base}/graphql"
 
 
-def _resolve_api_key(api_key: Optional[str]) -> str:
+def _resolve_api_key(api_key: str | None) -> str:
     from runpod import api_key as global_api_key  # pylint: disable=import-outside-toplevel, cyclic-import
 
     effective_api_key = api_key or global_api_key
@@ -28,7 +28,7 @@ def _resolve_api_key(api_key: Optional[str]) -> str:
     return effective_api_key
 
 
-def _build_headers(api_key: Optional[str]) -> Dict[str, str]:
+def _build_headers(api_key: str | None) -> dict[str, str]:
     headers = {
         "Content-Type": "application/json",
         "User-Agent": USER_AGENT,
@@ -38,14 +38,14 @@ def _build_headers(api_key: Optional[str]) -> Dict[str, str]:
     return headers
 
 
-def _build_payload(query: str, variables: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    payload: Dict[str, Any] = {"query": query}
+def _build_payload(query: str, variables: dict[str, Any] | None) -> dict[str, Any]:
+    payload: dict[str, Any] = {"query": query}
     if variables:
         payload["variables"] = variables
     return payload
 
 
-def _check_response(response_json: Dict[str, Any], query: str) -> Dict[str, Any]:
+def _check_response(response_json: dict[str, Any], query: str) -> dict[str, Any]:
     if "errors" in response_json:
         raise error.QueryError(response_json["errors"][0]["message"], query)
     return response_json
@@ -53,9 +53,9 @@ def _check_response(response_json: Dict[str, Any], query: str) -> Dict[str, Any]
 
 def run_graphql_query(
     query: str,
-    api_key: Optional[str] = None,
-    variables: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    api_key: str | None = None,
+    variables: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """
     Run a GraphQL query with optional API key override.
 
@@ -83,12 +83,12 @@ def run_graphql_query(
 
 async def run_graphql_query_async(
     query: str,
-    api_key: Optional[str] = None,
-    variables: Optional[Dict[str, Any]] = None,
+    api_key: str | None = None,
+    variables: dict[str, Any] | None = None,
     timeout: float = 60.0,
     anonymous: bool = False,
-    headers: Optional[Dict[str, str]] = None,
-) -> Dict[str, Any]:
+    headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """
     Async variant of run_graphql_query, sharing the same url, headers,
     auth resolution, and error handling.

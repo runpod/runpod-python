@@ -16,8 +16,9 @@ no persistent local state.
 
 import os
 import sys
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
+from typing import Any
 
 from .context import Context, current_context
 from .errors import EndpointNotFound, InvalidResourceError
@@ -33,10 +34,10 @@ from .volume import Volume
 
 DEFAULT_ENV = "default"
 
-_REGISTRY: List["App"] = []
+_REGISTRY: list["App"] = []
 
 
-def get_registered_apps() -> List["App"]:
+def get_registered_apps() -> list["App"]:
     """all App instances created in this process."""
     return list(_REGISTRY)
 
@@ -46,7 +47,7 @@ def _clear_registry() -> None:
     _REGISTRY.clear()
 
 
-def _restore_registry(apps: List["App"]) -> None:
+def _restore_registry(apps: list["App"]) -> None:
     """restore the registry from a discovery snapshot."""
     _REGISTRY[:] = apps
 
@@ -60,16 +61,16 @@ class App:
         self.name = name
         self.env = env
         self._source_file = Path(sys._getframe(1).f_code.co_filename).resolve()
-        self._resources: Dict[str, Union[FunctionHandle, ApiHandle]] = {}
-        self._dev_events: Optional[object] = None
-        self._dev_targets: Dict[str, InvocationTarget] = {}
+        self._resources: dict[str, FunctionHandle | ApiHandle] = {}
+        self._dev_events: object | None = None
+        self._dev_targets: dict[str, InvocationTarget] = {}
         _REGISTRY.append(self)
 
     @property
-    def resources(self) -> Dict[str, Union[FunctionHandle, ApiHandle]]:
+    def resources(self) -> dict[str, FunctionHandle | ApiHandle]:
         return dict(self._resources)
 
-    def _register(self, name: str, handle: Union[FunctionHandle, ApiHandle]) -> None:
+    def _register(self, name: str, handle: FunctionHandle | ApiHandle) -> None:
         if name in self._resources:
             raise InvalidResourceError(
                 f"duplicate resource name '{name}' in app '{self.name}'"
@@ -79,28 +80,28 @@ class App:
     def queue(
         self,
         *,
-        name: Optional[str] = None,
-        gpu: Optional[Union[GpuLike, List[GpuLike]]] = None,
-        cpu: Optional[Union[str, List[str]]] = None,
+        name: str | None = None,
+        gpu: GpuLike | list[GpuLike] | None = None,
+        cpu: str | list[str] | None = None,
         gpu_count: int = 1,
-        workers: Union[int, Tuple[int, int], None] = None,
+        workers: int | tuple[int, int] | None = None,
         idle_timeout: int = 60,
-        dependencies: Optional[List[str]] = None,
-        system_dependencies: Optional[List[str]] = None,
-        mounts: Optional[Mapping[str, Volume]] = None,
-        env: Optional[Dict[str, Any]] = None,
-        datacenter: Optional[Union[str, List[str]]] = None,
-        image: Optional[str] = None,
-        registry_auth: Optional[str] = None,
-        model: Optional[Any] = None,
+        dependencies: list[str] | None = None,
+        system_dependencies: list[str] | None = None,
+        mounts: Mapping[str, Volume] | None = None,
+        env: dict[str, Any] | None = None,
+        datacenter: str | list[str] | None = None,
+        image: str | None = None,
+        registry_auth: str | None = None,
+        model: Any | None = None,
         max_concurrency: int = 1,
         execution_timeout_ms: int = 0,
         flashboot: bool = True,
-        scaler_type: Optional[str] = None,
+        scaler_type: str | None = None,
         scaler_value: int = DEFAULT_SCALER_VALUE,
-        min_cuda_version: Optional[str] = None,
+        min_cuda_version: str | None = None,
         accelerate_downloads: bool = True,
-        container_disk_gb: Optional[int] = None,
+        container_disk_gb: int | None = None,
     ) -> Callable[[Callable], FunctionHandle]:
         """declare a queue-based serverless endpoint from a function.
 
@@ -143,20 +144,20 @@ class App:
     def task(
         self,
         *,
-        name: Optional[str] = None,
-        gpu: Optional[Union[GpuLike, List[GpuLike]]] = None,
-        cpu: Optional[Union[str, List[str]]] = None,
+        name: str | None = None,
+        gpu: GpuLike | list[GpuLike] | None = None,
+        cpu: str | list[str] | None = None,
         gpu_count: int = 1,
-        dependencies: Optional[List[str]] = None,
-        system_dependencies: Optional[List[str]] = None,
-        mounts: Optional[Mapping[str, Volume]] = None,
-        env: Optional[Dict[str, Any]] = None,
-        image: Optional[str] = None,
-        registry_auth: Optional[str] = None,
-        datacenter: Optional[Union[str, List[str]]] = None,
-        min_cuda_version: Optional[str] = None,
+        dependencies: list[str] | None = None,
+        system_dependencies: list[str] | None = None,
+        mounts: Mapping[str, Volume] | None = None,
+        env: dict[str, Any] | None = None,
+        image: str | None = None,
+        registry_auth: str | None = None,
+        datacenter: str | list[str] | None = None,
+        min_cuda_version: str | None = None,
         accelerate_downloads: bool = True,
-        container_disk_gb: Optional[int] = None,
+        container_disk_gb: int | None = None,
     ) -> Callable[[Callable], FunctionHandle]:
         """declare ephemeral pod compute from a function.
 
@@ -194,27 +195,27 @@ class App:
     def api(
         self,
         *,
-        name: Optional[str] = None,
-        gpu: Optional[Union[GpuLike, List[GpuLike]]] = None,
-        cpu: Optional[Union[str, List[str]]] = None,
+        name: str | None = None,
+        gpu: GpuLike | list[GpuLike] | None = None,
+        cpu: str | list[str] | None = None,
         gpu_count: int = 1,
-        workers: Union[int, Tuple[int, int], None] = None,
+        workers: int | tuple[int, int] | None = None,
         idle_timeout: int = 60,
-        dependencies: Optional[List[str]] = None,
-        system_dependencies: Optional[List[str]] = None,
-        mounts: Optional[Mapping[str, Volume]] = None,
-        env: Optional[Dict[str, Any]] = None,
-        datacenter: Optional[Union[str, List[str]]] = None,
-        image: Optional[str] = None,
-        registry_auth: Optional[str] = None,
-        model: Optional[Any] = None,
+        dependencies: list[str] | None = None,
+        system_dependencies: list[str] | None = None,
+        mounts: Mapping[str, Volume] | None = None,
+        env: dict[str, Any] | None = None,
+        datacenter: str | list[str] | None = None,
+        image: str | None = None,
+        registry_auth: str | None = None,
+        model: Any | None = None,
         execution_timeout_ms: int = 0,
         flashboot: bool = True,
-        scaler_type: Optional[str] = None,
+        scaler_type: str | None = None,
         scaler_value: int = DEFAULT_SCALER_VALUE,
-        min_cuda_version: Optional[str] = None,
+        min_cuda_version: str | None = None,
         accelerate_downloads: bool = True,
-        container_disk_gb: Optional[int] = None,
+        container_disk_gb: int | None = None,
     ) -> Callable[[Any], ApiHandle]:
         """declare a load-balanced serverless endpoint.
 

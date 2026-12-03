@@ -15,7 +15,7 @@ import os as _os
 import secrets
 import sys
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import aiohttp
 
@@ -99,7 +99,7 @@ def _runtime_command() -> str:
     return runtime_launcher("task")
 
 
-def _device_names(gpu: Optional[List[str]]) -> List[str]:
+def _device_names(gpu: list[str] | None) -> list[str]:
     """pods take exact device names, not pool ids; expand pool ids
     (e.g. ADA_24 -> NVIDIA GeForce RTX 4090) and pass device names
     through. no gpu constraint means any device, which the pod api
@@ -108,7 +108,7 @@ def _device_names(gpu: Optional[List[str]]) -> List[str]:
 
     if not gpu or GpuGroup.ANY.value in gpu:
         return sorted({t.value for types in POOLS_TO_TYPES.values() for t in types})
-    names: List[str] = []
+    names: list[str] = []
     for entry in gpu:
         try:
             names.extend(GpuGroup(entry).device_names() or [entry])
@@ -121,7 +121,7 @@ def _proxy_url(pod_id: str) -> str:
     return proxy_url(pod_id, TASK_PORT)
 
 
-def _pod_input(spec: ResourceSpec, token: str, task_name: str) -> Dict[str, Any]:
+def _pod_input(spec: ResourceSpec, token: str, task_name: str) -> dict[str, Any]:
     """build the pod deploy input for one task execution.
 
     runtime images have the runner baked in; custom images install and
@@ -139,7 +139,7 @@ def _pod_input(spec: ResourceSpec, token: str, task_name: str) -> Dict[str, Any]
 
     from .images import image_for_spec, local_python_version
 
-    pod: Dict[str, Any] = {
+    pod: dict[str, Any] = {
         "name": f"task-{task_name}-{secrets.token_hex(4)}",
         "imageName": image_for_spec(spec, python_version=local_python_version()),
         "ports": f"{TASK_PORT}/http",
@@ -190,12 +190,12 @@ class _TaskTransport:
     def __init__(self, api):
         self.api = api
         self.token = secrets.token_urlsafe(32)
-        self.pod_id: Optional[str] = None
+        self.pod_id: str | None = None
         self._terminated = False
-        self._deployment: Optional[asyncio.Task] = None
+        self._deployment: asyncio.Task | None = None
 
     @property
-    def _headers(self) -> Dict[str, str]:
+    def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.token}", "User-Agent": APPS_USER_AGENT}
 
     async def wait_ready(self, timeout: float = READY_TIMEOUT) -> None:
@@ -212,7 +212,7 @@ class _TaskTransport:
                     ) as resp:
                         if resp.status == 200:
                             return
-                except (aiohttp.ClientError, asyncio.TimeoutError):
+                except (TimeoutError, aiohttp.ClientError):
                     # pod not reachable yet; the surrounding deadline
                     # decides when to stop trying
                     pass
@@ -222,8 +222,8 @@ class _TaskTransport:
         )
 
     async def execute(
-        self, request: Dict[str, Any], timeout: Optional[float]
-    ) -> Dict[str, Any]:
+        self, request: dict[str, Any], timeout: float | None
+    ) -> dict[str, Any]:
         """run to completion: submit, then poll for the result.
 
         the pod proxy caps how long a single request can stay open
@@ -242,7 +242,7 @@ class _TaskTransport:
                 return response
             await asyncio.sleep(RESULT_POLL_INTERVAL)
 
-    async def submit(self, request: Dict[str, Any]) -> None:
+    async def submit(self, request: dict[str, Any]) -> None:
         """start in the background via /submit.
 
         the proxy answers 404 for pods an edge node has not learned
@@ -255,7 +255,7 @@ class _TaskTransport:
     async def set_timeout(self, timeout: float) -> None:
         await self._post("/timeout", {"timeout": timeout})
 
-    async def _post(self, path: str, request: Dict[str, Any]) -> None:
+    async def _post(self, path: str, request: dict[str, Any]) -> None:
         from .serialization import require_json_value
 
         timeout = request.get("timeout")
@@ -287,7 +287,7 @@ class _TaskTransport:
                             )
                     return
 
-    async def poll_result(self) -> Optional[Dict[str, Any]]:
+    async def poll_result(self) -> dict[str, Any] | None:
         """fetch /result; returns the response dict once DONE, else None.
 
         the proxy answers 404 for pods an edge node has not learned
@@ -297,7 +297,7 @@ class _TaskTransport:
         """
         url = f"{_proxy_url(self.pod_id)}/result"
         attempts = 6
-        data: Dict[str, Any] = {}
+        data: dict[str, Any] = {}
         async with aiohttp.ClientSession() as session:
             for attempt in range(attempts):
                 async with session.get(
@@ -370,9 +370,9 @@ class TaskExecution(_TaskTransport):
     def __init__(
         self,
         spec: ResourceSpec,
-        api: Optional[AppsApiClient] = None,
+        api: AppsApiClient | None = None,
         *,
-        specs: Optional[List[ResourceSpec]] = None,
+        specs: list[ResourceSpec] | None = None,
     ):
         self.spec = spec
         self.specs = specs if specs is not None else [spec]
@@ -390,12 +390,12 @@ class TaskExecution(_TaskTransport):
         self._deployment = asyncio.create_task(self._deploy_and_record(pod))
         await asyncio.shield(self._deployment)
 
-    async def _deploy_and_record(self, pod: Dict[str, Any]) -> None:
+    async def _deploy_and_record(self, pod: dict[str, Any]) -> None:
         result = await self._deploy_pod(pod)
         self.pod_id = result["id"]
         log.info("task pod %s deployed for %s", self.pod_id, self.spec.name)
 
-    async def _deploy_pod(self, pod: Dict[str, Any]) -> Dict[str, Any]:
+    async def _deploy_pod(self, pod: dict[str, Any]) -> dict[str, Any]:
         from ..error import QueryError
 
         try:
@@ -420,7 +420,7 @@ class TaskExecution(_TaskTransport):
                     raise
         raise capacity_error
 
-    async def _attach_mounts(self, pod: Dict[str, Any]) -> Dict[str, Any]:
+    async def _attach_mounts(self, pod: dict[str, Any]) -> dict[str, Any]:
         """resolve storage mounts and apply their placement constraints."""
         from .volume import VolumeResolver, attach_pod_mounts
 
@@ -466,7 +466,7 @@ class DeployedTaskExecution(_TaskTransport):
         await self.api.terminate(self.pod_id, self.token)
 
 
-def unwrap_task_response(response: Dict[str, Any]) -> Any:
+def unwrap_task_response(response: dict[str, Any]) -> Any:
     """extract the function result from a runner response."""
     from .serialization import require_json_value, unwrap_function_response
 
@@ -498,10 +498,10 @@ class TaskJob:
         self.cancel = Invoker(self._cancel_async)
 
     @property
-    def pod_id(self) -> Optional[str]:
+    def pod_id(self) -> str | None:
         return self._execution.pod_id
 
-    async def _wait_async(self, timeout: Optional[float] = None) -> Any:
+    async def _wait_async(self, timeout: float | None = None) -> Any:
         """wait for the result, terminating the pod on every exit."""
         try:
             deadline = time.monotonic() + timeout if timeout is not None else None

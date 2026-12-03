@@ -5,6 +5,7 @@ The heartbeat is responsible for sending periodic pings to the Runpod server.
 
 import os
 import time
+
 import requests
 from urllib3.util.retry import Retry
 

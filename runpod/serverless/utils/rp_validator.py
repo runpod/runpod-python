@@ -6,7 +6,7 @@ Provides a function to validate the input to the model.
 # pylint: disable=too-many-branches
 
 import json
-from typing import Any, Dict, List, Union
+from typing import Any
 
 # Error messages
 UNEXPECTED_INPUT_ERROR = "Unexpected input. {} is not a valid input option."
@@ -18,7 +18,7 @@ CONSTRAINTS_ERROR = "{} does not meet the constraints."
 SCHEMA_ERROR = "Schema error, {} is not a dictionary."
 
 
-def _add_error(error_list: List[str], message: str) -> None:
+def _add_error(error_list: list[str], message: str) -> None:
     error_list.append(message)
 
 
@@ -88,8 +88,8 @@ def _validate_input_against_schema(schema, validated_input, error_list):
 
 
 def validate(
-    raw_input: Dict[str, Any], schema: Dict[str, Any]
-) -> Dict[str, Union[Dict[str, Any], List[str]]]:
+    raw_input: dict[str, Any], schema: dict[str, Any]
+) -> dict[str, dict[str, Any] | list[str]]:
     """
     Validates the input.
     Checks to see if the provided inputs match the expected types.

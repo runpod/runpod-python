@@ -11,7 +11,6 @@ version).
 
 import os
 import sys
-from typing import Optional
 
 from .spec import ResourceKind, ResourceSpec
 
@@ -57,7 +56,7 @@ def runtime_image(
     kind: ResourceKind,
     *,
     gpu: bool,
-    python_version: Optional[str] = None,
+    python_version: str | None = None,
 ) -> str:
     """the builtin runtime image for a resource shape."""
     version = python_version or DEFAULT_PYTHON_VERSION
@@ -70,7 +69,7 @@ def runtime_image(
     return f"{repo}:py{version}-{runtime_tag()}"
 
 
-def image_for_spec(spec: ResourceSpec, *, python_version: Optional[str] = None) -> str:
+def image_for_spec(spec: ResourceSpec, *, python_version: str | None = None) -> str:
     """the image a resource runs on: its custom image or the builtin."""
     if spec.image:
         return spec.image

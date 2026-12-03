@@ -81,7 +81,7 @@ async def test_cold_start_under_threshold():
             proc.send_signal(signal.SIGINT)
             try:
                 await asyncio.wait_for(proc.wait(), timeout=30)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 proc.kill()
                 await proc.wait()
         os.unlink(log_file.name)

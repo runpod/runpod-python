@@ -1,6 +1,6 @@
 """Utility function for transforming HuggingFace repositories into model-cache paths"""
 
-import typing
+
 from runpod.serverless.modules.rp_logger import RunPodLogger
 
 log = RunPodLogger()
@@ -10,7 +10,7 @@ def resolve_model_cache_path_from_hugginface_repository(
     huggingface_repository: str,
     /,
     path_template: str = "/runpod/cache/{model}/{revision}",  # TODO: Should we just hardcode this?
-) -> typing.Union[str, None]:
+) -> str | None:
     """
     Resolves the model-cache path for a HuggingFace model based on its repository string.
 

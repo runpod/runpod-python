@@ -1,7 +1,7 @@
 """shared authentication and lightweight data-plane requests."""
 
 import os
-from typing import Any, Dict, Optional
+from typing import Any
 
 import aiohttp
 
@@ -10,7 +10,7 @@ from ...user_agent import APPS_USER_AGENT
 from .http import raise_for_status
 
 
-def runtime_headers() -> Optional[Dict[str, str]]:
+def runtime_headers() -> dict[str, str] | None:
     from ..context import deployed_identity
 
     if deployed_identity() is None:
@@ -59,7 +59,7 @@ def endpoint_url_base() -> str:
     return runpod.endpoint_url_base.rstrip("/")
 
 
-async def get_json(url: str, headers: Dict[str, str], timeout: float) -> Dict[str, Any]:
+async def get_json(url: str, headers: dict[str, str], timeout: float) -> dict[str, Any]:
     client_timeout = aiohttp.ClientTimeout(total=timeout)
     async with aiohttp.ClientSession(timeout=client_timeout) as session:
         async with session.get(

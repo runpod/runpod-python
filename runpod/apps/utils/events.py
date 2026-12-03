@@ -1,12 +1,12 @@
 """duck-typed event sink dispatch."""
 
 import logging
-from typing import Any, Optional
+from typing import Any
 
 log = logging.getLogger(__name__)
 
 
-def emit(sink: Optional[object], event: str, *args: Any) -> None:
+def emit(sink: object | None, event: str, *args: Any) -> None:
     """invoke the named handler on the sink if it exists.
 
     handler failures are swallowed and logged: a broken event

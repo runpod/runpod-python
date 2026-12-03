@@ -3,7 +3,6 @@
 network volume creation support is discovered from the datacenter catalog."""
 
 from enum import Enum
-from typing import List
 
 
 class DataCenter(str, Enum):
@@ -55,7 +54,7 @@ class DataCenter(str, Enum):
             ) from None
 
     @classmethod
-    def all(cls) -> List["DataCenter"]:
+    def all(cls) -> list["DataCenter"]:
         return list(cls)
 
     @classmethod
@@ -75,7 +74,7 @@ def datacenter_id(value: str) -> str:
         return value.strip()
 
 
-DEFAULT_DATACENTERS: List[DataCenter] = [
+DEFAULT_DATACENTERS: list[DataCenter] = [
     DataCenter.US_CA_2,
     DataCenter.US_IL_1,
     DataCenter.US_KS_2,
@@ -92,7 +91,7 @@ DEFAULT_DATACENTERS: List[DataCenter] = [
 
 # datacenters with high cpu serverless stock. storage support is checked
 # separately.
-CPU3_DATACENTERS: List[DataCenter] = [
+CPU3_DATACENTERS: list[DataCenter] = [
     DataCenter.EU_CZ_1,
     DataCenter.EU_RO_1,
     DataCenter.US_CA_2,
@@ -104,4 +103,4 @@ CPU3_DATACENTERS: List[DataCenter] = [
     DataCenter.US_NE_1,
     DataCenter.US_WA_1,
 ]
-CPU5_DATACENTERS: List[DataCenter] = [DataCenter.EU_RO_1]
+CPU5_DATACENTERS: list[DataCenter] = [DataCenter.EU_RO_1]

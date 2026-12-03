@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from runpod.api.queries.apps import QUERY_ENDPOINT_SNAPSHOT
 from runpod.api.mutations.apps import MUTATION_SAVE_ENDPOINT
+from runpod.api.queries.apps import QUERY_ENDPOINT_SNAPSHOT
 from runpod.apps import App
 from runpod.apps.api import AppsApiClient
 from runpod.apps.app import _clear_registry

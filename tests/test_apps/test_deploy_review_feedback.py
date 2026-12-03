@@ -1,6 +1,5 @@
 """cpu compatibility and deployment rollback safety."""
 
-import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -40,7 +39,7 @@ async def test_asyncio_timeout_recovers_created_endpoint():
     app = App("demo")
     app.queue(name="worker", cpu="cpu3c-1-2")(lambda: None)
     api = AsyncMock()
-    error = asyncio.TimeoutError("response lost")
+    error = TimeoutError("response lost")
     api.save_endpoint.side_effect = error
     api.get_environment_by_name.return_value = {
         "endpoints": [
