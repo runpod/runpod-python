@@ -30,6 +30,7 @@ from contextlib import closing
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar
 
+from . import error
 from .user_agent import USER_AGENT
 
 from ._volume_transfer_utils import (  # noqa: F401 - re-exported names
@@ -68,11 +69,8 @@ ACCESS_KEY_ENV = "RUNPOD_S3_ACCESS_KEY"
 SECRET_KEY_ENV = "RUNPOD_S3_SECRET_KEY"
 S3_KEYS_URL = "https://console.runpod.io/user/settings"
 S3_DOCS_URL = "https://docs.runpod.io/storage/s3-api"
-NOT_LOGGED_IN = "not logged in: run `rp login` or set RUNPOD_API_KEY"
-API_KEY_REJECTED = (
-    "the runpod api rejected the api key (401): run `rp login` again or check "
-    "RUNPOD_API_KEY or ~/.runpod/config.toml"
-)
+NOT_LOGGED_IN = error.NOT_LOGGED_IN
+API_KEY_REJECTED = error.API_KEY_REJECTED
 # error codes s3 gives for keys it does not accept
 _REJECTED_KEY_CODES = ("InvalidAccessKeyId", "SignatureDoesNotMatch", "AccessDenied")
 
@@ -846,7 +844,6 @@ class _Download:
 
 def _list_volumes(*, user_agent: str = USER_AGENT) -> List[Dict[str, Any]]:
     """every network volume of the account."""
-    from runpod import error  # pylint: disable=import-outside-toplevel
     from runpod.api.rest import (  # pylint: disable=import-outside-toplevel
         run_rest_paginated_request_async,
     )
@@ -859,11 +856,7 @@ def _list_volumes(*, user_agent: str = USER_AGENT) -> List[Dict[str, Any]]:
             )
         )
     except error.AuthenticationError as exc:
-        from runpod import api_key  # pylint: disable=import-outside-toplevel
-
-        if not api_key:
-            raise NetworkVolumeTransferError(NOT_LOGGED_IN) from exc
-        raise NetworkVolumeTransferError(API_KEY_REJECTED) from exc
+        raise NetworkVolumeTransferError(error.auth_hint()) from exc
 
 
 def _resolve_volume(reference: str, *, user_agent: str = USER_AGENT) -> Tuple[str, str]:

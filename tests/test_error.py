@@ -1,13 +1,31 @@
 """Unit tests for the error classes in the runpod.error module."""
 
 import unittest
+from unittest.mock import patch
 
 # Assuming the error classes are in a file named 'error.py'
-from runpod.error import AuthenticationError, QueryError, RunPodError
+from runpod.error import (
+    API_KEY_REJECTED,
+    NOT_LOGGED_IN,
+    AuthenticationError,
+    QueryError,
+    RunPodError,
+    auth_hint,
+)
 
 
 class TestErrorClasses(unittest.TestCase):
     """Unit tests for the error classes in the runpod.error module."""
+
+    def test_auth_hint_uses_current_credentials(self):
+        for key, expected in (
+            (None, NOT_LOGGED_IN),
+            ("", NOT_LOGGED_IN),
+            ("test-key-not-a-real-credential", API_KEY_REJECTED),
+            (None, NOT_LOGGED_IN),
+        ):
+            with self.subTest(key=key), patch("runpod.api_key", key):
+                self.assertEqual(auth_hint(), expected)
 
     def test_run_pod_error_with_message(self):
         """Test the RunPodError class with a message."""

@@ -18,7 +18,7 @@ from .utils.lookup import find_by_id_or_name
 log = logging.getLogger(__name__)
 
 DEFAULT_SIZE_GB = 50
-ENDPOINT_MOUNT_PATH = Path("/runpod-volume")
+ENDPOINT_MOUNT_PATH = PurePosixPath("/runpod-volume")
 
 
 class VolumeError(AppError):

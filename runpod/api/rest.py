@@ -244,6 +244,7 @@ def run_rest_request(
     user_agent: str = USER_AGENT,
 ) -> Optional[dict[str, Any]]:
     """send one REST request and close its connection pool."""
+    api_key = _resolve_api_key(api_key)
     with RESTClient(api_key) as client:
         return client.request(
             Route(method, path),
@@ -270,6 +271,7 @@ async def run_rest_request_async(
     session: Optional[aiohttp.ClientSession] = None,
 ) -> Optional[dict[str, Any]]:
     """send one REST request using an owned or borrowed connection pool."""
+    api_key = _resolve_api_key(api_key)
     async with AsyncRESTClient(api_key, session=session) as client:
         return await client.request(
             Route(method, path),
@@ -290,6 +292,7 @@ async def run_rest_paginated_request_async(
     user_agent: str = USER_AGENT,
 ) -> list[dict[str, Any]]:
     """read all cursor pages with one session and four transport attempts per page."""
+    api_key = _resolve_api_key(api_key)
     records = []
     params = {}
     seen_cursors = set()

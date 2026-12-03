@@ -342,6 +342,7 @@ def dev(target, once, entrypoint_selector):
     )
     from runpod.apps.utils.names import dev_endpoint_name
     from runpod.apps.watch import FileWatcher
+    from runpod.error import AuthenticationError, auth_hint
     from runpod.cli import console as ui
 
     logging.getLogger("runpod.apps").setLevel(logging.WARNING)
@@ -574,6 +575,8 @@ def dev(target, once, entrypoint_selector):
         sys.exit(asyncio.run(_session()))
     except (KeyboardInterrupt, EOFError, asyncio.CancelledError):
         ui.console.print()
+    except AuthenticationError as exc:
+        raise click.ClickException(auth_hint()) from exc
     except Exception as exc:  # noqa: BLE001 - surface engine errors cleanly
         raise click.ClickException(str(exc)) from exc
 
