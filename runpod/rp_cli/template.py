@@ -27,6 +27,8 @@ complete_template = completer(_choices)
 
 
 def _show(record, as_json):
+    if not record:
+        raise click.ClickException("template information is unavailable")
     if as_json:
         print_json(record)
         return
@@ -87,7 +89,10 @@ def template_list(source, search, as_json):
         rows = [
             row
             for row in rows
-            if any(term in row[key].casefold() for key in ("id", "name", "image"))
+            if any(
+                term in (row.get(key) or "").casefold()
+                for key in ("id", "name", "image")
+            )
         ]
     if as_json:
         print_json(rows)
@@ -227,6 +232,8 @@ def template_update(template_id, unset_env, clear_ports, as_json, **options):
             or options["volume_path"] is not None
         ):
             current = run_rest_request("GET", path)
+            if not current:
+                raise click.ClickException("template information is unavailable")
         body = _body(options, current, unset_env)
         if clear_ports:
             body["ports"] = []

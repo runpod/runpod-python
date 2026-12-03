@@ -32,6 +32,10 @@ _USER_KEYS = (
 
 
 def _money(value):
+    if value is not None and not isinstance(value, (int, float)):
+        raise click.ClickException(
+            "account balance response contains a non-numeric value"
+        )
     return f"${value:.2f}" if value is not None else None
 
 
@@ -52,7 +56,7 @@ _USER_FIELDS = [
 
 def _show_user(as_json, balance_only=False):
     with api_errors():
-        record = run_graphql_query(_USER_QUERY)["data"]["myself"]
+        record = (run_graphql_query(_USER_QUERY).get("data") or {}).get("myself")
     if not record:
         raise click.ClickException("account information is unavailable")
     keys = _BALANCE_KEYS if balance_only else _USER_KEYS

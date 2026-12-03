@@ -48,7 +48,10 @@ def datacenter():
 def list_datacenters(as_json):
     """List data centers and their GPU stock."""
     with api_errors():
-        rows = run_graphql_query(_DATACENTERS_QUERY)["data"]["dataCenters"] or []
+        data = run_graphql_query(_DATACENTERS_QUERY).get("data") or {}
+    if "dataCenters" not in data:
+        raise click.ClickException("data center information is unavailable")
+    rows = data["dataCenters"] or []
     if as_json:
         print_json(rows)
         return

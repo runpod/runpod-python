@@ -1,3 +1,5 @@
+"""tests for reusable template commands."""
+
 import json
 from unittest.mock import call, patch
 
@@ -68,6 +70,12 @@ def test_all_catalogs_deduplicate(listing):
     assert result.exit_code == 0, result.output
     assert json.loads(result.output) == [TEMPLATE]
     assert listing.call_count == 4
+    assert listing.call_args_list == [
+        call("/v2/templates", "templates"),
+        call("/v2/catalog/templates", "templates", {"source": "official"}),
+        call("/v2/catalog/templates", "templates", {"source": "verified"}),
+        call("/v2/catalog/templates", "templates", {"source": "community"}),
+    ]
 
 
 @pytest.mark.parametrize("term", ["TPL", "workER", "EXAMPLE"])
@@ -106,6 +114,10 @@ def test_list_pagination():
     assert result.exit_code == 0, result.output
     assert [row["id"] for row in json.loads(result.output)] == ["tpl1", "tpl2"]
     assert request.call_args == call("GET", "/v2/templates", params={"cursor": "next"})
+    assert request.call_args_list == [
+        call("GET", "/v2/templates", params={}),
+        call("GET", "/v2/templates", params={"cursor": "next"}),
+    ]
 
 
 def test_get_json_and_human_output(rest):
@@ -307,6 +319,22 @@ def test_registry_resolves_name(rest):
         result = invoke("update", "tpl1", "--registry", "private")
     assert result.exit_code == 0, result.output
     assert rest.call_args.kwargs["json"] == {"registry": "reg1"}
+
+
+def test_unknown_registry_does_not_mutate(rest):
+    with patch("runpod.rp_cli.options.list_all", return_value=[]):
+        result = invoke("update", "tpl1", "--registry", "missing")
+    assert result.exit_code == 1
+    assert "Error: unknown registry credential 'missing'" in result.output
+    rest.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["", " "])
+def test_empty_update_name_does_not_mutate(name, rest):
+    result = invoke("update", "tpl1", "--name", name)
+    assert result.exit_code == 2
+    assert "--name cannot be empty" in result.output
+    rest.assert_not_called()
 
 
 @pytest.mark.parametrize("args", [[], ["--port", "8000/http", "--clear-ports"]])
