@@ -189,6 +189,51 @@ def test_template_rejects_nonobject_response(record):
     assert "Error: template information is unavailable" in result.output
 
 
+@pytest.mark.parametrize(
+    "args", [["list"], ["list", "--json"], ["list", "--search", "worker"], ["get"]]
+)
+def test_template_list_and_picker_require_ids(args):
+    with (
+        patch(
+            "runpod.rp_cli.template.list_all",
+            return_value=[{"name": "worker", "image": "image"}],
+        ),
+        patch("runpod.rp_cli.template.pick") as pick,
+    ):
+        result = CliRunner().invoke(template, args)
+    assert result.exit_code == 1
+    assert "Error: template response is missing required fields" in result.output
+    pick.assert_not_called()
+
+
+@pytest.mark.parametrize("fields", [{}, {"name": None, "image": None}])
+def test_template_list_renders_missing_labels(fields):
+    with patch(
+        "runpod.rp_cli.template.list_all", return_value=[{"id": "tpl1", **fields}]
+    ):
+        result = CliRunner().invoke(template, ["list"])
+    assert result.exit_code == 0, result.output
+    assert "tpl1" in result.output
+    assert "-" in result.output
+
+
+@pytest.mark.parametrize("fields", [{}, {"name": None}])
+def test_template_picker_uses_id_for_missing_name(fields):
+    with (
+        patch(
+            "runpod.rp_cli.template.list_all", return_value=[{"id": "tpl1", **fields}]
+        ),
+        patch("runpod.rp_cli.template.pick", return_value="tpl1") as pick,
+        patch(
+            "runpod.rp_cli.template.run_rest_request",
+            return_value={"id": "tpl1", "name": "worker", "image": "image", "disk": 20},
+        ),
+    ):
+        result = CliRunner().invoke(template, ["get"])
+    assert result.exit_code == 0, result.output
+    pick.assert_called_once_with("template", [("tpl1", "tpl1")], "pass TEMPLATE_ID")
+
+
 def test_template_update_requires_current_record_before_merging():
     with patch("runpod.rp_cli.template.run_rest_request", return_value=None) as request:
         result = CliRunner().invoke(

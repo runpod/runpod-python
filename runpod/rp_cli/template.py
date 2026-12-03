@@ -7,7 +7,7 @@ from runpod.api.ctl_commands import _path_segment
 from runpod.api.rest import run_rest_request
 from runpod.rp_cli import console as ui
 from runpod.rp_cli.api import api_errors, list_all
-from runpod.rp_cli.options import container_fields
+from runpod.rp_cli.options import DEFAULT_MOUNT_PATH, container_fields
 from runpod.rp_cli.output import (
     completer,
     confirm,
@@ -19,18 +19,25 @@ from runpod.rp_cli.output import (
 )
 
 
+def _validate_record(record, required_fields):
+    if not isinstance(record, dict) or not record:
+        raise click.ClickException("template information is unavailable")
+    if any(key not in record for key in required_fields):
+        raise click.ClickException("template response is missing required fields")
+
+
 def _choices():
-    return [(row["id"], row["name"]) for row in list_all("/v2/templates", "templates")]
+    rows = list_all("/v2/templates", "templates")
+    for row in rows:
+        _validate_record(row, ("id",))
+    return [(row["id"], row.get("name") or row["id"]) for row in rows]
 
 
 complete_template = completer(_choices)
 
 
 def _show(record, as_json):
-    if not isinstance(record, dict) or not record:
-        raise click.ClickException("template information is unavailable")
-    if any(key not in record for key in ("id", "name", "image", "disk")):
-        raise click.ClickException("template response is missing required fields")
+    _validate_record(record, ("id", "name", "image", "disk"))
     if as_json:
         print_json(record)
         return
@@ -85,6 +92,8 @@ def template_list(source, search, as_json):
                 rows.extend(
                     list_all("/v2/catalog/templates", "templates", {"source": selected})
                 )
+    for row in rows:
+        _validate_record(row, ("id",))
     rows = list({row["id"]: row for row in rows}.values())
     if search:
         term = search.casefold()
@@ -103,8 +112,8 @@ def template_list(source, search, as_json):
         rows,
         [
             ("ID", lambda row: row["id"]),
-            ("NAME", lambda row: row["name"]),
-            ("IMAGE", lambda row: row["image"]),
+            ("NAME", lambda row: row.get("name")),
+            ("IMAGE", lambda row: row.get("image")),
             ("SERVERLESS", lambda row: row.get("serverless")),
             ("PUBLIC", lambda row: row.get("public")),
         ],
@@ -161,7 +170,7 @@ def _options(function):
         ),
         click.option(
             "--volume-path",
-            help="Persistent volume mount path. Defaults to /workspace on create.",
+            help=f"Persistent volume mount path. Defaults to {DEFAULT_MOUNT_PATH} on create.",
         ),
     ]
     for option in reversed(options):
@@ -185,7 +194,7 @@ def _body(options, current=None, unset_env=()):
         size = size if size is not None else mount.get("size")
         if size is None:
             raise click.UsageError("pass --volume-size when adding a persistent volume")
-        path = path if path is not None else mount.get("path", "/workspace")
+        path = path if path is not None else mount.get("path", DEFAULT_MOUNT_PATH)
         if not path.startswith("/"):
             raise click.UsageError("--volume-path must be an absolute container path")
         body["mounts"] = {"persistent": {"size": size, "path": path}}
