@@ -10,7 +10,7 @@ from runpod.api.rest import run_rest_request
 from runpod.cli.groups.pod.commands import sync_pods
 from runpod.rp_cli import compute
 from runpod.rp_cli.api import api_errors, list_all
-from runpod.rp_cli.options import container_fields
+from runpod.rp_cli.options import DEFAULT_MOUNT_PATH, container_fields
 from runpod.rp_cli.volume import _choices as volume_choices, _get_volume
 from runpod.rp_cli.output import (
     completer,
@@ -24,7 +24,6 @@ from runpod.rp_cli.output import (
 )
 
 STATUSES = ["PROVISIONING", "STARTING", "RUNNING", "EXITED", "ERROR", "TERMINATED"]
-DEFAULT_MOUNT_PATH = "/workspace"
 WAIT_TIMEOUT = 600
 WAIT_INTERVAL = 5
 

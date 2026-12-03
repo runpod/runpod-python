@@ -9,7 +9,7 @@ from click.testing import CliRunner
 
 from runpod import error
 from runpod.endpoint import runner
-from runpod.rp_cli import api as cli_api, compute, endpoint_config as config, output
+from runpod.rp_cli import compute, endpoint_config as config, output
 from runpod.rp_cli import endpoint as ep
 from runpod.rp_cli.main import cli
 
@@ -238,7 +238,7 @@ def api(monkeypatch):
     fake = FakeApi(routes)
     monkeypatch.setattr(ep, "run_rest_request", fake)
     monkeypatch.setattr(compute, "run_rest_request", fake)
-    monkeypatch.setattr(cli_api, "run_rest_request", fake)
+    monkeypatch.setattr("runpod.api.rest.run_rest_request", fake)
     monkeypatch.setattr("runpod.rp_cli.volume.run_rest_request", fake)
     monkeypatch.setattr(ep.time, "sleep", lambda seconds: None)
     return fake
