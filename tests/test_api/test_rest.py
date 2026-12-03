@@ -242,6 +242,14 @@ async def test_supplied_session_does_not_replay_mutations(rest_server, method):
 
 
 class TestCursorPagination:
+    @pytest.mark.parametrize("key", [None, ""])
+    async def test_missing_key_fails_before_session_creation(self, monkeypatch, key):
+        monkeypatch.setattr(runpod, "api_key", key)
+        with patch("aiohttp.ClientSession") as session:
+            with pytest.raises(AuthenticationError, match="No API key provided"):
+                await run_rest_paginated_request_async("/v2/items", "items")
+        session.assert_not_called()
+
     async def test_retries_current_page_with_backoff_and_one_session(self):
         first = {"id": "one"}
         second = {"id": "two"}
@@ -280,7 +288,9 @@ class TestCursorPagination:
             patch("runpod.api.rest.asyncio.sleep", new_callable=AsyncMock) as sleep,
         ):
             with pytest.raises(aiohttp.ClientError, match="down"):
-                await run_rest_paginated_request_async("/v2/items", "items")
+                await run_rest_paginated_request_async(
+                    "/v2/items", "items", api_key="key"
+                )
         assert rest.await_count == 4
         assert sleep.await_args_list == [call(1), call(2), call(4)]
         assert rest.await_args.kwargs["session"].closed
@@ -297,7 +307,9 @@ class TestCursorPagination:
         rest = AsyncMock(side_effect=failure)
         with patch("runpod.api.rest.run_rest_request_async", rest):
             with pytest.raises(type(failure)):
-                await run_rest_paginated_request_async("/v2/items", "items")
+                await run_rest_paginated_request_async(
+                    "/v2/items", "items", api_key="key"
+                )
         rest.assert_awaited_once()
         assert rest.await_args.kwargs["session"].closed
 
@@ -322,7 +334,9 @@ class TestCursorPagination:
         rest = AsyncMock(return_value=data)
         with patch("runpod.api.rest.run_rest_request_async", rest):
             with pytest.raises(QueryError, match="invalid items") as raised:
-                await run_rest_paginated_request_async("/v2/items", "items")
+                await run_rest_paginated_request_async(
+                    "/v2/items", "items", api_key="key"
+                )
         assert raised.value.query == "GET /v2/items"
         rest.assert_awaited_once()
         assert rest.await_args.kwargs["session"].closed
@@ -341,7 +355,9 @@ class TestCursorPagination:
         rest = AsyncMock(return_value={"items": [], "pagination": pagination})
         with patch("runpod.api.rest.run_rest_request_async", rest):
             with pytest.raises(QueryError, match="nextCursor"):
-                await run_rest_paginated_request_async("/v2/items", "items")
+                await run_rest_paginated_request_async(
+                    "/v2/items", "items", api_key="key"
+                )
         rest.assert_awaited_once()
 
     @pytest.mark.parametrize("cursors", [["a", "a"], ["a", "b", "a"]])
@@ -357,6 +373,8 @@ class TestCursorPagination:
         )
         with patch("runpod.api.rest.run_rest_request_async", rest):
             with pytest.raises(QueryError, match="repeated a cursor"):
-                await run_rest_paginated_request_async("/v2/items", "items")
+                await run_rest_paginated_request_async(
+                    "/v2/items", "items", api_key="key"
+                )
         assert rest.await_count == len(cursors)
         assert rest.await_args.kwargs["session"].closed
