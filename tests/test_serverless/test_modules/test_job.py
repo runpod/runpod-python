@@ -111,6 +111,44 @@ class TestJob(IsolatedAsyncioTestCase):
                 await rp_job.get_job(mock_session)
             self.assertEqual(str(context.exception), "Job has missing field(s): id or input.")
 
+    async def _get_job_returning(self, payload):
+        response = Mock(ClientResponse)
+        response.status = 200
+        response.content_type = "application/json"
+        response.content_length = 50
+        response.json = make_mocked_coro(return_value=payload)
+
+        with patch("aiohttp.ClientSession") as mock_session, patch(
+            "runpod.serverless.modules.rp_job.JOB_GET_URL", "http://mock.url"
+        ), patch("runpod.serverless.modules.rp_job.log") as mock_log:
+            mock_session.get.return_value.__aenter__.return_value = response
+            jobs = await rp_job.get_job(mock_session)
+        return jobs, mock_log
+
+    async def test_get_job_without_input_runs_with_empty_input(self):
+        """The job queue drops an empty input; the job must still run, not be lost."""
+        jobs, mock_log = await self._get_job_returning({"id": "job-1"})
+
+        self.assertEqual(jobs, [{"id": "job-1", "input": {}}])
+        mock_log.warn.assert_called_once()
+        self.assertEqual(mock_log.warn.call_args.args[1], "job-1")
+
+    async def test_get_job_batch_without_input_runs_with_empty_input(self):
+        jobs, mock_log = await self._get_job_returning(
+            [{"id": "job-1"}, {"id": "job-2", "input": {"x": 1}}]
+        )
+
+        self.assertEqual(
+            jobs, [{"id": "job-1", "input": {}}, {"id": "job-2", "input": {"x": 1}}]
+        )
+        mock_log.warn.assert_called_once()
+
+    async def test_get_job_with_empty_input_is_unchanged(self):
+        jobs, mock_log = await self._get_job_returning({"id": "job-1", "input": {}})
+
+        self.assertEqual(jobs, [{"id": "job-1", "input": {}}])
+        mock_log.warn.assert_not_called()
+
     async def test_get_job_invalid_content_type(self):
         """Tests the get_job function with an invalid content type."""
         response = Mock(ClientResponse)

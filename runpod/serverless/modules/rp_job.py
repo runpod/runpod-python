@@ -185,13 +185,26 @@ async def get_job(
 
         # legacy job-take API
         if isinstance(jobs, dict):
-            if "id" not in jobs or "input" not in jobs:
+            if "id" not in jobs:
                 raise Exception("Job has missing field(s): id or input.")
-            return [jobs]
+            return [_with_default_input(jobs)]
 
         # batch job-take API
         if isinstance(jobs, list):
-            return jobs
+            return [_with_default_input(job) for job in jobs]
+
+
+def _with_default_input(job: Any) -> Any:
+    """Give a job that arrived without an input an empty one.
+
+    The job queue omits an empty input object when it hands out a job, so a
+    job submitted with {} arrives with an id and no input key. Rejecting it
+    would leave the job unacknowledged until it times out and is retried.
+    """
+    if not isinstance(job, dict) or "id" not in job or "input" in job:
+        return job
+    log.warn("Job arrived without an input; running it with {}.", job["id"])
+    return {**job, "input": {}}
 
 
 async def handle_job(
