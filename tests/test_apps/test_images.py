@@ -75,9 +75,14 @@ class TestLocalPythonVersion:
     def test_supported_range_policy(self):
         # non-EOL cpython with torch wheels; update at EOL boundaries
         assert SUPPORTED_PYTHON_VERSIONS == (
-            "3.10",
             "3.11",
             "3.12",
             "3.13",
             "3.14",
         )
+
+    def test_eol_python_310_is_rejected(self):
+        # 3.10 reached EOL in 2026-10 and the SDK no longer installs on it,
+        # so a 3.10 worker image could not run the deployed code
+        with pytest.raises(ValueError, match="3.10"):
+            runtime_image(ResourceKind.QUEUE, gpu=True, python_version="3.10")
