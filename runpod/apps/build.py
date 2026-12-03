@@ -219,10 +219,10 @@ def _pyproject_requirements(
             location, global_source = source
             if global_source:
                 message = (
-                    f"global package source configuration affects dependency "
-                    f"{parsed.name!r}: {location}. This setting applies to all "
-                    "named project dependencies, and worker vendoring cannot "
-                    "honor it. Use PEP 508 direct references that do not rely "
+                    "global package source configuration affects dependency "
+                    f"{parsed.name!r}: {location}. Worker vendoring cannot honor "
+                    "this setting when resolving project dependencies by name. "
+                    "Use PEP 508 direct references that do not rely "
                     "on this global configuration."
                 )
             else:

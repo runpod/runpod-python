@@ -590,6 +590,50 @@ def test_global_source_error_identifies_the_project_wide_setting(
     assert str(exc.value).startswith(f"{config}: global package source configuration")
     assert "dependency 'pyfiglet'" in str(exc.value)
     assert location in str(exc.value)
-    assert "applies to all named project dependencies" in str(exc.value)
+    assert "when resolving project dependencies by name" in str(exc.value)
     assert "direct references" in str(exc.value)
     assert "example.com" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        '[[tool.uv.index]]\nurl = "https://example.com/simple"\ndefault = true\n',
+        '[[tool.poetry.source]]\nname = "internal"\npriority = "primary"\n',
+    ],
+)
+@pytest.mark.parametrize(
+    "requirements, excluded",
+    [
+        (["torch; sys_platform == 'linux'"], ["torch"]),
+        (
+            ["torch", "torchvision", "torchaudio", "triton"],
+            ["torch", "torchaudio", "torchvision", "triton"],
+        ),
+    ],
+)
+def test_gpu_only_image_dependencies_do_not_need_global_index_resolution(
+    tmp_path, monkeypatch, settings, requirements, excluded
+):
+    monkeypatch.delenv("RUNPOD_PACKAGE_SPEC", raising=False)
+    write_dependencies(tmp_path, requirements)
+    config = tmp_path / "pyproject.toml"
+    config.write_text(config.read_text() + settings)
+    app = App("gpu-only")
+
+    @app.queue(name="gpu", gpu="AMPERE_16")
+    def gpu():
+        pass
+
+    assert collect_requirements(tmp_path, app) == requirements
+    with (
+        patch("runpod.apps.build.vendor") as vendor,
+        patch("runpod.apps.build.sync_running_package"),
+    ):
+        result = build_environment(app, tmp_path, scratch_dir=tmp_path / "scratch")
+
+    vendor.assert_called_once()
+    assert all(
+        requirement not in vendor.call_args.args[1] for requirement in requirements
+    )
+    assert result.excluded == excluded
