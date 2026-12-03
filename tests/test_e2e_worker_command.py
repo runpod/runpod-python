@@ -1,5 +1,6 @@
 """Tests for the e2e worker start command built for the mock-worker image."""
 
+import ast
 import re
 import shlex
 import subprocess
@@ -28,12 +29,28 @@ def test_without_base_args_runs_default_handler():
     assert build_docker_args("", None) == "python -u /handler.py"
 
 
-def test_worker_python_matches_package_floor():
-    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
-    floor = re.fullmatch(r">=(\d+\.\d+)", pyproject["project"]["requires-python"])
+def _floor(spec: str) -> str:
+    floor = re.fullmatch(r">=(\d+\.\d+)", spec)
+    assert floor is not None, f"unexpected Python requirement: {spec!r}"
+    return floor.group(1)
 
-    assert floor is not None
-    assert WORKER_PYTHON == floor.group(1)
+
+def _setup_py_python_requires() -> str:
+    tree = ast.parse((REPO_ROOT / "setup.py").read_text())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.keyword) and node.arg == "python_requires":
+            return ast.literal_eval(node.value)
+    raise AssertionError("setup.py has no python_requires")
+
+
+def test_worker_python_matches_pyproject_floor():
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
+
+    assert WORKER_PYTHON == _floor(pyproject["project"]["requires-python"])
+
+
+def test_worker_python_matches_setup_py_floor():
+    assert WORKER_PYTHON == _floor(_setup_py_python_requires())
 
 
 def test_git_ref_script_is_valid_bash():
