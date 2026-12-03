@@ -78,6 +78,18 @@ class TestJob(IsolatedAsyncioTestCase):
             assert output == "OUTPUT"
             assert await job.output() == "OUTPUT"
 
+    async def test_output_with_timeout_reuses_completed_response(self):
+        """A completed poll supplies the output without another status request."""
+        session = AsyncMock()
+        response = AsyncMock()
+        response.json.return_value = {"status": "COMPLETED", "output": 42}
+        session.get.side_effect = [response, ConnectionError("status unavailable")]
+
+        job = Job("endpoint_id", "job_id", session, {})
+
+        assert await job.output(timeout=3) == 42
+        session.get.assert_awaited_once()
+
     async def test_output_timeout(self):
         """
         Tests Job.output with a timeout
@@ -102,6 +114,36 @@ class TestJob(IsolatedAsyncioTestCase):
 
             with self.assertRaises(TimeoutError):
                 await output_task
+
+    async def test_output_with_timeout_fetches_aggregate_when_stream_finishes(self):
+        """A stream that finishes during polling only supplies the status."""
+        poll_started = asyncio.Event()
+        stream_finished = asyncio.Event()
+        pending = AsyncMock()
+        streamed = AsyncMock()
+        completed = AsyncMock()
+
+        async def pending_status():
+            poll_started.set()
+            await stream_finished.wait()
+            return {"status": "IN_PROGRESS"}
+
+        pending.json.side_effect = pending_status
+        streamed.json.return_value = {"status": "COMPLETED", "stream": []}
+        completed.json.return_value = {"status": "COMPLETED", "output": 42}
+        session = AsyncMock()
+        session.get.side_effect = [pending, streamed, completed]
+        job = Job("endpoint_id", "job_id", session, {})
+
+        with patch("runpod.endpoint.asyncio.asyncio_runner.asyncio.sleep"):
+            output_task = asyncio.create_task(job.output(timeout=3))
+            await asyncio.wait_for(poll_started.wait(), timeout=3)
+            assert [chunk async for chunk in job.stream()] == []
+            stream_finished.set()
+            assert await output_task == 42
+
+        sources = [call.args[0].split("/")[-2] for call in session.get.await_args_list]
+        assert sources == ["status", "stream", "status"]
 
     async def test_stream(self):
         """
