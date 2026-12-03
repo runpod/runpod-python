@@ -10,6 +10,7 @@ from requests import ConnectionError
 
 from runpod import error
 from runpod.rp_cli.main import cli
+from runpod.user_agent import USER_AGENT
 
 TEMPLATE = {
     "id": "tpl1",
@@ -99,7 +100,7 @@ def test_list_empty(listing):
 
 
 def test_list_pagination():
-    with patch("runpod.rp_cli.api.run_rest_request") as request:
+    with patch("runpod.api.rest.run_rest_request") as request:
         request.side_effect = [
             {
                 "templates": [TEMPLATE],
@@ -113,10 +114,22 @@ def test_list_pagination():
         result = invoke("list", "--json")
     assert result.exit_code == 0, result.output
     assert [row["id"] for row in json.loads(result.output)] == ["tpl1", "tpl2"]
-    assert request.call_args == call("GET", "/v2/templates", params={"cursor": "next"})
+    assert request.call_args == call(
+        "GET",
+        "/v2/templates",
+        params={"cursor": "next"},
+        api_key=None,
+        user_agent=USER_AGENT,
+    )
     assert request.call_args_list == [
-        call("GET", "/v2/templates", params={}),
-        call("GET", "/v2/templates", params={"cursor": "next"}),
+        call("GET", "/v2/templates", params={}, api_key=None, user_agent=USER_AGENT),
+        call(
+            "GET",
+            "/v2/templates",
+            params={"cursor": "next"},
+            api_key=None,
+            user_agent=USER_AGENT,
+        ),
     ]
 
 

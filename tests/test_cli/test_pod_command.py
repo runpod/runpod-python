@@ -9,6 +9,7 @@ from click.testing import CliRunner
 from runpod import error
 from runpod.rp_cli import pod as pod_module
 from runpod.rp_cli.main import cli
+from runpod.user_agent import USER_AGENT
 
 GPUS = [
     {
@@ -160,7 +161,11 @@ class FakeApi:
             **(routes or {}),
         }
 
-    def __call__(self, method, path, params=None, json=None):
+    def __call__(
+        self, method, path, params=None, json=None, *, api_key=None, user_agent=USER_AGENT
+    ):
+        assert api_key is None
+        assert user_agent == USER_AGENT
         self.calls.append((method, path, params, json))
         response = self.routes[(method, path)]
         if isinstance(response, list):
@@ -193,7 +198,7 @@ def _invoke(args, api=None, gpus=GPUS, interactive=False, input=None):
     with (
         patch("runpod.rp_cli.pod.run_rest_request", api),
         patch("runpod.rp_cli.volume.run_rest_request", api),
-        patch("runpod.rp_cli.api.run_rest_request", api),
+        patch("runpod.api.rest.run_rest_request", api),
         patch("runpod.rp_cli.compute.list_gpus", return_value=gpus) as list_gpus,
         patch("runpod.rp_cli.compute.list_cpus", return_value=CPUS) as list_cpus,
         patch("runpod.rp_cli.compute.list_datacenters", return_value=DATACENTERS),
@@ -1372,7 +1377,7 @@ class TestCompletion:
         api = FakeApi()
         with (
             patch("runpod.rp_cli.pod.run_rest_request", api),
-            patch("runpod.rp_cli.api.run_rest_request", api),
+            patch("runpod.api.rest.run_rest_request", api),
             patch("runpod.rp_cli.compute.list_datacenters", return_value=DATACENTERS),
         ):
             pods = pod_module._complete_pods(None, None, "pod1")

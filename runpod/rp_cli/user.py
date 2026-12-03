@@ -32,7 +32,9 @@ _USER_KEYS = (
 
 
 def _money(value):
-    if value is not None and not isinstance(value, (int, float)):
+    if isinstance(value, bool) or (
+        value is not None and not isinstance(value, (int, float))
+    ):
         raise click.ClickException(
             "account balance response contains a non-numeric value"
         )

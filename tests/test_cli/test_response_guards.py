@@ -1,4 +1,4 @@
-"""tests for malformed responses in template and account commands."""
+"""tests for malformed responses in template, account, and data center commands."""
 
 import json
 from unittest.mock import call, patch
@@ -9,11 +9,73 @@ from click.testing import CliRunner
 from runpod.rp_cli.datacenter import datacenter
 from runpod.rp_cli.template import template
 from runpod.rp_cli.user import user
+from runpod.user_agent import USER_AGENT
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        None,
+        {},
+        [],
+        "invalid",
+        {"templates": None},
+        {"templates": {}},
+        {"templates": [None]},
+    ],
+)
+@pytest.mark.parametrize("as_json", [False, True])
+def test_catalog_rejects_invalid_list_response(response, as_json):
+    with patch("runpod.api.rest.run_rest_request", return_value=response) as request:
+        result = CliRunner().invoke(
+            template, ["list", "--type", "official"] + (["--json"] if as_json else [])
+        )
+    assert result.exit_code == 1
+    assert "Error: invalid templates list response" in result.output
+    request.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"pagination": None},
+        {"pagination": []},
+        {"pagination": {}},
+        {"pagination": {"hasNextPage": None}},
+        {"pagination": {"hasNextPage": "false"}},
+        {"pagination": {"hasNextPage": 0}},
+    ],
+)
+def test_catalog_requires_valid_pagination(fields):
+    with patch(
+        "runpod.api.rest.run_rest_request", return_value={"templates": [], **fields}
+    ) as request:
+        result = CliRunner().invoke(template, ["list", "--type", "official"])
+    assert result.exit_code == 1
+    assert "Error: invalid templates pagination response" in result.output
+    request.assert_called_once()
+
+
+def test_catalog_rejects_invalid_later_page_without_partial_output():
+    with patch("runpod.api.rest.run_rest_request") as request:
+        request.side_effect = [
+            {
+                "templates": [{"id": "tpl1"}],
+                "pagination": {"hasNextPage": True, "nextCursor": "next"},
+            },
+            None,
+        ]
+        result = CliRunner().invoke(template, ["list", "--type", "official", "--json"])
+    assert result.exit_code == 1
+    assert "Error: invalid templates list response" in result.output
+    assert "tpl1" not in result.output
+    assert request.call_count == 2
 
 
 @pytest.mark.parametrize("cursor", [None, "", 123, [], {}])
 def test_catalog_requires_valid_next_cursor(cursor):
-    with patch("runpod.rp_cli.api.run_rest_request") as request:
+    with patch("runpod.api.rest.run_rest_request") as request:
         request.side_effect = [
             {
                 "templates": [],
@@ -28,7 +90,7 @@ def test_catalog_requires_valid_next_cursor(cursor):
 
 
 def test_catalog_rejects_missing_next_cursor():
-    with patch("runpod.rp_cli.api.run_rest_request") as request:
+    with patch("runpod.api.rest.run_rest_request") as request:
         request.return_value = {"templates": [], "pagination": {"hasNextPage": True}}
         result = CliRunner().invoke(template, ["list", "--type", "official"])
     assert result.exit_code == 1
@@ -38,7 +100,7 @@ def test_catalog_rejects_missing_next_cursor():
 
 @pytest.mark.parametrize("cursors", [["a", "a"], ["a", "b", "a"]])
 def test_catalog_rejects_cursor_cycles(cursors):
-    with patch("runpod.rp_cli.api.run_rest_request") as request:
+    with patch("runpod.api.rest.run_rest_request") as request:
         request.side_effect = [
             {"templates": [], "pagination": {"hasNextPage": True, "nextCursor": cursor}}
             for cursor in cursors
@@ -50,7 +112,7 @@ def test_catalog_rejects_cursor_cycles(cursors):
 
 
 def test_catalog_pagination_keeps_source_and_page_specific_cursor():
-    with patch("runpod.rp_cli.api.run_rest_request") as request:
+    with patch("runpod.api.rest.run_rest_request") as request:
         request.side_effect = [
             {
                 "templates": [{"id": "one"}],
@@ -62,11 +124,19 @@ def test_catalog_pagination_keeps_source_and_page_specific_cursor():
     assert result.exit_code == 0, result.output
     assert json.loads(result.output) == [{"id": "one"}, {"id": "two"}]
     assert request.call_args_list == [
-        call("GET", "/v2/catalog/templates", params={"source": "official"}),
+        call(
+            "GET",
+            "/v2/catalog/templates",
+            params={"source": "official"},
+            api_key=None,
+            user_agent=USER_AGENT,
+        ),
         call(
             "GET",
             "/v2/catalog/templates",
             params={"source": "official", "cursor": "next"},
+            api_key=None,
+            user_agent=USER_AGENT,
         ),
     ]
 
@@ -98,6 +168,27 @@ def test_template_requires_response_record(record, as_json, args):
     assert "Error: template information is unavailable" in result.output
 
 
+@pytest.mark.parametrize("missing", ["id", "name", "image", "disk"])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_template_rejects_partial_response(missing, as_json):
+    record = {"id": "tpl1", "name": "worker", "image": "image", "disk": 20}
+    del record[missing]
+    with patch("runpod.rp_cli.template.run_rest_request", return_value=record):
+        result = CliRunner().invoke(
+            template, ["get", "tpl1"] + (["--json"] if as_json else [])
+        )
+    assert result.exit_code == 1
+    assert "Error: template response is missing required fields" in result.output
+
+
+@pytest.mark.parametrize("record", ["invalid", ["invalid"]])
+def test_template_rejects_nonobject_response(record):
+    with patch("runpod.rp_cli.template.run_rest_request", return_value=record):
+        result = CliRunner().invoke(template, ["get", "tpl1"])
+    assert result.exit_code == 1
+    assert "Error: template information is unavailable" in result.output
+
+
 def test_template_update_requires_current_record_before_merging():
     with patch("runpod.rp_cli.template.run_rest_request", return_value=None) as request:
         result = CliRunner().invoke(
@@ -119,7 +210,7 @@ def test_user_requires_account_envelope(response, args):
     assert "Error: account information is unavailable" in result.output
 
 
-@pytest.mark.parametrize("value", ["invalid", "25.50", [], {}])
+@pytest.mark.parametrize("value", ["invalid", "25.50", [], {}, True, False])
 @pytest.mark.parametrize("key", ["clientBalance", "currentSpendPerHr", "spendLimit"])
 def test_user_rejects_nonnumeric_money(value, key):
     with patch(

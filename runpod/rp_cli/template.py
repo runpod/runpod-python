@@ -27,8 +27,10 @@ complete_template = completer(_choices)
 
 
 def _show(record, as_json):
-    if not record:
+    if not isinstance(record, dict) or not record:
         raise click.ClickException("template information is unavailable")
+    if any(key not in record for key in ("id", "name", "image", "disk")):
+        raise click.ClickException("template response is missing required fields")
     if as_json:
         print_json(record)
         return
