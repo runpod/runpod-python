@@ -109,7 +109,7 @@ class TestJob(IsolatedAsyncioTestCase):
             mock_session.get.return_value.__aenter__.return_value = response
             with self.assertRaises(Exception) as context:
                 await rp_job.get_job(mock_session)
-            self.assertEqual(str(context.exception), "Job has missing field(s): id or input.")
+            self.assertEqual(str(context.exception), "Job has missing field(s): id.")
 
     async def _get_job_returning(self, payload):
         response = Mock(ClientResponse)

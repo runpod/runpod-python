@@ -186,7 +186,7 @@ async def get_job(
         # legacy job-take API
         if isinstance(jobs, dict):
             if "id" not in jobs:
-                raise Exception("Job has missing field(s): id or input.")
+                raise Exception("Job has missing field(s): id.")
             return [_with_default_input(jobs)]
 
         # batch job-take API
