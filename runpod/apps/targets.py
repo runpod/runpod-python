@@ -8,6 +8,7 @@ runpod api); no local state is kept.
 import asyncio
 import inspect
 import json
+import logging
 import math
 from abc import ABC, abstractmethod
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional
@@ -24,6 +25,8 @@ from .utils.events import emit
 from .utils.http import raise_for_status
 from .utils.network import api_key as _api_key
 from .utils.network import endpoint_url_base as _endpoint_url_base
+
+log = logging.getLogger(__name__)
 
 # the sentinel pseudo-endpoint id; ai-api resolves the real endpoint from
 # the X-Flash-App / X-Flash-Environment / X-Flash-Endpoint headers.
@@ -818,11 +821,12 @@ class LiveTarget(InvocationTarget):
     ) -> Any:
         import time
 
-        emit(self.events, "dispatch", self.resource_name, f"{method} {path}")
-        start = time.monotonic()
+        start = None
         registered = False
         try:
             async with self._request_monitor_lock:
+                emit(self.events, "dispatch", self.resource_name, f"{method} {path}")
+                start = time.monotonic()
                 if self._request_monitor is None:
                     try:
                         self._request_monitor = self._monitor(follow_pool=True)
@@ -837,12 +841,13 @@ class LiveTarget(InvocationTarget):
             await self._sync_source(timeout)
             result = await self._client.http(method, path, body, timeout=timeout)
         except Exception:
-            emit(
-                self.events,
-                "request_failed",
-                self.resource_name,
-                time.monotonic() - start,
-            )
+            if start is not None:
+                emit(
+                    self.events,
+                    "request_failed",
+                    self.resource_name,
+                    time.monotonic() - start,
+                )
             raise
         finally:
             if registered:
@@ -879,7 +884,11 @@ class LiveTarget(InvocationTarget):
                     timeout=REQUEST_MONITOR_STOP_TIMEOUT_SECONDS,
                 )
         except asyncio.TimeoutError:
-            pass
+            log.debug(
+                "worker monitor cleanup for %s exceeded %ss. worker logs may be incomplete",
+                self.resource_name,
+                REQUEST_MONITOR_STOP_TIMEOUT_SECONDS,
+            )
         finally:
             self._request_monitor = None
 

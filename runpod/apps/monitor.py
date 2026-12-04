@@ -197,7 +197,7 @@ class PodLogStream:
 
 
 class WorkerMonitor:
-    """observes one in-flight request against a live endpoint.
+    """observes a queue job or overlapping api requests against a live endpoint.
 
     start() launches a metrics poller; on_status(payload) should be fed
     every job-status payload so the assigned worker's log stream can
@@ -263,9 +263,7 @@ class WorkerMonitor:
             if self._tasks:
                 await asyncio.gather(*self._tasks, return_exceptions=True)
             self._tasks.clear()
-            if self.follow_pool and not self._streams:
-                # a request shorter than the first poll still gets its
-                # output through the stream's snapshot fallback
+            if self.follow_pool:
                 try:
                     self._attach_pool(await self.api.endpoint_workers(self.endpoint_id))
                 except Exception:  # noqa: BLE001 - observability is best-effort

@@ -419,3 +419,131 @@ async def test_cancellation_during_slow_cleanup_preserves_single_monitor(
     assert len(monitors) == 2
     assert target._requests_in_flight == 0
     assert target._request_monitor is None
+
+
+async def test_stop_collects_output_from_worker_added_after_last_poll(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    events = Mock()
+    api = SimpleNamespace(endpoint_workers=AsyncMock())
+    api.endpoint_workers.return_value = {
+        "workers": [
+            {"id": "old", "status": "RUNNING"},
+            {"id": "new", "status": "RUNNING"},
+        ]
+    }
+    monitor = WorkerMonitor("ep1", "api", events, api=api, follow_pool=True)
+    monkeypatch.setattr("runpod.apps.monitor.PodLogStream.attach", Mock())
+    monitor._attach_pool({"workers": [{"id": "old", "status": "RUNNING"}]})
+    monitor._streams["old"]._lines_emitted = 1
+    after = (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()
+    logs = AsyncMock(return_value={"container": [f"{after} new worker output"]})
+    monkeypatch.setattr("runpod.apps.logs.pod_logs", logs)
+    await monitor.stop()
+    api.endpoint_workers.assert_awaited_once_with("ep1")
+    assert set(monitor._streams) == {"old", "new"}
+    logs.assert_awaited_once_with("new", log_type="container")
+    events.worker_log.assert_called_once_with("api", "new worker output")
+    events.worker_ready.assert_not_called()
+
+
+async def test_failed_final_refresh_still_stops_attached_workers(monkeypatch):
+    api = SimpleNamespace(endpoint_workers=AsyncMock(side_effect=RuntimeError("503")))
+    monitor = WorkerMonitor("ep1", "api", object(), api=api, follow_pool=True)
+    monkeypatch.setattr("runpod.apps.monitor.PodLogStream.attach", Mock())
+    stop = AsyncMock()
+    monkeypatch.setattr("runpod.apps.monitor.PodLogStream.stop", stop)
+    monitor._attach_pool({"workers": [{"id": "old", "status": "RUNNING"}]})
+    await monitor.stop()
+    api.endpoint_workers.assert_awaited_once_with("ep1")
+    stop.assert_awaited_once()
+
+
+@pytest.mark.parametrize("failure", [False, True])
+async def test_slow_snapshot_is_cancelled_with_debug_diagnostic(
+    monkeypatch, caplog, failure
+):
+    import logging
+    from datetime import datetime, timedelta, timezone
+
+    events = Mock()
+    api = SimpleNamespace(endpoint_workers=AsyncMock())
+    api.endpoint_workers.return_value = {
+        "workers": [
+            {"id": "fast", "status": "RUNNING"},
+            {"id": "slow", "status": "UNHEALTHY"},
+        ]
+    }
+    target = LiveTarget("ep1", "api", events=events, api=api)
+    monkeypatch.setattr(target._client, "http", AsyncMock(return_value="result"))
+    monkeypatch.setattr("runpod.apps.monitor.PodLogStream.attach", Mock())
+    monkeypatch.setattr(
+        "runpod.apps.targets.REQUEST_MONITOR_STOP_TIMEOUT_SECONDS", 0.01
+    )
+    after = (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()
+    cancelled = asyncio.Event()
+
+    async def logs(pod_id, **kwargs):
+        if pod_id == "slow":
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        return {"container": [f"{after} {pod_id} output"]}
+
+    monkeypatch.setattr("runpod.apps.logs.pod_logs", logs)
+    caplog.set_level(logging.DEBUG, logger="runpod.apps.targets")
+    before = asyncio.all_tasks()
+    if failure:
+        target._client.http.side_effect = ValueError("request failed")
+        with pytest.raises(ValueError, match="request failed"):
+            await asyncio.wait_for(target.request("GET", "/"), 0.5)
+    else:
+        assert await asyncio.wait_for(target.request("GET", "/"), 0.5) == "result"
+    assert cancelled.is_set()
+    events.worker_log.assert_called_once_with("api", "fast output")
+    assert any(
+        "worker logs may be incomplete" in message for message in caplog.messages
+    )
+    assert target._requests_in_flight == 0
+    assert target._request_monitor is None
+    assert asyncio.all_tasks() == before
+
+
+async def test_dispatch_and_elapsed_exclude_previous_request_cleanup(monitored_target):
+    import time
+
+    target, monitors = monitored_target
+    target.events = Mock()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    create = target._monitor
+
+    async def stop():
+        entered.set()
+        await release.wait()
+
+    def create_monitor(**kwargs):
+        monitor = create(**kwargs)
+        if len(monitors) == 1:
+            monitor.stop.side_effect = stop
+        return monitor
+
+    target._monitor = create_monitor
+    first = asyncio.create_task(target.request("GET", "/first"))
+    await asyncio.wait_for(entered.wait(), 1)
+    second = asyncio.create_task(target.request("GET", "/second"))
+    started_waiting = time.monotonic()
+    try:
+        await asyncio.sleep(0.05)
+        waited = time.monotonic() - started_waiting
+        assert target.events.dispatch.call_count == 1
+    finally:
+        release.set()
+        await asyncio.gather(first, second)
+    assert [call.args[1] for call in target.events.dispatch.call_args_list] == [
+        "GET /first",
+        "GET /second",
+    ]
+    elapsed = target.events.request_completed.call_args.args[1]
+    assert elapsed < waited

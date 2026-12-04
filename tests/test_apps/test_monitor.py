@@ -188,7 +188,7 @@ class TestFollowPool:
 
         assert attach.call_count == 1
         assert stop.await_count == 1
-        assert api.endpoint_workers.await_count == 1
+        assert api.endpoint_workers.await_count == 2
 
     async def test_request_shorter_than_first_poll_still_collects_output(self):
         api = AsyncMock()
