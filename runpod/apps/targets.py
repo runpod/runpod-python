@@ -31,6 +31,7 @@ SENTINEL_ID = "flash"
 
 DEFAULT_TIMEOUT_SECONDS = 300.0
 QUEUE_EXECUTION_HEADROOM_SECONDS = 60.0
+REQUEST_MONITOR_STOP_TIMEOUT_SECONDS = 1.0
 
 # terminal job statuses on the queue data plane
 FINAL_STATUSES = frozenset({"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"})
@@ -642,7 +643,8 @@ class LiveTarget(InvocationTarget):
         self._sync_lock = asyncio.Lock()
         # overlapping api requests share one monitor so each worker log
         # line is shown once
-        self._request_monitor: Optional[Any] = None
+        self._request_monitor: Any = None
+        self._request_monitor_lock = asyncio.Lock()
         self._requests_in_flight = 0
 
     def attach_source(
@@ -818,13 +820,19 @@ class LiveTarget(InvocationTarget):
 
         emit(self.events, "dispatch", self.resource_name, f"{method} {path}")
         start = time.monotonic()
-        self._requests_in_flight += 1
-        if self._request_monitor is None:
-            self._request_monitor = self._monitor(follow_pool=True)
-            if self._request_monitor is not None:
-                await self._request_monitor.start()
-        monitor = self._request_monitor
+        registered = False
         try:
+            async with self._request_monitor_lock:
+                if self._request_monitor is None:
+                    try:
+                        self._request_monitor = self._monitor(follow_pool=True)
+                        if self._request_monitor is not None:
+                            await self._request_monitor.start()
+                    except BaseException:
+                        await self._stop_request_monitor()
+                        raise
+                self._requests_in_flight += 1
+                registered = True
             require_json_value(body, "api request body must be JSON-serializable")
             await self._sync_source(timeout)
             result = await self._client.http(method, path, body, timeout=timeout)
@@ -837,18 +845,31 @@ class LiveTarget(InvocationTarget):
             )
             raise
         finally:
-            self._requests_in_flight -= 1
-            if not self._requests_in_flight:
-                self._request_monitor = None
-                if monitor is not None:
-                    await monitor.stop()
+            if registered:
+                elapsed = time.monotonic() - start
+                async with self._request_monitor_lock:
+                    self._requests_in_flight -= 1
+                    if not self._requests_in_flight:
+                        await self._stop_request_monitor()
         emit(
             self.events,
             "request_completed",
             self.resource_name,
-            time.monotonic() - start,
+            elapsed,
         )
         return result
+
+    async def _stop_request_monitor(self) -> None:
+        try:
+            if self._request_monitor is not None:
+                await asyncio.wait_for(
+                    self._request_monitor.stop(),
+                    timeout=REQUEST_MONITOR_STOP_TIMEOUT_SECONDS,
+                )
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            self._request_monitor = None
 
 
 def _validate_task_payload(payload: Dict[str, Any]) -> None:

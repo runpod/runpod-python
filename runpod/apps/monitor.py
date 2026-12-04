@@ -2,10 +2,8 @@
 
 while a dev call is in flight, a WorkerMonitor watches the endpoint's
 rest worker summary for state transitions (initializing, throttled, ready)
-and follows worker container logs over the rest sse stream. a queue job
-names its assigned worker in the job status. an api request has no job,
-so every worker the endpoint reports as serving is followed. everything
-surfaces through a duck-typed event sink; missing handlers are silently
+and follows worker container logs over the rest sse stream. everything
+surfaces through a duck-typed event sink. missing handlers are silently
 skipped.
 """
 
@@ -31,10 +29,12 @@ _SERVING_STATUSES = frozenset({"RUNNING", "IDLE"})
 # uvicorn's lifecycle and access-log lines from the api runtime's server
 _SERVER_NOISE = re.compile(
     r"^INFO:\s+(?:"
-    r'\S+ - "[A-Z]+ \S+ HTTP/[\d.]+" \d{3}'
-    r"|Started server process|Finished server process|Uvicorn running on"
-    r"|Waiting for application|Application (?:startup|shutdown) complete"
-    r"|Shutting down)"
+    r'\S+:\d+ - "[A-Z]+ \S+ HTTP/\d+\.\d+" \d{3}(?: [A-Za-z ]+)?'
+    r"|(?:Started|Finished) server process \[\d+\]"
+    r"|Uvicorn running on https?://\S+:\d+ \(Press CTRL\+C to quit\)"
+    r"|Waiting for application (?:startup|shutdown)\."
+    r"|Application (?:startup|shutdown) complete\."
+    r"|Shutting down)\s*$"
 )
 
 # leading iso timestamp on hapi log lines
@@ -200,9 +200,10 @@ class WorkerMonitor:
     every job-status payload so the assigned worker's log stream can
     attach as soon as a workerId appears. stop() tears everything down.
 
-    with follow_pool, the poller also attaches to every serving worker
-    it lists, and their logs are shown from the moment the monitor was
-    created. api requests use this because no job status names a worker.
+    with follow_pool, the poller attaches to serving and unhealthy workers
+    so stalled handlers remain visible. logs are shown from the moment the
+    monitor was created. api requests use this because no job status names
+    a worker.
     worker_ready is emitted only when the pool goes from nothing serving
     to serving, which is the end of a cold start.
     """
@@ -228,6 +229,7 @@ class WorkerMonitor:
         self._last_counts: Optional[Dict[str, int]] = None
         self._since = datetime.now(timezone.utc).isoformat()
         self._pool_listed = False
+        self._pool_serving = False
 
     async def start(self) -> None:
         self._tasks.append(asyncio.ensure_future(self._poll_metrics()))
@@ -251,19 +253,30 @@ class WorkerMonitor:
         self._streams[worker_id] = stream
 
     async def stop(self) -> None:
-        for task in self._tasks:
-            task.cancel()
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
-        self._tasks.clear()
-        if self.follow_pool and not self._streams:
-            # a request shorter than the first poll still gets its
-            # output through the stream's snapshot fallback
-            try:
-                self._attach_pool(await self.api.endpoint_workers(self.endpoint_id))
-            except Exception:  # noqa: BLE001 - observability is best-effort
-                log.debug("worker listing for %s failed", self.name, exc_info=True)
-        await asyncio.gather(*(stream.stop() for stream in self._streams.values()))
+        try:
+            for task in self._tasks:
+                task.cancel()
+            if self._tasks:
+                await asyncio.gather(*self._tasks, return_exceptions=True)
+            if self.follow_pool and not self._streams:
+                # a request shorter than the first poll still gets its
+                # output through the stream's snapshot fallback
+                try:
+                    self._attach_pool(await self.api.endpoint_workers(self.endpoint_id))
+                except Exception:  # noqa: BLE001 - observability is best-effort
+                    log.debug("worker listing for %s failed", self.name, exc_info=True)
+            await asyncio.gather(*(stream.stop() for stream in self._streams.values()))
+        finally:
+            tasks = self._tasks + [
+                stream._task
+                for stream in self._streams.values()
+                if stream._task is not None
+            ]
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            self._tasks.clear()
 
     async def _poll_metrics(self) -> None:
         while True:
@@ -283,23 +296,26 @@ class WorkerMonitor:
         workers = data.get("workers")
         if not isinstance(workers, list):
             return
-        cold_start_ended = self._pool_listed and not self._streams
+        cold_start_ended = self._pool_listed and not self._pool_serving
         self._pool_listed = True
+        self._pool_serving = False
         for worker in workers:
             if not isinstance(worker, dict) or not worker.get("id"):
                 continue
             worker_id = str(worker["id"])
-            if (
-                str(worker.get("status") or "").upper() in _SERVING_STATUSES
-                and worker_id not in self._streams
-            ):
+            status = str(worker.get("status") or "").upper()
+            if status in _SERVING_STATUSES:
+                self._pool_serving = True
                 if cold_start_ended:
                     emit(self.events, "worker_ready", self.name, worker_id)
+            if (
+                status in _SERVING_STATUSES or status == "UNHEALTHY"
+            ) and worker_id not in self._streams:
                 self._attach(worker_id, since=self._since)
 
     def _report_counts(self, data: Dict[str, Any]) -> None:
         # once a worker picked the job up, pool churn is noise
-        if self._streams:
+        if self._streams and (not self.follow_pool or self._pool_serving):
             return
         workers = data.get("summary")
         if not isinstance(workers, dict):
