@@ -35,6 +35,7 @@ class Job:
         self.job_status = None
         self.job_output = None
         self.job_error = None
+        self._terminal_status_source = None
 
     async def _fetch_job(self, source: str = "status") -> Dict[str, Any]:
         """Returns the raw json of the status, raises an exception if invalid.
@@ -48,10 +49,16 @@ class Job:
         job_state = await self.session.get(status_url, headers=self.headers)
         job_state = await job_state.json()
 
-        if is_completed(job_state["status"]):
+        # A concurrent stream response must not replace an aggregate result.
+        if is_completed(job_state["status"]) and not (
+            source == "stream"
+            and job_state["status"] == self.job_status
+            and self._terminal_status_source == "status"
+        ):
             self.job_status = job_state["status"]
             self.job_output = job_state.get("output", None)
             self.job_error = job_state.get("error", None)
+            self._terminal_status_source = source
 
         return job_state
 
@@ -85,19 +92,20 @@ class Job:
             TimeoutError: The job did not finish within timeout.
             JobError: The job ended FAILED, TIMED_OUT or CANCELLED.
         """
-        if self.job_status is not None:
-            if self.job_status == "COMPLETED" and self.job_output is None:
-                # stream() caches a terminal status without the aggregate
-                # output; fetch it from /status before returning the result
-                await self._fetch_job()
-            raise_for_job_state(self.job_id, self.job_status, self.job_error)
-            return self.job_output
-
-        if timeout > 0:
+        if self.job_status is None and timeout > 0:
             try:
                 await asyncio.wait_for(self._wait_for_completion(), timeout)
             except asyncio.TimeoutError as exc:
                 raise TimeoutError("Job timed out.") from exc
+
+        if self.job_status is not None:
+            if (
+                self.job_status == "COMPLETED"
+                and self._terminal_status_source == "stream"
+            ):
+                await self._fetch_job()
+            raise_for_job_state(self.job_id, self.job_status, self.job_error)
+            return self.job_output
 
         job_data = await self._fetch_job()
         raise_for_job_state(self.job_id, job_data["status"], job_data.get("error"))
