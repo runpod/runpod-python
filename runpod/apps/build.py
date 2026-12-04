@@ -15,9 +15,16 @@ from email.parser import HeaderParser
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+import tomli
 from packaging.markers import Marker
 from packaging.requirements import InvalidRequirement, Requirement
-from packaging.utils import canonicalize_name
+from packaging.utils import (
+    InvalidSdistFilename,
+    InvalidWheelFilename,
+    canonicalize_name,
+    parse_sdist_filename,
+    parse_wheel_filename,
+)
 
 from .errors import AppError
 from .images import DEFAULT_PYTHON_VERSION, SUPPORTED_PYTHON_VERSIONS
@@ -50,7 +57,6 @@ RUNTIME_REQUIREMENTS = (
     "aiohttp[speedups]",
     "aiohttp-retry",
     "backoff",
-    "cloudpickle",
     "py-cpuinfo",
     "requests",
     "tomli",
@@ -58,8 +64,12 @@ RUNTIME_REQUIREMENTS = (
     "tqdm-loggable",
 )
 
-# api workers additionally serve over fastapi/uvicorn
-API_RUNTIME_REQUIREMENTS = ("fastapi[standard]", "uvicorn>=0.30")
+# api workers additionally serve over fastapi/uvicorn. no [standard] extra:
+# the runtime imports only fastapi and uvicorn, and the extra's closure
+# (fastapi-cloud-cli, sentry, opentelemetry, rich, ...) is ~4,000 files and
+# ~18 MB compressed that every cold worker downloads and unpacks. uvicorn
+# still picks up uvloop/httptools from the api images, which ship them.
+API_RUNTIME_REQUIREMENTS = ("fastapi", "uvicorn>=0.30")
 
 # runpod's serverless limit for build artifacts
 MAX_ARTIFACT_MB = 1500
@@ -98,22 +108,274 @@ def _requirements_txt(project_root: Path) -> List[str]:
     return requirements
 
 
-def collect_requirements(project_root: Path, app) -> List[str]:
-    """project requirements.txt plus per-resource dependencies, deduped."""
-    requirements = _requirements_txt(project_root)
+def _pyproject_source_override(
+    document: dict, requirement: Requirement
+) -> Optional[Tuple[str, bool]]:
+    """unsupported source configuration and whether it applies globally."""
+    tool = document.get("tool", {})
+    uv = tool.get("uv", {})
+    poetry = tool.get("poetry", {})
+    name = canonicalize_name(requirement.name)
+    for package in uv.get("sources", {}):
+        if canonicalize_name(package) == name:
+            return f"[tool.uv.sources].{package}", False
+    for package, definition in poetry.get("dependencies", {}).items():
+        if canonicalize_name(package) != name:
+            continue
+        entries = definition if isinstance(definition, list) else [definition]
+        if any(
+            isinstance(entry, dict)
+            and any(key in entry for key in ("source", "path", "git", "url"))
+            for entry in entries
+        ):
+            return f"[tool.poetry.dependencies].{package}", False
+    if requirement.url:
+        return None
+    for index in uv.get("index", []):
+        if not index.get("explicit", False) or index.get("default", False):
+            return "[[tool.uv.index]]", True
+    for setting in (
+        "index-url",
+        "extra-index-url",
+        "default-index",
+        "no-index",
+        "find-links",
+        "proxy-index",
+    ):
+        if uv.get(setting):
+            return f"[tool.uv].{setting}", True
+    for source in poetry.get("source", []):
+        if source.get("name", "").lower() == "pypi" and not source.get("url"):
+            continue
+        if source.get("priority") != "explicit":
+            return "[[tool.poetry.source]]", True
+    return None
 
-    for handle in app.resources.values():
-        for dep in handle.spec.dependencies or []:
+
+def _pyproject_requirements(
+    project_root: Path,
+    *,
+    warn_dynamic: bool = True,
+    image_provided: frozenset = frozenset(),
+) -> List[str]:
+    """static project dependencies from the selected source root."""
+    config = project_root / "pyproject.toml"
+    if not config.exists():
+        return []
+    try:
+        with config.open("rb") as file:
+            document = tomli.load(file)
+    except (OSError, ValueError) as exc:
+        raise BuildError(f"cannot read {config}: {exc}") from exc
+
+    project = document.get("project", {})
+    if not isinstance(project, dict):
+        raise BuildError(f"{config}: [project] must be a table")
+    dynamic = project.get("dynamic", [])
+    if not isinstance(dynamic, list) or not all(
+        isinstance(field, str) for field in dynamic
+    ):
+        raise BuildError(f"{config}: [project].dynamic must be an array of strings")
+    if warn_dynamic and "dependencies" in dynamic:
+        log.warning(
+            "%s: build-backend dynamic dependencies are not evaluated. "
+            "Declare static [project].dependencies or supply requirements.txt "
+            "for the worker's dependencies.",
+            config,
+        )
+    dependencies = project.get("dependencies", [])
+    if not isinstance(dependencies, list) or not all(
+        isinstance(dep, str) for dep in dependencies
+    ):
+        raise BuildError(
+            f"{config}: [project].dependencies must be an array of strings"
+        )
+    requirements = []
+    for dep in dependencies:
+        try:
+            parsed = Requirement(dep)
+        except InvalidRequirement as exc:
+            raise BuildError(
+                f"{config}: invalid [project].dependencies entry {dep!r}: {exc}"
+            ) from exc
+        name = canonicalize_name(parsed.name)
+        if name == "runpod":
+            log.debug(
+                "%s: omitting runpod from project dependencies because the "
+                "worker SDK is supplied by the client or RUNPOD_PACKAGE_SPEC",
+                config,
+            )
+            continue
+        if name in image_provided:
             requirements.append(dep)
+            continue
+        try:
+            source = _pyproject_source_override(document, parsed)
+        except (AttributeError, TypeError) as exc:
+            raise BuildError(
+                f"{config}: invalid uv or Poetry source configuration"
+            ) from exc
+        if source:
+            location, global_source = source
+            if global_source:
+                message = (
+                    "global package source configuration affects dependency "
+                    f"{parsed.name!r}: {location}. Worker vendoring cannot honor "
+                    "this setting when resolving project dependencies by name. "
+                    "Use PEP 508 direct references that do not rely "
+                    "on this global configuration."
+                )
+            else:
+                message = (
+                    f"dependency {parsed.name!r} uses {location}, which worker "
+                    "vendoring cannot apply. Use a PEP 508 direct reference in "
+                    "[project].dependencies without a package-specific source override."
+                )
+            raise BuildError(
+                f"{config}: {message} --exclude does not bypass source checks. "
+                "Only packages automatically supplied by built-in GPU images "
+                "are exempt in GPU-only apps."
+            )
+        requirements.append(dep)
+    return requirements
+
+
+def collect_requirements(project_root: Path, app) -> List[str]:
+    """collect constraints and reject incompatible unconditional version pins."""
+    gpu_only = bool(app.resources) and all(
+        handle.spec.gpu and not handle.spec.image for handle in app.resources.values()
+    )
+    requirements = [
+        (req, "requirements.txt") for req in _requirements_txt(project_root)
+    ]
+    requirements.extend(
+        (req, "pyproject.toml [project].dependencies")
+        for req in _pyproject_requirements(
+            project_root,
+            image_provided=SIZE_PROHIBITIVE_PACKAGES if gpu_only else frozenset(),
+        )
+    )
+
+    for name, handle in app.resources.items():
+        for dep in handle.spec.dependencies or []:
+            requirements.append((dep, f"resource {name!r}"))
 
     seen = set()
     unique = []
-    for req in requirements:
-        key = requirement_name(req)
-        if key not in seen:
-            seen.add(key)
+    unconditional: Dict[str, List[Tuple[Requirement, str, str]]] = {}
+    for req, source in requirements:
+        parsed = _parse_requirement(req)
+        if parsed is not None and parsed.marker is None:
+            entries = unconditional.setdefault(canonicalize_name(parsed.name), [])
+            if entries and req.strip() == parsed.name:
+                continue
+            entries.append((parsed, req, source))
+        if req not in seen:
+            seen.add(req)
             unique.append(req)
+
+    for name, entries in unconditional.items():
+        constraints = [entry for entry in entries if entry[0].specifier]
+        pins = {
+            spec.version
+            for parsed, _, _ in constraints
+            for spec in parsed.specifier
+            if spec.operator == "==" and not spec.version.endswith(".*")
+        }
+        if pins and not any(
+            all(
+                parsed.specifier.contains(pin, prereleases=True)
+                for parsed, _, _ in constraints
+            )
+            for pin in pins
+        ):
+            details = ", ".join(
+                f"{req!r} from {source}" for _, req, source in constraints
+            )
+            raise BuildError(
+                f"conflicting dependency requirements for {name}: {details}. "
+                "use compatible versions across requirements.txt, pyproject.toml, "
+                "and all resources"
+            )
     return unique
+
+
+# archive extensions a url or path requirement can point at, longest first
+_ARCHIVE_SUFFIXES = (".tar.gz", ".tar.bz2", ".tgz", ".whl", ".zip", ".tar")
+
+
+def _named_distribution(value: str) -> str:
+    """the canonical distribution name of a PEP 508 requirement string.
+
+    handles a bare name, a version pin, extras (``runpod[all]``), and a
+    direct reference (``runpod @ https://.../sdk.tar.gz``). a value that is
+    not a valid requirement (a bare archive filename) is named by its file.
+    """
+    try:
+        return canonicalize_name(Requirement(value).name)
+    except InvalidRequirement:
+        return _archive_distribution(posixpath.basename(value))
+
+
+def _archive_distribution(basename: str) -> str:
+    """the canonical distribution name a wheel or sdist filename declares.
+
+    wheel and sdist names escape the version differently, so the pep 427 /
+    pep 625 parsers are used before falling back to the leading name token
+    for an archive that carries a name but no version (``runpod.tar.gz``).
+    """
+    try:
+        return parse_wheel_filename(basename)[0]
+    except InvalidWheelFilename:
+        pass
+    try:
+        return parse_sdist_filename(basename)[0]
+    except InvalidSdistFilename:
+        pass
+    for suffix in _ARCHIVE_SUFFIXES:
+        if basename.endswith(suffix):
+            basename = basename[: -len(suffix)]
+            break
+    return canonicalize_name(basename.split("-", 1)[0])
+
+
+def _spec_distribution(spec: str) -> str:
+    """the canonical distribution name a requirement spec installs.
+
+    a named spec (bare name, version pin, extras, or ``name @ url``)
+    resolves by its name; a direct url, vcs ref, or path resolves by its
+    ``#egg=`` fragment or the wheel/sdist filename it points at, so a
+    pinned runpod build is still recognised as runpod.
+    """
+    spec = spec.strip()
+    base, _, fragment = spec.partition("#")
+    for part in fragment.split("&"):
+        if part.startswith("egg="):
+            return _named_distribution(part[len("egg=") :])
+
+    basename = posixpath.basename(base.split("?", 1)[0].rstrip("/"))
+    if basename.endswith(_ARCHIVE_SUFFIXES) and " @ " not in spec:
+        return _archive_distribution(basename)
+    return _named_distribution(spec)
+
+
+def reject_runpod_dependency(requirements: List[str]) -> None:
+    """fail when an app pins the runpod sdk through its dependencies.
+
+    deploy installs the app's dependencies and then overlays the client's
+    own runpod tree (``sync_running_package``), so a runpod entry in
+    ``dependencies`` or requirements.txt produces a worker running a
+    silent mix of the two builds. RUNPOD_PACKAGE_SPEC is the supported way
+    to choose the worker's runpod build.
+    """
+    for req in requirements:
+        if _spec_distribution(req) == "runpod":
+            raise BuildError(
+                f"{req!r} pins the runpod sdk through dependencies, which "
+                f"would overlay the client build and run a mixed install on "
+                f"the worker. Remove it and set the RUNPOD_PACKAGE_SPEC "
+                f"environment variable to choose the worker's runpod build."
+            )
 
 
 def split_exclusions(
@@ -583,7 +845,9 @@ def vendor(
 
 def _cpu_requirements_closure(project_root: Path, resources, env_dir: Path) -> set:
     """installed distributions the cpu resources' requirements pull in."""
-    roots = _requirements_txt(project_root)
+    roots = _requirements_txt(project_root) + _pyproject_requirements(
+        project_root, warn_dynamic=False
+    )
     roots += [
         dep for h in resources if not h.spec.gpu for dep in h.spec.dependencies or []
     ]
@@ -636,6 +900,7 @@ def build_environment(
     env_dir.mkdir(parents=True, exist_ok=True)
 
     user_requirements = collect_requirements(project_root, app)
+    reject_runpod_dependency(user_requirements)
     # size-prohibitive packages come preinstalled only on the builtin
     # gpu images, and custom images carry no guarantee. builtin cpu
     # images ship without them, but a vendored pypi torch cannot serve

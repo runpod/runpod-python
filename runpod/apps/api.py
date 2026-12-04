@@ -5,6 +5,7 @@ auth, secrets, task provisioning, and endpoint capabilities
 absent from rest. management verbs for the wider sdk stay in runpod.api.ctl_commands.
 """
 
+from copy import deepcopy
 from typing import Any, Dict, List, Optional, Set
 
 import aiohttp
@@ -16,8 +17,51 @@ from ..api.queries import apps as app_queries
 from ..api.queries import user as user_queries
 from ..api.rest import run_rest_paginated_request_async, run_rest_request_async
 from ..error import AuthenticationError, QueryError
+from ..user_agent import APPS_USER_AGENT
+from .errors import AppHTTPError
+from .utils.http import raise_for_status
 
 _TRANSPORT_RETRIES = 4
+
+
+class FlashTaskApiClient:
+    """named task lifecycle operations with runtime-scoped authentication."""
+
+    async def _execute(self, query: str, task_input: Dict[str, Any]) -> Dict[str, Any]:
+        from .utils.network import api_key, runtime_headers
+
+        headers = runtime_headers()
+        response = await run_graphql_query_async(
+            query,
+            variables={"input": task_input},
+            api_key=(headers["Authorization"][7:] if headers else api_key()),
+            headers={**(headers or {}), "User-Agent": APPS_USER_AGENT},
+        )
+        return response["data"]
+
+    async def create(self, task_input: Dict[str, Any]) -> Dict[str, Any]:
+        from .utils.network import validate_runtime_target
+
+        validate_runtime_target(
+            task_input.get("flashAppName"), task_input.get("flashEnvironmentName")
+        )
+        data = await self._execute(
+            """mutation FlashTaskCreate($input: FlashTaskCreateInput!) {
+                flashTaskCreate(input: $input) { podId flashBuildId resourceName }
+            }""",
+            task_input,
+        )
+        return data["flashTaskCreate"]
+
+    async def terminate(self, pod_id: str, token: str) -> None:
+        data = await self._execute(
+            """mutation FlashTaskTerminate($input: FlashTaskTerminateInput!) {
+                flashTaskTerminate(input: $input)
+            }""",
+            {"podId": pod_id, "executionToken": token},
+        )
+        if data.get("flashTaskTerminate") is not True:
+            raise RuntimeError("task termination was not acknowledged")
 
 
 def _rest_endpoint_input(endpoint: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -188,6 +232,7 @@ class AppsApiClient:
                     api_key=self._api_key,
                     variables=variables,
                     anonymous=anonymous,
+                    headers={"User-Agent": APPS_USER_AGENT},
                 )
                 return response["data"]
             except (aiohttp.ClientError, OSError, asyncio.TimeoutError):
@@ -197,8 +242,42 @@ class AppsApiClient:
             api_key=self._api_key,
             variables=variables,
             anonymous=anonymous,
+            headers={"User-Agent": APPS_USER_AGENT},
         )
         return response["data"]
+
+    async def snapshot_endpoint(self, endpoint_id: str) -> Dict[str, Any]:
+        """capture a saveable endpoint configuration in memory for rollback."""
+        data = await self._execute(
+            app_queries.QUERY_ENDPOINT_SNAPSHOT, {"id": endpoint_id}, retry=True
+        )
+        endpoint = (data.get("myself") or {}).get("endpoint")
+        template = (endpoint or {}).get("template")
+        if (
+            not endpoint
+            or endpoint.get("id") != endpoint_id
+            or not template
+            or not template.get("imageName")
+        ):
+            raise RuntimeError(
+                f"endpoint {endpoint_id} has no restorable configuration"
+            )
+        snapshot = deepcopy(endpoint)
+        template = snapshot["template"]
+        snapshot["template"]["containerRegistryAuthId"] = (
+            template.get("containerRegistryAuthId") or ""
+        )
+        snapshot["template"]["dockerArgs"] = template.get("dockerArgs") or ""
+        snapshot["template"]["env"] = template.get("env") or []
+        snapshot["env"] = snapshot.get("env") or []
+        snapshot["modelReferences"] = snapshot.get("modelReferences") or []
+        snapshot["networkVolumeIds"] = snapshot.get("networkVolumeIds") or []
+        snapshot["volumes"] = [
+            volume
+            for volume in snapshot.get("volumes") or []
+            if volume["volumeType"] == "OBJECT_STORE_VOLUME"
+        ]
+        return snapshot
 
     async def save_endpoint(self, endpoint_input: Dict[str, Any]) -> Dict[str, Any]:
         """save via rest unless the input requires an unsupported capability."""
@@ -208,6 +287,7 @@ class AppsApiClient:
             current = await run_rest_request_async(
                 "GET",
                 f"/v2/serverless/{_path_segment(endpoint_id)}",
+                user_agent=APPS_USER_AGENT,
                 api_key=self._api_key,
             )
             if not current:
@@ -241,6 +321,7 @@ class AppsApiClient:
             return await run_rest_request_async(
                 "PATCH" if endpoint_id else "POST",
                 path,
+                user_agent=APPS_USER_AGENT,
                 api_key=self._api_key,
                 json=body,
             )
@@ -259,13 +340,14 @@ class AppsApiClient:
         await run_rest_request_async(
             "DELETE",
             f"/v2/serverless/{_path_segment(endpoint_id)}",
+            user_agent=APPS_USER_AGENT,
             api_key=self._api_key,
         )
         return True
 
     async def list_my_endpoints(self) -> List[Dict[str, Any]]:
         data = await run_rest_request_async(
-            "GET", "/v2/serverless", api_key=self._api_key
+            "GET", "/v2/serverless", user_agent=APPS_USER_AGENT, api_key=self._api_key
         )
         return data["endpoints"]
 
@@ -274,6 +356,7 @@ class AppsApiClient:
         return await run_rest_request_async(
             "GET",
             f"/v2/serverless/{_path_segment(endpoint_id)}/workers",
+            user_agent=APPS_USER_AGENT,
             api_key=self._api_key,
             timeout=10,
         )
@@ -312,7 +395,10 @@ class AppsApiClient:
 
     async def terminate_pod(self, pod_id: str) -> None:
         await run_rest_request_async(
-            "DELETE", f"/v2/pods/{_path_segment(pod_id)}", api_key=self._api_key
+            "DELETE",
+            f"/v2/pods/{_path_segment(pod_id)}",
+            user_agent=APPS_USER_AGENT,
+            api_key=self._api_key,
         )
 
     async def get_app_by_name(self, name: str) -> Optional[Dict[str, Any]]:
@@ -348,6 +434,7 @@ class AppsApiClient:
         data = await run_rest_request_async(
             "GET",
             f"/v2/catalog/gpus/{_path_segment(gpu_id)}",
+            user_agent=APPS_USER_AGENT,
             api_key=self._api_key,
             params={
                 "include": "AVAILABILITY",
@@ -384,6 +471,7 @@ class AppsApiClient:
         data = await run_rest_request_async(
             "GET",
             f"/v2/catalog/cpus/{_path_segment(cpu['id'])}",
+            user_agent=APPS_USER_AGENT,
             api_key=self._api_key,
             params={
                 "include": "AVAILABILITY",
@@ -396,7 +484,10 @@ class AppsApiClient:
     async def network_volume_datacenters(self) -> Set[str]:
         """datacenters supporting any network volume tier chosen by the backend."""
         data = await run_rest_request_async(
-            "GET", "/v2/catalog/datacenters", api_key=self._api_key
+            "GET",
+            "/v2/catalog/datacenters",
+            user_agent=APPS_USER_AGENT,
+            api_key=self._api_key,
         )
         datacenters = data.get("dataCenters") if isinstance(data, dict) else None
         if not isinstance(datacenters, list):
@@ -421,7 +512,10 @@ class AppsApiClient:
     async def list_global_volumes(self) -> List[Dict[str, Any]]:
         """list every rest page, retrying transient read failures with backoff."""
         return await run_rest_paginated_request_async(
-            "/v2/global-volumes", "globalVolumes", api_key=self._api_key
+            "/v2/global-volumes",
+            "globalVolumes",
+            user_agent=APPS_USER_AGENT,
+            api_key=self._api_key,
         )
 
     async def create_global_volume(self, name: str) -> Dict[str, Any]:
@@ -429,6 +523,7 @@ class AppsApiClient:
         data = await run_rest_request_async(
             "POST",
             "/v2/global-volumes",
+            user_agent=APPS_USER_AGENT,
             api_key=self._api_key,
             json={"name": name},
         )
@@ -444,10 +539,23 @@ class AppsApiClient:
             )
         return data
 
+    async def delete_global_volume(self, volume_id: str) -> bool:
+        """permanently delete a global volume and its data by id."""
+        await run_rest_request_async(
+            "DELETE",
+            f"/v2/global-volumes/{_path_segment(volume_id)}",
+            user_agent=APPS_USER_AGENT,
+            api_key=self._api_key,
+        )
+        return True
+
     async def list_network_volumes(self) -> List[Dict[str, Any]]:
         """list every rest page, retrying transient read failures with backoff."""
         return await run_rest_paginated_request_async(
-            "/v2/network-volumes", "networkVolumes", api_key=self._api_key
+            "/v2/network-volumes",
+            "networkVolumes",
+            user_agent=APPS_USER_AGENT,
+            api_key=self._api_key,
         )
 
     async def create_network_volume(
@@ -456,13 +564,24 @@ class AppsApiClient:
         return await run_rest_request_async(
             "POST",
             "/v2/network-volumes",
+            user_agent=APPS_USER_AGENT,
             api_key=self._api_key,
             json={"name": name, "size": size, "dataCenter": data_center_id},
         )
 
+    async def delete_network_volume(self, volume_id: str) -> bool:
+        """permanently delete a network volume and its data by id."""
+        await run_rest_request_async(
+            "DELETE",
+            f"/v2/network-volumes/{_path_segment(volume_id)}",
+            user_agent=APPS_USER_AGENT,
+            api_key=self._api_key,
+        )
+        return True
+
     async def list_registry_auths(self) -> List[Dict[str, Any]]:
         data = await run_rest_request_async(
-            "GET", "/v2/registries", api_key=self._api_key
+            "GET", "/v2/registries", user_agent=APPS_USER_AGENT, api_key=self._api_key
         )
         return data["registries"]
 
@@ -472,6 +591,7 @@ class AppsApiClient:
         return await run_rest_request_async(
             "POST",
             "/v2/registries",
+            user_agent=APPS_USER_AGENT,
             api_key=self._api_key,
             json={"name": name, "username": username, "password": password},
         )
@@ -480,6 +600,7 @@ class AppsApiClient:
         await run_rest_request_async(
             "DELETE",
             f"/v2/registries/{_path_segment(auth_id)}",
+            user_agent=APPS_USER_AGENT,
             api_key=self._api_key,
         )
         return True
@@ -563,7 +684,9 @@ class AppsApiClient:
         """true when api_key authenticates; transport failures still raise."""
         try:
             response = await run_graphql_query_async(
-                user_queries.QUERY_USER, api_key=api_key
+                user_queries.QUERY_USER,
+                api_key=api_key,
+                headers={"User-Agent": APPS_USER_AGENT},
             )
         except (AuthenticationError, QueryError):
             return False
@@ -583,6 +706,8 @@ class AppsApiClient:
         self, app_id: str, object_key: str, manifest: Dict[str, Any]
     ) -> Dict[str, Any]:
         mutation = app_mutations.MUTATION_FINALIZE_ARTIFACT_UPLOAD
+        if any(r.get("kind") == "task" for r in manifest.get("resources", [])):
+            mutation = app_mutations.MUTATION_FINALIZE_TASK_ARTIFACT_UPLOAD
         data = await self._execute(
             mutation,
             {
@@ -644,7 +769,7 @@ class AppsApiClient:
             try:
                 await self._put_tarball(upload_url, _reader(), total, timeout)
                 return
-            except (aiohttp.ClientError, OSError):
+            except (AppHTTPError, aiohttp.ClientError, OSError):
                 if attempt == attempts - 1:
                     raise
                 await asyncio.sleep(2**attempt)
@@ -655,8 +780,9 @@ class AppsApiClient:
                 upload_url,
                 data=reader,
                 headers={
+                    "User-Agent": APPS_USER_AGENT,
                     "Content-Type": "application/gzip",
                     "Content-Length": str(total),
                 },
             ) as resp:
-                resp.raise_for_status()
+                await raise_for_status(resp)

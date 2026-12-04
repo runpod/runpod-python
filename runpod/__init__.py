@@ -54,11 +54,11 @@ _LAZY_ATTRS = {
     "Model": "runpod.apps",
     "NetworkVolume": "runpod.apps",
     "Queue": "runpod.apps",
+    "Task": "runpod.apps",
     "Secret": "runpod.apps",
     "Volume": "runpod.apps",
     "is_local": "runpod.apps",
     "local_entrypoint": "runpod.apps",
-    "schedule": "runpod.apps",
     "CpuInstanceType": "runpod.apps.gpu",
     "GpuGroup": "runpod.apps.gpu",
     "GpuType": "runpod.apps.gpu",
@@ -86,6 +86,18 @@ __all__ = [
 ]
 
 
+DEFAULT_PROFILE = "default"
+
+
+def _selected_profile() -> str:
+    """credential profile in ~/.runpod/config.toml to use.
+
+    set RUNPOD_PROFILE to pick a named profile (saved with
+    `rp login --profile NAME`); unset or blank means "default".
+    """
+    return os.environ.get("RUNPOD_PROFILE", "").strip() or DEFAULT_PROFILE
+
+
 def _load_api_key():
     """resolve the api key from the environment, then stored credentials.
 
@@ -102,10 +114,15 @@ def _load_api_key():
         ).get_credentials(profile)
     except Exception:  # noqa: BLE001 - no stored key is a valid state
         return None
-    return creds["api_key"] if creds else None
+    return creds.get("api_key") if creds else None
 
 
 def __getattr__(name):
+    if name == "schedule":
+        raise AttributeError(
+            "recurring schedules are not supported by the runpod api. "
+            "use an external scheduler to invoke a deployed queue function with .spawn()."
+        )
     module_path = _LAZY_ATTRS.get(name)
     if module_path is None:
         raise AttributeError(f"module 'runpod' has no attribute {name!r}")
@@ -118,7 +135,7 @@ def __getattr__(name):
 # ------------------------------- Config Paths ------------------------------- #
 SSH_KEY_PATH = os.path.expanduser("~/.runpod/ssh")
 
-profile = "default"  # pylint: disable=invalid-name
+profile = _selected_profile()  # pylint: disable=invalid-name
 
 api_key = _load_api_key()  # pylint: disable=invalid-name
 

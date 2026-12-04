@@ -5,16 +5,24 @@ it is what the manifest serializes, what `rp flash deploy` ships to the backend,
 and what dev-session provisioning consumes. it holds no live state.
 """
 
+import logging
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import lru_cache
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from .errors import InvalidResourceError
-from .datacenter import DataCenter
+from .datacenter import CPU5_DATACENTERS, DEFAULT_DATACENTERS, DataCenter, datacenter_id
 from .gpu import GpuGroup, GpuLike, GpuType
 from .volume import Volume, normalize_mounts, validate_mounts
 
+log = logging.getLogger(__name__)
+
 DEFAULT_WORKERS: Tuple[int, int] = (0, 3)
+
+DATACENTER_IDS_DOCS_URL = (
+    "https://docs.runpod.io/api-reference-v2/catalog/list-data-centers"
+)
 
 SCALER_TYPES = frozenset({"QUEUE_DELAY", "REQUEST_COUNT"})
 DEFAULT_SCALER_VALUE = 4
@@ -118,6 +126,13 @@ def normalize_cpu(
         )
     if not cpu or any(not isinstance(c, str) or not c.strip() for c in cpu):
         raise InvalidResourceError("cpu must contain non-empty instance ids")
+    from ..api.ctl_commands import _cpu_config
+
+    for instance_id in cpu:
+        try:
+            _cpu_config(instance_id)
+        except ValueError as exc:
+            raise InvalidResourceError(f"unknown cpu {instance_id!r}. {exc}") from exc
     return list(cpu)
 
 
@@ -147,17 +162,37 @@ def normalize_cuda_version(version: Optional[str]) -> Optional[str]:
     return normalized
 
 
+@lru_cache(maxsize=None)
+def _warn_unlisted_datacenter(dc_id: str) -> None:
+    # specs revalidate many times per deploy; warn once per id per process
+    log.warning(
+        "%r doesn't look like a valid datacenter id (see %s) but will be used anyway",
+        dc_id,
+        DATACENTER_IDS_DOCS_URL,
+    )
+
+
 def normalize_datacenter(
     datacenter: Optional[Union[str, List[str]]],
 ) -> Optional[List[str]]:
-    """normalize enum values and string variants to api datacenter ids."""
+    """normalize enum values and string variants to api datacenter ids.
+
+    ids outside the built-in DataCenter list pass through with a warning;
+    blank or non-string values raise InvalidResourceError.
+    """
     if datacenter is None:
         return None
     values = [datacenter] if isinstance(datacenter, str) else datacenter
     try:
-        return [DataCenter.from_string(value).value for value in values]
-    except (AttributeError, TypeError, ValueError) as exc:
+        ids = [datacenter_id(value) for value in values]
+    except (AttributeError, TypeError) as exc:
         raise InvalidResourceError(f"invalid datacenter: {datacenter!r}") from exc
+    if not all(ids):
+        raise InvalidResourceError(f"invalid datacenter: {datacenter!r}")
+    for dc_id in ids:
+        if not DataCenter.is_known(dc_id):
+            _warn_unlisted_datacenter(dc_id)
+    return ids
 
 
 @dataclass
@@ -211,12 +246,34 @@ class ResourceSpec:
             raise InvalidResourceError(
                 f"resource '{self.name}': gpu and cpu are mutually exclusive"
             )
+        if (
+            self.cpu
+            and all(instance.startswith("cpu5") for instance in self.cpu)
+            and self.datacenter
+            and all(dc in DEFAULT_DATACENTERS for dc in self.datacenter)
+            and not any(dc in CPU5_DATACENTERS for dc in self.datacenter)
+        ):
+            supported = ", ".join(dc.value for dc in CPU5_DATACENTERS)
+            raise InvalidResourceError(
+                f"resource '{self.name}': cpu5 instances in the default datacenter "
+                "pool are only available in "
+                f"{supported}, but datacenter is pinned to {', '.join(self.datacenter)}. "
+                f"include a supported datacenter or remove the datacenter pin"
+            )
         validate_mounts(self.mounts, self.kind.value, self.is_cpu)
         if not isinstance(self.name, str) or not self.name:
             raise InvalidResourceError("resource name must be a non-empty string")
         if self.gpu_count < 1:
             raise InvalidResourceError(
                 f"resource '{self.name}': gpu_count must be >= 1"
+            )
+        if (
+            isinstance(self.idle_timeout, bool)
+            or not isinstance(self.idle_timeout, int)
+            or not 1 <= self.idle_timeout <= 3600
+        ):
+            raise InvalidResourceError(
+                f"'{self.name}': idle_timeout must be a whole number from 1 to 3600 seconds"
             )
         if self.max_concurrency < 1:
             raise InvalidResourceError(
@@ -272,14 +329,25 @@ class ResourceSpec:
         return self.cpu is not None
 
     @property
+    def effective_min_cuda_version(self) -> Optional[str]:
+        if self.is_cpu:
+            return None
+        return self.min_cuda_version or "12.8"
+
+    @property
     def effective_scaler_type(self) -> str:
         """the scaler the endpoint deploys with: explicit or kind default."""
         if self.scaler_type:
             return self.scaler_type
         return "REQUEST_COUNT" if self.kind is ResourceKind.API else "QUEUE_DELAY"
 
-    def to_manifest(self) -> Dict[str, Any]:
-        """serialize for the deploy manifest."""
+    def to_manifest(self, *, include_env: bool = True) -> Dict[str, Any]:
+        """serialize for the deploy manifest.
+
+        include_env is False for endpoints, whose env reaches workers
+        through the endpoint template rather than the manifest, so it is
+        never written into the packaged artifact.
+        """
         self.validate()
         data: Dict[str, Any] = {
             "kind": self.kind.value,
@@ -302,7 +370,7 @@ class ResourceSpec:
                 {"kind": volume.kind, "reference": volume.reference, "path": path}
                 for path, volume in self.mounts.items()
             ]
-        if self.env:
+        if self.env and include_env:
             from .secret import render_env
 
             data["env"] = render_env(self.env)
@@ -328,8 +396,8 @@ class ResourceSpec:
             data["scalerType"] = self.scaler_type
         if self.scaler_value != DEFAULT_SCALER_VALUE:
             data["scalerValue"] = self.scaler_value
-        if self.min_cuda_version:
-            data["minCudaVersion"] = self.min_cuda_version
+        if min_cuda_version := self.effective_min_cuda_version:
+            data["minCudaVersion"] = min_cuda_version
         if not self.accelerate_downloads:
             data["accelerateDownloads"] = False
         if self.container_disk_gb:

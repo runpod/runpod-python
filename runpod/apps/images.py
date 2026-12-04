@@ -15,10 +15,10 @@ from typing import Optional
 
 from .spec import ResourceKind, ResourceSpec
 
-# policy: non-EOL cpython versions with torch wheel support. 3.10
-# ages out at its 2026-10 EOL. new versions join once torch ships
-# wheels for them.
-SUPPORTED_PYTHON_VERSIONS = ("3.10", "3.11", "3.12", "3.13", "3.14")
+# policy: non-EOL cpython versions with torch wheel support. new
+# versions join once torch ships wheels for them; a version leaves at
+# its EOL (3.10 left at its 2026-10 EOL).
+SUPPORTED_PYTHON_VERSIONS = ("3.11", "3.12", "3.13", "3.14")
 DEFAULT_PYTHON_VERSION = "3.12"
 
 _REPOS = {
@@ -38,11 +38,9 @@ def runtime_tag() -> str:
 def local_python_version() -> str:
     """the local interpreter's version, which the worker must match.
 
-    dev sessions and tasks ship cloudpickle payloads produced on the
-    client interpreter; those are not reliably portable across python
-    versions, so a silent fallback would surface as cryptic
-    deserialization failures on the worker. mismatches fail here,
-    loudly, instead.
+    live execution ships python source from the client. matching the
+    interpreter keeps syntax and language behavior consistent between
+    local development and the worker.
     """
     version = f"{sys.version_info.major}.{sys.version_info.minor}"
     if version not in SUPPORTED_PYTHON_VERSIONS:

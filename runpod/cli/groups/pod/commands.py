@@ -3,6 +3,7 @@ Runpod | CLI | Pod | Commands
 """
 
 import os
+import shlex
 import tempfile
 import uuid
 import click
@@ -162,12 +163,12 @@ def sync_pods(source_pod_id, dest_pod_id, source_workspace, dest_workspace):
             
             # Count files in source directory
             click.echo(f"📊 Counting files in {source_workspace}...")
-            _, stdout, _ = source_ssh.ssh.exec_command(f"find {source_workspace} -type f | wc -l")
+            _, stdout, _ = source_ssh.ssh.exec_command(f"find {shlex.quote(source_workspace)} -type f | wc -l")
             file_count = stdout.read().decode().strip()
             click.echo(f"📁 Found {file_count} files in source workspace")
             
             # Check if source directory exists
-            _, stdout, stderr = source_ssh.ssh.exec_command(f"test -d {source_workspace} && echo 'exists' || echo 'not_found'")
+            _, stdout, stderr = source_ssh.ssh.exec_command(f"test -d {shlex.quote(source_workspace)} && echo 'exists' || echo 'not_found'")
             result = stdout.read().decode().strip()
             if result != 'exists':
                 click.echo(f"❌ Error: Source workspace {source_workspace} does not exist on pod {source_pod_id}")
@@ -176,18 +177,21 @@ def sync_pods(source_pod_id, dest_pod_id, source_workspace, dest_workspace):
             # Create tar.gz archive of the workspace
             click.echo(f"📦 Creating archive of {source_workspace}...")
             archive_path = f"/tmp/{temp_zip_name}"
-            tar_command = f"cd {os.path.dirname(source_workspace)} && tar -czf {archive_path} {os.path.basename(source_workspace)}"
+            # "." covers a bare relative name; "--" keeps a name such as
+            # "-data" from being read as a tar option.
+            source_parent = os.path.dirname(source_workspace) or "."
+            tar_command = f"cd {shlex.quote(source_parent)} && tar -czf {shlex.quote(archive_path)} -- {shlex.quote(os.path.basename(source_workspace))}"
             source_ssh.run_commands([tar_command])
             
             # Check if archive was created successfully
-            _, stdout, _ = source_ssh.ssh.exec_command(f"test -f {archive_path} && echo 'created' || echo 'failed'")
+            _, stdout, _ = source_ssh.ssh.exec_command(f"test -f {shlex.quote(archive_path)} && echo 'created' || echo 'failed'")
             archive_result = stdout.read().decode().strip()
             if archive_result != 'created':
                 click.echo("❌ Error: Failed to create archive on source pod")
                 return
             
             # Get archive size for progress indication
-            _, stdout, _ = source_ssh.ssh.exec_command(f"du -h {archive_path} | cut -f1")
+            _, stdout, _ = source_ssh.ssh.exec_command(f"du -h {shlex.quote(archive_path)} | cut -f1")
             archive_size = stdout.read().decode().strip()
             click.echo(f"✅ Archive created successfully ({archive_size})")
             
@@ -198,7 +202,7 @@ def sync_pods(source_pod_id, dest_pod_id, source_workspace, dest_workspace):
                 source_ssh.get_file(archive_path, local_temp_path)
             
             # Clean up archive on source pod
-            source_ssh.run_commands([f"rm -f {archive_path}"])
+            source_ssh.run_commands([f"rm -f {shlex.quote(archive_path)}"])
         
         # Connect to destination pod
         click.echo(f"📡 Connecting to destination pod {dest_pod_id}...")
@@ -206,7 +210,7 @@ def sync_pods(source_pod_id, dest_pod_id, source_workspace, dest_workspace):
             
             # Check if destination directory exists, create if not
             click.echo(f"📂 Preparing destination workspace {dest_workspace}...")
-            dest_ssh.run_commands([f"mkdir -p {dest_workspace}"])
+            dest_ssh.run_commands([f"mkdir -p {shlex.quote(dest_workspace)}"])
             
             # Upload archive to destination pod
             click.echo("⬆️  Uploading archive to destination pod...")
@@ -215,16 +219,16 @@ def sync_pods(source_pod_id, dest_pod_id, source_workspace, dest_workspace):
             
             # Extract archive in destination workspace
             click.echo(f"📦 Extracting archive to {dest_workspace}/{dest_folder}...")
-            extract_command = f"cd {dest_workspace} && mkdir -p {dest_folder} && cd {dest_folder} && tar -xzf {dest_archive_path} --strip-components=1"
+            extract_command = f"cd {shlex.quote(dest_workspace)} && mkdir -p {shlex.quote(dest_folder)} && cd {shlex.quote(dest_folder)} && tar -xzf {shlex.quote(dest_archive_path)} --strip-components=1"
             dest_ssh.run_commands([extract_command])
             
             # Verify extraction and count files
-            _, stdout, _ = dest_ssh.ssh.exec_command(f"find {dest_workspace}/{dest_folder} -type f | wc -l")
+            _, stdout, _ = dest_ssh.ssh.exec_command(f"find {shlex.quote(f'{dest_workspace}/{dest_folder}')} -type f | wc -l")
             dest_file_count = stdout.read().decode().strip()
             click.echo(f"📁 Extracted {dest_file_count} files to destination")
             
             # Clean up archive on destination pod
-            dest_ssh.run_commands([f"rm -f {dest_archive_path}"])
+            dest_ssh.run_commands([f"rm -f {shlex.quote(dest_archive_path)}"])
             
             # Show final destination path
             click.echo("")

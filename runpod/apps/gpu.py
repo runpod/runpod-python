@@ -6,10 +6,13 @@ configured. CpuInstanceType values are backend cpu flavor ids.
 """
 
 import logging
+import re
 import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
+
+from ..user_agent import APPS_USER_AGENT
 
 log = logging.getLogger(__name__)
 
@@ -175,9 +178,11 @@ def resolve_gpu_string(value: str) -> List[str]:
       - pool ids ("ADA_24", case-insensitive)
       - exact device names ("NVIDIA B200")
       - enum-style names ("NVIDIA_B200")
-      - shorthand device fragments ("B200", "4090", "h100"): every
-        device whose name contains the fragment matches, so "H100"
-        selects all H100 variants
+      - nonnumeric whole device-name tokens ("A40", "h100"), including
+        tokens separated by punctuation ("A100" in "A100-SXM4-80GB")
+      - shorthand device fragments: every device whose name contains
+        the fragment matches for numeric strings ("4000", "6000") or
+        when no whole token matches
 
     unknown strings raise with the full list of valid options.
     """
@@ -195,6 +200,15 @@ def resolve_gpu_string(value: str) -> List[str]:
             return [gpu_type.value]
 
     fragment = upper.replace("_", " ")
+    if not fragment.isdecimal():
+        matches = [
+            gpu_type.value
+            for gpu_type in GpuType.all()
+            if fragment in re.findall(r"\w+", gpu_type.value.upper())
+        ]
+        if matches:
+            return matches
+
     matches = [
         gpu_type.value
         for gpu_type in GpuType.all()
@@ -286,7 +300,9 @@ def live_pool_members() -> Optional[Dict[str, Set[str]]]:
     cache = _catalog_caches.setdefault(context, _CatalogCache())
     if cache.may_fetch():
         try:
-            cache.members = _parse_catalog(get_gpus(api_key=context[1]))
+            cache.members = _parse_catalog(
+                get_gpus(api_key=context[1], user_agent=APPS_USER_AGENT)
+            )
         except Exception as exc:  # noqa: BLE001 - offline, auth, or malformed
             cache.fail(exc)
     return cache.members
@@ -303,7 +319,11 @@ async def live_pool_members_async(
     if cache.may_fetch():
         try:
             data = await run_rest_request_async(
-                "GET", CATALOG_PATH, api_key=context[1], timeout=10
+                "GET",
+                CATALOG_PATH,
+                api_key=context[1],
+                timeout=10,
+                user_agent=APPS_USER_AGENT,
             )
             cache.members = _parse_catalog(data)
         except Exception as exc:

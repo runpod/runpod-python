@@ -142,6 +142,42 @@ class TestJob(IsolatedAsyncioTestCase):
 
             assert outputs == ["OUTPUT1", "OUTPUT2"]
 
+    async def test_output_after_stream_fetches_aggregate_result(self):
+        """output() after a completed stream fetches the aggregate result
+        from /status instead of returning the stream's empty output."""
+        with patch(
+            "aiohttp.ClientSession", new_callable=AsyncMock
+        ) as mock_session_class:
+            mock_session = mock_session_class.return_value
+            mock_get = mock_session.get
+            mock_resp = AsyncMock()
+
+            responses = [
+                {"stream": [{"output": "OUTPUT1"}], "status": "IN_PROGRESS"},
+                {"stream": [], "status": "COMPLETED"},
+                {"output": "FINAL", "status": "COMPLETED"},
+            ]
+
+            async def json_side_effect():
+                return responses.pop(0) if responses else {
+                    "output": "FINAL",
+                    "status": "COMPLETED",
+                }
+
+            mock_resp.json.side_effect = json_side_effect
+            mock_get.return_value = mock_resp
+
+            headers = {
+                "Content-Type": "application/json",
+                "Authorization": "Bearer MOCK_API_KEY",
+                "X-Request-ID": "job_id",
+            }
+            job = Job("endpoint_id", "job_id", mock_session, headers)
+
+            outputs = [chunk async for chunk in job.stream()]
+            assert outputs == ["OUTPUT1"]
+            assert await job.output() == "FINAL"
+
     async def test_cancel(self):
         """
         Tests Job.cancel
@@ -274,3 +310,50 @@ if __name__ == "__main__":
     print("[ Top 10 ]")
     for stat in top_stats[:10]:
         print(stat)
+
+
+class TestJobOutputDefaultTimeout(IsolatedAsyncioTestCase):
+    """timeout=0 means "do not wait", the same as the sync client."""
+
+    async def test_output_without_timeout_does_not_raise_for_unfinished_job(self):
+        """An unfinished job returns its current (empty) output, like sync."""
+        session = AsyncMock()
+        response = AsyncMock()
+        response.json.return_value = {"status": "IN_PROGRESS"}
+        session.get.return_value = response
+
+        job = Job("endpoint_id", "job_id", session, {})
+
+        assert await job.output() is None
+
+
+class TestEndpointRunInputWrapping(IsolatedAsyncioTestCase):
+    """run() wraps bare input in {"input": ...} exactly like the sync client."""
+
+    def setUp(self):
+        import runpod
+
+        runpod.api_key = "MOCK_API_KEY"
+
+    async def _posted_json(self, endpoint_input):
+        response = MagicMock()
+        response.json = AsyncMock(return_value={"id": "job_id"})
+        session = MagicMock()
+        session.post.return_value.__aenter__.return_value = response
+
+        await Endpoint("endpoint_id", session).run(endpoint_input)
+
+        return session.post.call_args.kwargs["json"]
+
+    async def test_already_wrapped_input_is_not_wrapped_again(self):
+        assert await self._posted_json({"input": {"prompt": "hi"}}) == {
+            "input": {"prompt": "hi"}
+        }
+
+    async def test_bare_input_is_wrapped(self):
+        assert await self._posted_json({"prompt": "hi"}) == {
+            "input": {"prompt": "hi"}
+        }
+
+    async def test_already_wrapped_empty_input_is_not_wrapped_again(self):
+        assert await self._posted_json({"input": {}}) == {"input": {}}

@@ -20,6 +20,7 @@ from . import rp_capture
 from .rp_fitness import _terminate_unhealthy
 from .rp_handler import is_generator
 from .rp_job import run_job, run_job_generator
+from .rp_logger import RunPodLogger
 from .rp_ping import Heartbeat
 from .rp_prestart import (
     get_prestart_hooks,
@@ -27,6 +28,8 @@ from .rp_prestart import (
     run_prestart_phase,
 )
 from .worker_state import JobsProgress, PingJobMirror
+
+log = RunPodLogger()
 
 RUNPOD_ENDPOINT_ID = os.environ.get("RUNPOD_ENDPOINT_ID", None)
 
@@ -267,7 +270,6 @@ class WorkerAPI:
             "/runsync",
             self._sim_runsync,
             methods=["POST"],
-            response_model_exclude_none=True,
             summary="Mimics the behavior of the runsync endpoint.",
             description=RUNSYNC_DESCRIPTION,
             tags=["Synchronously Submit Request & Get Job Results"],
@@ -285,7 +287,6 @@ class WorkerAPI:
             "/status/{job_id}",
             self._sim_status,
             methods=["POST"],
-            response_model_exclude_none=True,
             summary="Mimics the behavior of the status endpoint.",
             description=STATUS_DESCRIPTION,
             tags=["Check Job Results"],
@@ -297,12 +298,24 @@ class WorkerAPI:
     def start_uvicorn(self, api_host="localhost", api_port=8000, api_concurrency=1):
         """
         Starts the Uvicorn server.
+
+        Uvicorn only accepts workers > 1 together with an import string, and
+        this app is built in-process from the handler, so concurrency above 1
+        would make uvicorn exit at startup. Run a single process instead.
         """
+        workers = int(api_concurrency)
+        if workers > 1:
+            log.warn(
+                f"API concurrency {workers} requested, but multiple uvicorn workers "
+                "require the app as an import string. Running a single worker."
+            )
+            workers = 1
+
         uvicorn.run(
             self.rp_app,
             host=api_host,
             port=int(api_port),
-            workers=int(api_concurrency),
+            workers=workers,
             log_level=os.environ.get("UVICORN_LOG_LEVEL", "info"),
             access_log=False,
         )
@@ -348,6 +361,9 @@ class WorkerAPI:
             generator_output = run_job_generator(self.config["handler"], job.__dict__)
             job_output = {"output": []}
             async for stream_output in generator_output:
+                if stream_output.get("error"):
+                    job_output = stream_output
+                    break
                 job_output["output"].append(stream_output["output"])
         else:
             job_output = await run_job(self.config["handler"], job.__dict__)
@@ -366,7 +382,7 @@ class WorkerAPI:
             thread.start()
 
         return jsonable_encoder(
-            {"id": job.id, "status": "COMPLETED", "output": job_output["output"]}
+            {"id": job.id, "status": "COMPLETED", "output": job_output.get("output", {})}
         )
 
     # ---------------------------------- stream ---------------------------------- #
@@ -384,6 +400,11 @@ class WorkerAPI:
             generator_output = run_job_generator(self.config["handler"], job.__dict__)
             stream_accumulator = []
             async for stream_output in generator_output:
+                if stream_output.get("error"):
+                    job_list.remove(job.id)
+                    return jsonable_encoder(
+                        {"id": job_id, "status": "FAILED", "error": stream_output["error"]}
+                    )
                 stream_accumulator.append({"output": stream_output["output"]})
         else:
             return jsonable_encoder(
@@ -423,6 +444,9 @@ class WorkerAPI:
             generator_output = run_job_generator(self.config["handler"], job.__dict__)
             job_output = {"output": []}
             async for stream_output in generator_output:
+                if stream_output.get("error"):
+                    job_output = stream_output
+                    break
                 job_output["output"].append(stream_output["output"])
         else:
             job_output = await run_job(self.config["handler"], job.__dict__)
@@ -443,5 +467,5 @@ class WorkerAPI:
             thread.start()
 
         return jsonable_encoder(
-            {"id": job_id, "status": "COMPLETED", "output": job_output["output"]}
+            {"id": job_id, "status": "COMPLETED", "output": job_output.get("output", {})}
         )

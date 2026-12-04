@@ -5,7 +5,7 @@
 import asyncio
 from typing import Any, Dict, Optional
 
-from runpod.endpoint.helpers import FINAL_STATES, is_completed
+from runpod.endpoint.helpers import FINAL_STATES, is_completed, raise_for_job_state
 from runpod.http_client import ClientSession
 
 
@@ -34,6 +34,7 @@ class Job:
 
         self.job_status = None
         self.job_output = None
+        self.job_error = None
 
     async def _fetch_job(self, source: str = "status") -> Dict[str, Any]:
         """Returns the raw json of the status, raises an exception if invalid.
@@ -50,6 +51,7 @@ class Job:
         if is_completed(job_state["status"]):
             self.job_status = job_state["status"]
             self.job_output = job_state.get("output", None)
+            self.job_error = job_state.get("error", None)
 
         return job_state
 
@@ -72,20 +74,33 @@ class Job:
     async def output(self, timeout: int = 0) -> Any:
         """Waits for serverless API job to complete or fail
 
+        Args:
+            timeout: Seconds to wait for completion. 0 (default) does not
+                wait, matching the sync client: an unfinished job returns
+                its current output.
+
         Returns:
             Output of job
         Raises:
-            KeyError if job Failed
+            TimeoutError: The job did not finish within timeout.
+            JobError: The job ended FAILED, TIMED_OUT or CANCELLED.
         """
-        if self.job_output is not None:
+        if self.job_status is not None:
+            if self.job_status == "COMPLETED" and self.job_output is None:
+                # stream() caches a terminal status without the aggregate
+                # output; fetch it from /status before returning the result
+                await self._fetch_job()
+            raise_for_job_state(self.job_id, self.job_status, self.job_error)
             return self.job_output
 
-        try:
-            await asyncio.wait_for(self._wait_for_completion(), timeout)
-        except asyncio.TimeoutError as exc:
-            raise TimeoutError("Job timed out.") from exc
+        if timeout > 0:
+            try:
+                await asyncio.wait_for(self._wait_for_completion(), timeout)
+            except asyncio.TimeoutError as exc:
+                raise TimeoutError("Job timed out.") from exc
 
         job_data = await self._fetch_job()
+        raise_for_job_state(self.job_id, job_data["status"], job_data.get("error"))
         return job_data.get("output", None)
 
     async def stream(self) -> Any:
@@ -157,8 +172,12 @@ class Endpoint:
         Returns:
             Newly created job
         """
+        # Same rule as the sync client: only wrap input not already wrapped.
+        if "input" not in endpoint_input:
+            endpoint_input = {"input": endpoint_input}
+
         async with self.session.post(
-            self.endpoint_url, headers=self.headers, json={"input": endpoint_input}
+            self.endpoint_url, headers=self.headers, json=endpoint_input
         ) as resp:
             json_resp = await resp.json()
 

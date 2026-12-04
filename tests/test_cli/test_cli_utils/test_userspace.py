@@ -56,3 +56,45 @@ class TestFindSSHKeyFile(unittest.TestCase):
         ]
         result = find_ssh_key_file(self.pod_ip, self.pod_port)
         self.assertIsNone(result)
+
+
+class TestKeyDiscoveryHostKeyPolicy(unittest.TestCase):
+    """Key discovery must not auto-trust unknown or changed host keys."""
+
+    @patch("paramiko.SSHClient")
+    @patch("os.path.isfile", return_value=True)
+    @patch("os.listdir", return_value=["key1"])
+    def test_uses_pinned_known_hosts_policy(self, _listdir, _isfile, mock_client):
+        import paramiko
+
+        find_ssh_key_file("127.0.0.1", 22)
+
+        instance = mock_client.return_value
+        instance.load_host_keys.assert_called_once()
+        policy = instance.set_missing_host_key_policy.call_args.args[0]
+        self.assertNotIsInstance(policy, paramiko.AutoAddPolicy)
+
+
+class TestKeyDiscoveryFailures(unittest.TestCase):
+    """Discovery reports trust failures and tolerates a missing key directory."""
+
+    @patch("paramiko.SSHClient")
+    @patch("os.listdir", side_effect=FileNotFoundError("no ssh dir"))
+    def test_missing_key_directory_means_no_keys(self, _listdir, _client):
+        self.assertIsNone(find_ssh_key_file("127.0.0.1", 22))
+
+    @patch("paramiko.SSHClient")
+    @patch("os.path.isfile", return_value=True)
+    @patch("os.listdir", return_value=["key1", "key2"])
+    def test_changed_host_key_is_raised_not_swallowed(
+        self, _listdir, _isfile, mock_client
+    ):
+        import paramiko
+
+        key = paramiko.ECDSAKey.generate()
+        error = paramiko.BadHostKeyException("127.0.0.1", key, key)
+        mock_client.return_value.connect.side_effect = error
+
+        with self.assertRaises(paramiko.BadHostKeyException):
+            find_ssh_key_file("127.0.0.1", 22)
+        mock_client.return_value.connect.assert_called_once()

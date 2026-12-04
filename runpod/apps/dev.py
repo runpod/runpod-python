@@ -9,6 +9,7 @@ api is the only source of truth; nothing is persisted locally.
 import asyncio
 import logging
 import os as _os
+import secrets
 from typing import Dict, List, Optional, Set, Union
 
 from .api import AppsApiClient
@@ -115,8 +116,13 @@ def _endpoint_input(
     generation: int = 1,
     *,
     pool_members: Optional[Dict[str, Set[str]]] = None,
+    template_name: Optional[str] = None,
 ) -> Dict:
-    """build a live endpoint payload with an atomically bound container config."""
+    """build a live endpoint payload with an atomically bound container config.
+
+    template_name names the bound template; without it the api client
+    falls back to the endpoint name.
+    """
 
     spec.validate()
     resource_env = _render_env(spec.env)
@@ -163,6 +169,8 @@ def _endpoint_input(
         },
     }
 
+    if template_name:
+        payload["template"]["name"] = template_name
     if spec.flashboot:
         payload["flashBootType"] = "FLASHBOOT"
 
@@ -189,8 +197,7 @@ def _endpoint_input(
 
         payload["gpuIds"] = gpu_ids_value(spec.gpu, pool_members=pool_members)
         payload["gpuCount"] = spec.gpu_count
-        if spec.min_cuda_version:
-            payload["minCudaVersion"] = spec.min_cuda_version
+        payload["minCudaVersion"] = spec.effective_min_cuda_version
     return payload
 
 
@@ -223,6 +230,14 @@ class DevSession:
         self._payloads: Dict[str, Dict] = {}
         # volumes resolve once per session (placement is stable)
         self._volume_resolver = None
+        # template names are unique per owner, and a deleted endpoint keeps
+        # its template for a while, so a fixed name collides when the same
+        # app starts again soon after. endpoint names stay fixed for adoption.
+        self._template_token = secrets.token_hex(3)
+
+    def _template_name(self, endpoint_name: str) -> str:
+        """this session's name for an endpoint's bound template."""
+        return f"{endpoint_name}-{self._template_token}"
 
     def _emit(self, event: str, *args) -> None:
         emit(self.events, event, *args)
@@ -269,6 +284,12 @@ class DevSession:
             for name in secret_names(handle.spec.env)
         ]
         await validate_secrets(referenced, api=self.api)
+        from .volume import VolumeResolver
+
+        self._volume_resolver = VolumeResolver(self.api, events=self.events)
+        await self._volume_resolver.preflight(
+            [handle.spec for app in self.apps for handle in app.resources.values()]
+        )
         for app in self.apps:
             # task targets read the sink off the app at resolve time
             app._dev_events = self.events
@@ -287,7 +308,11 @@ class DevSession:
                 if needs_gpu_catalog(spec.gpu):
                     members = await self.api.gpu_pool_members()
                 payload = _endpoint_input(
-                    app, spec, self.generation, pool_members=members or {}
+                    app,
+                    spec,
+                    self.generation,
+                    pool_members=members or {},
+                    template_name=self._template_name(name),
                 )
                 await self._attach_volumes(payload, spec, app)
 
@@ -328,6 +353,13 @@ class DevSession:
         requests execute in fresh processes. added resources are
         provisioned, removed ones deleted."""
 
+        from .volume import VolumeResolver
+
+        if self._volume_resolver is None:
+            self._volume_resolver = VolumeResolver(self.api, events=self.events)
+        await self._volume_resolver.preflight(
+            [handle.spec for app in apps for handle in app.resources.values()]
+        )
         self.generation += 1
         self.apps = apps
         for app in apps:
@@ -370,7 +402,11 @@ class DevSession:
             if needs_gpu_catalog(handle.spec.gpu):
                 members = await self.api.gpu_pool_members()
             payload = _endpoint_input(
-                app, handle.spec, self.generation, pool_members=members or {}
+                app,
+                handle.spec,
+                self.generation,
+                pool_members=members or {},
+                template_name=self._template_name(name),
             )
             await self._attach_volumes(payload, handle.spec, app)
 

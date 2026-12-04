@@ -1,14 +1,17 @@
+import posixpath
 import time
 from operator import itemgetter
 from typing import Optional
 
 import click
 
+from runpod._hosts import proxy_url
 from runpod.api.rest import run_rest_request
 from runpod.cli.groups.pod.commands import sync_pods
 from runpod.rp_cli import compute
 from runpod.rp_cli.api import api_errors, list_all
-from runpod.rp_cli.options import container_fields
+from runpod.rp_cli.options import DEFAULT_MOUNT_PATH, container_fields
+from runpod.rp_cli.volume import _choices as volume_choices, _get_volume
 from runpod.rp_cli.output import (
     completer,
     confirm,
@@ -21,7 +24,6 @@ from runpod.rp_cli.output import (
 )
 
 STATUSES = ["PROVISIONING", "STARTING", "RUNNING", "EXITED", "ERROR", "TERMINATED"]
-DEFAULT_MOUNT_PATH = "/workspace"
 WAIT_TIMEOUT = 600
 WAIT_INTERVAL = 5
 
@@ -51,12 +53,7 @@ _complete_datacenters = completer(
         for dc in compute.list_datacenters()
     ]
 )
-_complete_network_volumes = completer(
-    lambda: [
-        (volume["id"], f"{volume.get('name')} {volume.get('dataCenter')}")
-        for volume in list_all("/v2/network-volumes", "networkVolumes")
-    ]
-)
+_complete_volumes = completer(volume_choices)
 _complete_registries = completer(
     lambda: [
         (registry["name"], registry["id"])
@@ -151,7 +148,7 @@ def _show(pod: dict, as_json: bool) -> None:
         "ssh": (ssh.get("proxy") or {}).get("command"),
         "ssh direct": (ssh.get("direct") or {}).get("command"),
         "urls": [
-            f"https://{pod['id']}-{port.split('/')[0]}.proxy.runpod.net"
+            proxy_url(pod["id"], port.split("/")[0])
             for port in pod.get("ports", [])
             if port.endswith("/http")
         ],
@@ -197,25 +194,34 @@ def _wait_running(pod_id: str, since: float, previous: Optional[dict] = None) ->
 
 
 def _container_body(
-    options: dict, current: Optional[dict] = None, unset_env=()
+    options: dict, current: Optional[dict] = None, unset_env=(), network_centers=None
 ) -> dict:
     """build container settings, preserving existing environment and mount paths."""
     current = current or {}
     body = container_fields(options, current, unset_env)
     mounts = {}
-    for kind in ("persistent", "network", "global"):
-        value = options[f"{kind}_volume"]
-        if value is None:
-            continue
+    values = (
+        [("persistent", options["persistent_volume"])]
+        if options["persistent_volume"] is not None
+        else []
+    )
+    values.extend((None, value) for value in options["volume"])
+    for kind, value in values:
         head, sep, path = value.partition(":")
-        flag = f"--{kind}-volume"
+        flag = "--persistent-volume" if kind == "persistent" else "--volume"
         if not head or (sep and not path):
             raise click.BadParameter(
                 f"'{value}' should look like VALUE[:PATH]", param_hint=flag
             )
+        if kind is None:
+            kind, record = _get_volume(head)
+            if kind == "network" and network_centers is not None:
+                network_centers.add(record["dataCenter"])
         existing = (current.get("mounts") or {}).get(kind)
         if kind != "persistent":
-            existing = existing[0] if existing else None
+            existing = next(
+                (mount for mount in existing or [] if mount["volumeId"] == head), None
+            )
         path = path or (existing or {}).get("path")
         if kind != "global":
             path = path or DEFAULT_MOUNT_PATH
@@ -226,8 +232,40 @@ def _container_body(
                 )
             mounts[kind] = {"size": int(head), "path": path}
         else:
-            mounts[kind] = [{"volumeId": head, **({"path": path} if path else {})}]
+            if any(mount["volumeId"] == head for mount in mounts.get(kind, [])):
+                raise click.BadParameter(
+                    f"volume {head!r} is specified more than once", param_hint=flag
+                )
+            mounts.setdefault(kind, []).append(
+                {"volumeId": head, **({"path": path} if path else {})}
+            )
     if mounts:
+        effective_mounts = dict(current.get("mounts") or {})
+        for kind, entries in mounts.items():
+            if kind == "persistent":
+                effective_mounts[kind] = entries
+                continue
+            replaced_ids = {mount["volumeId"] for mount in entries}
+            effective_mounts[kind] = [
+                mount
+                for mount in effective_mounts.get(kind) or []
+                if mount["volumeId"] not in replaced_ids
+            ] + entries
+        paths = set()
+        for kind, entries in effective_mounts.items():
+            if not entries:
+                continue
+            for mount in ([entries] if kind == "persistent" else entries):
+                if not mount.get("path"):
+                    continue
+                path = posixpath.normpath(mount["path"])
+                if path.startswith("//"):
+                    path = path[1:]
+                if path in paths:
+                    raise click.UsageError(
+                        f"multiple volumes target {path!r}. use a distinct :PATH for each volume"
+                    )
+                paths.add(path)
         body["mounts"] = mounts
     return body
 
@@ -266,17 +304,12 @@ _CONTAINER_OPTIONS = [
         help=f"Host-local persistent volume (path defaults to {DEFAULT_MOUNT_PATH}).",
     ),
     click.option(
-        "--network-volume",
+        "--volume",
         metavar="ID[:PATH]",
-        default=None,
-        shell_complete=_complete_network_volumes,
-        help=f"Network volume to mount (path defaults to {DEFAULT_MOUNT_PATH}).",
-    ),
-    click.option(
-        "--global-volume",
-        metavar="ID[:PATH]",
-        default=None,
-        help="Global volume to mount.",
+        multiple=True,
+        shell_complete=_complete_volumes,
+        help="Network or global volume to mount, resolved by ID. Repeatable. "
+        f"Network paths default to {DEFAULT_MOUNT_PATH}.",
     ),
     click.option(
         "--args",
@@ -399,15 +432,20 @@ def _gpu_body(
     return body
 
 
-def _datacenter_ids(regions, data_centers, network_volume) -> list[str]:
+def _datacenter_ids(regions, data_centers, network_centers) -> list[str]:
     ids = (
         compute.resolve_regions(regions, compute.list_datacenters()) if regions else []
     )
     ids += [dc for dc in data_centers if dc not in ids]
-    if not ids and network_volume:
-        volume_id = network_volume.partition(":")[0]
-        volume = run_rest_request("GET", f"/v2/network-volumes/{volume_id}")
-        ids = [volume["dataCenter"]]
+    if len(network_centers) > 1:
+        raise click.UsageError("a pod's network volumes must share a data center")
+    if network_centers:
+        center = next(iter(network_centers))
+        if ids and center not in ids:
+            raise click.UsageError(
+                f"network volumes are in {center}, outside the requested placement"
+            )
+        ids = ids or [center]
     return ids
 
 
@@ -445,8 +483,12 @@ def _create_body(
             raise click.UsageError("pass a NAME")
         name = click.prompt("pod name")
 
-    body = {"name": name, **_container_body(container)}
-    datacenter_ids = _datacenter_ids(regions, data_centers, container["network_volume"])
+    network_centers = set()
+    body = {
+        "name": name,
+        **_container_body(container, network_centers=network_centers),
+    }
+    datacenter_ids = _datacenter_ids(regions, data_centers, network_centers)
     if datacenter_ids:
         body["dataCenterIds"] = datacenter_ids
     if cloud:
@@ -653,15 +695,18 @@ def update(pod_id, name, unset_env, locked, as_json, **container):
         needs_current = (
             container["env"]
             or unset_env
-            or any(
-                container[key]
-                for key in ("persistent_volume", "network_volume", "global_volume")
-            )
+            or any(container[key] for key in ("persistent_volume", "volume"))
         )
         current = (
             run_rest_request("GET", f"/v2/pods/{pod_id}") if needs_current else None
         )
-        body = _container_body(container, current, unset_env)
+        network_centers = set()
+        body = _container_body(
+            container, current, unset_env, network_centers=network_centers
+        )
+        if network_centers:
+            pod_center = current.get("dataCenterId")
+            _datacenter_ids((), [pod_center] if pod_center else (), network_centers)
         if name:
             body["name"] = name
         if locked is not None:

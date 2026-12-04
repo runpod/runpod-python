@@ -2,7 +2,7 @@
 
 **Last Updated**: 2026-06-18
 **Module**: `runpod/serverless/`
-**Python Support**: 3.10-3.14
+**Python Support**: 3.11-3.14
 
 ---
 

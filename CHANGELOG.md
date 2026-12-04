@@ -5,6 +5,14 @@
 ### Features
 
 * Apps expose `NetworkVolume` and `GlobalVolume` resources with explicit path-keyed mounts, lazy create-if-missing provisioning, and execution-bound filesystem access. Global volumes use GraphQL for lookup and creation.
+* Deployed Flash calls use endpoint or pod runtime credentials. Release requires deployed support from [RunPod#6686](https://github.com/runpod/RunPod/pull/6686), [ai-api#1176](https://github.com/runpod/ai-api/pull/1176), and [sdk-runtime#4](https://github.com/runpod-workers/sdk-runtime/pull/4).
+
+### Breaking Changes
+
+* Native `@app.api` routes validate paths and signatures during class decoration. Invalid declarations raise immediately during module import and prevent worker startup. GET handlers take only `self`. POST, PUT, PATCH, and DELETE handlers take `self` and at most one required positional JSON-object body. Its annotation can be omitted, `dict`, `typing.Dict`, `Any`, `dict[str, Any]`, or `typing.Dict[str, Any]`. Migrate routes that need path parameters, query parameters, or body schemas to a zero-argument `@app.api` factory returning a FastAPI app.
+* Production endpoint environment variables reserve `RUNPOD_API_KEY` and runtime identity fields. Workers authenticate Flash calls with platform-issued runtime credentials; application credentials must use non-reserved environment names.
+* Deployed workers can invoke Flash resources only within their own app and environment, including through `Queue`, `Api`, and `Task` stubs. Local clients use account credentials subject to their permissions.
+* Remote queues, tasks, and JSON API calls require finite JSON-compatible arguments and results in local, dev, and deployed execution. Dev workers receive source separately from the JSON argument contract. Explicit `.local()` calls run Python directly.
 
 ### Bug Fixes
 
@@ -14,6 +22,117 @@
 * Global volume attachments require GPU compute for tasks and endpoints.
 * Deployment artifacts apply project ignore rules and mandatory secret-file exclusions while preserving vendored dependency assets.
 * Synchronous calls wait across polling timeouts on Python 3.10 and propagate operation timeouts.
+
+## [2.4.1](https://github.com/runpod/runpod-python/compare/v2.4.0...v2.4.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **apps:** close the async generator when a sync stream stops early ([#767](https://github.com/runpod/runpod-python/issues/767)) ([833779f](https://github.com/runpod/runpod-python/commit/833779fc41f9dc8f20deb4daa3f70488c3a6fc05))
+* **apps:** fail fast on unknown job id for cancel, retry and stream ([#766](https://github.com/runpod/runpod-python/issues/766)) ([e878b7b](https://github.com/runpod/runpod-python/commit/e878b7b2fc16aa5edea6db1b00bff1e5c731398b))
+* **apps:** validate all volume placements before provisioning ([#738](https://github.com/runpod/runpod-python/issues/738)) ([ddd8972](https://github.com/runpod/runpod-python/commit/ddd8972f8a8170c13619ade2a14476ba03ddfb55))
+* **apps:** wait for cleanup when interrupted mid-schedule ([#788](https://github.com/runpod/runpod-python/issues/788)) ([4dceeb2](https://github.com/runpod/runpod-python/commit/4dceeb2d54b174e7ed840f393b3ae27920ee3c1b))
+* **cli:** pin pod SSH host keys and quote remote paths ([#758](https://github.com/runpod/runpod-python/issues/758)) ([09bcfe2](https://github.com/runpod/runpod-python/commit/09bcfe29277af23a7c7fdc4e9cb3f2f1fb4202d5))
+* **endpoint:** fix timeout, cancel, retry and input bugs in clients ([#762](https://github.com/runpod/runpod-python/issues/762)) ([f4d7992](https://github.com/runpod/runpod-python/commit/f4d7992051410817666b8923d9cbdacca7e859f3))
+* **serverless:** clean() removes downloaded files from the jobs dir ([#764](https://github.com/runpod/runpod-python/issues/764)) ([726106f](https://github.com/runpod/runpod-python/commit/726106f7157b59ef74af8ea1ddabfb227d5c57fa))
+* **serverless:** fix S3 transfer config, fail loudly without boto3 ([#763](https://github.com/runpod/runpod-python/issues/763)) ([3c4f14b](https://github.com/runpod/runpod-python/commit/3c4f14b65445c1621fa74d212576867f0f7f38cd))
+* **serverless:** fork the heartbeat process on Linux ([#756](https://github.com/runpod/runpod-python/issues/756)) ([e33b90b](https://github.com/runpod/runpod-python/commit/e33b90b3f70c66054cac8383b481781b05e93566))
+* **serverless:** limit zip size and member count on download ([#757](https://github.com/runpod/runpod-python/issues/757)) ([a0195f0](https://github.com/runpod/runpod-python/commit/a0195f0df00e5664a1652d3d7db2ebc96824592f))
+* **serverless:** make return size tip log and measure serialized size ([#760](https://github.com/runpod/runpod-python/issues/760)) ([bf7112d](https://github.com/runpod/runpod-python/commit/bf7112dc6c2a03b4bd83426a7d2c7405cc956379))
+* **serverless:** make VolumeCache manifest and extract crash-safe ([#765](https://github.com/runpod/runpod-python/issues/765)) ([d69fbaf](https://github.com/runpod/runpod-python/commit/d69fbafd1a06e85743960a0bbe90ae314bd5d7bc))
+* **serverless:** refresh the worker after a stopped job ([#754](https://github.com/runpod/runpod-python/issues/754)) ([d3585ad](https://github.com/runpod/runpod-python/commit/d3585adf6845375f9694883796fd74db29408519))
+* **serverless:** retry result upload on connection errors ([#759](https://github.com/runpod/runpod-python/issues/759)) ([0212f28](https://github.com/runpod/runpod-python/commit/0212f2820f8e4c8956117a8ff35b797844331adc))
+* **serverless:** run one uvicorn worker for realtime concurrency &gt; 1 ([#761](https://github.com/runpod/runpod-python/issues/761)) ([be7cfaa](https://github.com/runpod/runpod-python/commit/be7cfaad15434f48c0b3fa6d958bafdd26f85ffd))
+
+## [2.4.0](https://github.com/runpod/runpod-python/compare/v2.3.0...v2.4.0) (2026-11-20)
+
+
+### Features
+
+* **cli:** manage and clean up volumes across storage types ([#741](https://github.com/runpod/runpod-python/issues/741)) ([02bd8a7](https://github.com/runpod/runpod-python/commit/02bd8a725ede91f08a474f94b9b6fa7145ac93fc))
+
+
+### Bug Fixes
+
+* **apps:** default GPU resources to CUDA 12.8 hosts ([#743](https://github.com/runpod/runpod-python/issues/743)) ([7349d7b](https://github.com/runpod/runpod-python/commit/7349d7b8c5f3c655c76133a02877e5d46ed17674))
+* **apps:** match A40 shorthand to the A40 device ([#737](https://github.com/runpod/runpod-python/issues/737)) ([35615c5](https://github.com/runpod/runpod-python/commit/35615c52fcbb03cff2ace1e18312acc67347d57c))
+* **apps:** preserve virtualenv dependencies during discovery rescans ([#740](https://github.com/runpod/runpod-python/issues/740)) ([dd92f6e](https://github.com/runpod/runpod-python/commit/dd92f6ebf79e1c8ce66d252a1d485b17b268910b))
+* **apps:** reject unschedulable cpu5 datacenter pins ([#739](https://github.com/runpod/runpod-python/issues/739)) ([c0a0708](https://github.com/runpod/runpod-python/commit/c0a0708766ddb9b883d545e89f958249f996b9d3))
+* **apps:** user secrets (e.g. HF_TOKEN) are written in plain text into the uploaded build manifest ([#698](https://github.com/runpod/runpod-python/issues/698)) ([574f867](https://github.com/runpod/runpod-python/commit/574f867048ba237099bd75a502259e74a6abb0f8))
+* **apps:** wait for queue jobs with longer execution timeouts ([#742](https://github.com/runpod/runpod-python/issues/742)) ([0600624](https://github.com/runpod/runpod-python/commit/060062459babc996bffcfae70cc14285b4a50633))
+* bootstrap custom runtimes from GitHub release assets ([#706](https://github.com/runpod/runpod-python/issues/706)) ([2b5b76c](https://github.com/runpod/runpod-python/commit/2b5b76c6aa52f5547db33a5c3aca77b034264c4e))
+
+
+### Performance Improvements
+
+* **serverless:** take the next job while a result uploads ([#726](https://github.com/runpod/runpod-python/issues/726)) ([fc1753a](https://github.com/runpod/runpod-python/commit/fc1753a97ad11451daf8cd70263f1af8352f4118))
+
+## [2.3.0](https://github.com/runpod/runpod-python/compare/v2.2.1...v2.3.0) (2026-11-17)
+
+
+### Features
+
+* **serverless:** log VolumeCache hydrate range retries ([#709](https://github.com/runpod/runpod-python/issues/709)) ([ed053b2](https://github.com/runpod/runpod-python/commit/ed053b290b5c88925a69e9fbee488442e3fa72b5))
+
+
+### Bug Fixes
+
+* **apps:** allow sync SDK calls in async entrypoints ([#720](https://github.com/runpod/runpod-python/issues/720)) ([cea3c2a](https://github.com/runpod/runpod-python/commit/cea3c2a414fe1ee4887f6fca824711e31fa48a17))
+* **apps:** deploy every function when an App is split across files ([#710](https://github.com/runpod/runpod-python/issues/710)) ([b71bd96](https://github.com/runpod/runpod-python/commit/b71bd9661bd4f01da01ff1bcaddee2d35427c4b9))
+* **apps:** fail builds with conflicting dependency pins ([#716](https://github.com/runpod/runpod-python/issues/716)) ([64e35a3](https://github.com/runpod/runpod-python/commit/64e35a3365e9093c69a9344c3ed7b1d3a8a4c232))
+* **apps:** identify jobs in status lookup errors ([#712](https://github.com/runpod/runpod-python/issues/712)) ([517701c](https://github.com/runpod/runpod-python/commit/517701c962cc26ff92b29f858af68a6d34e471cd))
+* **apps:** include sanitized response details in HTTP errors ([#719](https://github.com/runpod/runpod-python/issues/719)) ([fd16b99](https://github.com/runpod/runpod-python/commit/fd16b99fb59a593105dc3ff1b428fd5e616370be))
+* **apps:** reject classes in queue and task decorators ([#715](https://github.com/runpod/runpod-python/issues/715)) ([34c21f7](https://github.com/runpod/runpod-python/commit/34c21f7b9fab068eb2f165020ab0a52cf93c4f0c))
+* **apps:** reject unsupported native API route parameters ([#713](https://github.com/runpod/runpod-python/issues/713)) ([2d9471b](https://github.com/runpod/runpod-python/commit/2d9471b0eb89ea066aa9d6cd12cb0693ec133716))
+* **apps:** tag HTTP traffic with apps user agent ([#707](https://github.com/runpod/runpod-python/issues/707)) ([59e3c2d](https://github.com/runpod/runpod-python/commit/59e3c2d6673d8ada29c9037eb44443af1dc39251))
+* **cli:** tolerate unencodable characters in redirected output ([#723](https://github.com/runpod/runpod-python/issues/723)) ([8714afe](https://github.com/runpod/runpod-python/commit/8714afee4cc1d475210dae10292ad8cbd6c3aef4))
+
+
+### Performance Improvements
+
+* **apps:** vendor fastapi without the [standard] extra ([#727](https://github.com/runpod/runpod-python/issues/727)) ([6d284e4](https://github.com/runpod/runpod-python/commit/6d284e4f547132e6d8218041bbfead8be67f74bd))
+* **serverless:** 8x64 MiB VolumeCache hydrate ([#691](https://github.com/runpod/runpod-python/issues/691)) ([5013bc5](https://github.com/runpod/runpod-python/commit/5013bc5a55774502a66785c84ef77dcf3276ddad))
+
+
+### Documentation
+
+* **readme:** make the top-level README sample runnable and safe ([#695](https://github.com/runpod/runpod-python/issues/695)) ([7b16c38](https://github.com/runpod/runpod-python/commit/7b16c38b9c0ae340dfb464198b2808bf8bb68803))
+
+## [2.2.1](https://github.com/runpod/runpod-python/compare/v2.2.0...v2.2.1) (2026-11-10)
+
+
+### Bug Fixes
+
+* **apps:** a `runpod` pin in `dependencies=[...]` silently produces a mixed install on workers ([#700](https://github.com/runpod/runpod-python/issues/700)) ([16a0280](https://github.com/runpod/runpod-python/commit/16a0280085f7d3fee2f75ba1aa946a50d34ac854))
+* **apps:** give new deployed endpoints unique template names ([#696](https://github.com/runpod/runpod-python/issues/696)) ([c930098](https://github.com/runpod/runpod-python/commit/c930098a02540e327a695a855b49026c73508c14))
+* **cli:** make agent login a two-step flow ([#711](https://github.com/runpod/runpod-python/issues/711)) ([cbf681b](https://github.com/runpod/runpod-python/commit/cbf681b3c5cd4b3a42964472fe19aa1c5f100221))
+* **endpoint:** Endpoint.run_sync drops the error of a FAILED job ([#699](https://github.com/runpod/runpod-python/issues/699)) ([05a77b3](https://github.com/runpod/runpod-python/commit/05a77b3370fec18f6ba2f6201dbd8b585ee22260))
+* **version:** report the imported tree's version ([#708](https://github.com/runpod/runpod-python/issues/708)) ([13dfbe5](https://github.com/runpod/runpod-python/commit/13dfbe57ad36fbe8cb53a2d788cab88951f437e9))
+
+
+### Documentation
+
+* **examples:** fix broken and stale examples under examples/ ([#694](https://github.com/runpod/runpod-python/issues/694)) ([18d5fee](https://github.com/runpod/runpod-python/commit/18d5fee7a0612f800decb00d57d05fe439ca2f2c))
+
+## [2.2.0](https://github.com/runpod/runpod-python/compare/v2.1.0...v2.2.0) (2026-11-09)
+
+
+### Features
+
+* invoke deployed flash tasks with runtime credentials (SEC-375 CON-1833) ([#644](https://github.com/runpod/runpod-python/issues/644)) ([367f174](https://github.com/runpod/runpod-python/commit/367f174ef14cc7fcf909a3b26413c3f2d38cbd9b))
+* make console, proxy, and endpoint hosts configurable ([#684](https://github.com/runpod/runpod-python/issues/684)) ([b9583f7](https://github.com/runpod/runpod-python/commit/b9583f7c0a02e6c0cbb9598538393fc239d88852))
+* resumable network volume upload and download ([#655](https://github.com/runpod/runpod-python/issues/655)) ([a677ee9](https://github.com/runpod/runpod-python/commit/a677ee9f08f21da5a29cc126ed63032fc1063365))
+
+
+### Bug Fixes
+
+* **apps:** accept datacenter ids outside the built-in list ([#690](https://github.com/runpod/runpod-python/issues/690)) ([dbc251a](https://github.com/runpod/runpod-python/commit/dbc251ac8ba87ed4cc53f71010bc8c87dba1c77d))
+* **serverless:** stop taking jobs after a per-job refresh_worker (SLS-900) ([#663](https://github.com/runpod/runpod-python/issues/663)) ([8ca9d9b](https://github.com/runpod/runpod-python/commit/8ca9d9bcfdc0ad1792e899cdef49a4fd172fbb13))
+
+
+### Documentation
+
+* rename getting_Started.md to getting_started.md ([#697](https://github.com/runpod/runpod-python/issues/697)) ([fbcabcd](https://github.com/runpod/runpod-python/commit/fbcabcd73889783d8e03b6261154891f13b0d9d6))
 
 ## [2.1.0](https://github.com/runpod/runpod-python/compare/v2.0.0...v2.1.0) (2026-11-03)
 
