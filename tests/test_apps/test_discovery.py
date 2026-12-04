@@ -95,6 +95,36 @@ def test_package_relative_imports_preserve_local_handle_identity(tmp_path, singl
         assert module.double.local(3) == 3 * factor
 
 
+def test_rescan_discards_stale_bytecode_without_module_cached_attr(tmp_path):
+    # python 3.15 stops setting module.__cached__; the bytecode path is only
+    # on __spec__.cached. an edit that keeps mtime and size must still load.
+    package = tmp_path / "discovery_bytecode_package"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    helper = package / "helpers.py"
+    helper.write_text("FACTOR = 2\n")
+    target = package / "main.py"
+    target.write_text(
+        "from runpod import App\n"
+        "from .helpers import FACTOR\n"
+        "app = App('bytecode')\n"
+    )
+    original_mtime = helper.stat().st_mtime_ns
+    os.utime(helper, ns=(original_mtime, original_mtime))
+    discover_apps(tmp_path)
+    loaded = sys.modules["discovery_bytecode_package.helpers"]
+    assert loaded.FACTOR == 2
+    assert Path(loaded.__spec__.cached).exists()
+    if hasattr(loaded, "__cached__"):
+        del loaded.__cached__
+
+    helper.write_text("FACTOR = 3\n")
+    os.utime(helper, ns=(original_mtime, original_mtime))
+    discover_apps(tmp_path)
+
+    assert importlib.import_module("discovery_bytecode_package.helpers").FACTOR == 3
+
+
 def test_discovery_restores_existing_invocation_guard(tmp_path, monkeypatch):
     target = tmp_path / "main.py"
     target.write_text("raise RuntimeError('broken')\n")
