@@ -102,7 +102,7 @@ def validate(
     or
     {"validated_input": {"input1": "value1", "input2": "value2"}
     """
-    error_list = []
+    error_list: list[str] = []
     validated_input = raw_input.copy()
 
     # Separate the process into functions for better readability
@@ -113,7 +113,9 @@ def validate(
     )
     _validate_input_against_schema(schema, validated_input, error_list)
 
-    validation_return = {"validated_input": validated_input}
+    validation_return: dict[str, dict[str, Any] | list[str]] = {
+        "validated_input": validated_input
+    }
     if error_list:
         validation_return = {"errors": error_list}
 

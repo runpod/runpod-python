@@ -3,7 +3,6 @@
 import importlib
 import logging
 import os
-from typing import TYPE_CHECKING
 
 # early serverless-worker startup gate (fitness/hardware checks). safe to
 # call at import time: it no-ops outside eligible worker processes and
@@ -38,9 +37,9 @@ _LAZY_ATTRS = {
     "update_endpoint_template": "runpod.api.ctl_commands",
     "update_user_settings": "runpod.api.ctl_commands",
     # config helpers
-    "check_credentials": "runpod.cli.groups.config.functions",
-    "get_credentials": "runpod.cli.groups.config.functions",
-    "set_credentials": "runpod.cli.groups.config.functions",
+    "check_credentials": "runpod.auth.credentials",
+    "get_credentials": "runpod.auth.credentials",
+    "set_credentials": "runpod.auth.credentials",
     # endpoint clients
     "AsyncioEndpoint": "runpod.endpoint",
     "AsyncioJob": "runpod.endpoint",
@@ -75,153 +74,6 @@ _LAZY_ATTRS = {
     "serverless": "runpod.serverless",
 }
 
-# type checkers cannot see through __getattr__; mirror the lazy table so
-# consumers get real definitions (tests/test_init_typing.py keeps it in sync)
-if TYPE_CHECKING:
-    from runpod import (
-        serverless as serverless,
-    )
-    from runpod._logger import (
-        RunPodLogger as RunPodLogger,
-    )
-    from runpod.api.ctl_commands import (
-        create_container_registry_auth as create_container_registry_auth,
-    )
-    from runpod.api.ctl_commands import (
-        create_endpoint as create_endpoint,
-    )
-    from runpod.api.ctl_commands import (
-        create_pod as create_pod,
-    )
-    from runpod.api.ctl_commands import (
-        create_template as create_template,
-    )
-    from runpod.api.ctl_commands import (
-        delete_container_registry_auth as delete_container_registry_auth,
-    )
-    from runpod.api.ctl_commands import (
-        get_endpoints as get_endpoints,
-    )
-    from runpod.api.ctl_commands import (
-        get_gpu as get_gpu,
-    )
-    from runpod.api.ctl_commands import (
-        get_gpus as get_gpus,
-    )
-    from runpod.api.ctl_commands import (
-        get_pod as get_pod,
-    )
-    from runpod.api.ctl_commands import (
-        get_pods as get_pods,
-    )
-    from runpod.api.ctl_commands import (
-        get_user as get_user,
-    )
-    from runpod.api.ctl_commands import (
-        resume_pod as resume_pod,
-    )
-    from runpod.api.ctl_commands import (
-        stop_pod as stop_pod,
-    )
-    from runpod.api.ctl_commands import (
-        terminate_pod as terminate_pod,
-    )
-    from runpod.api.ctl_commands import (
-        update_container_registry_auth as update_container_registry_auth,
-    )
-    from runpod.api.ctl_commands import (
-        update_endpoint_template as update_endpoint_template,
-    )
-    from runpod.api.ctl_commands import (
-        update_user_settings as update_user_settings,
-    )
-    from runpod.apps import (
-        Api as Api,
-    )
-    from runpod.apps import (
-        App as App,
-    )
-    from runpod.apps import (
-        DataCenter as DataCenter,
-    )
-    from runpod.apps import (
-        EndpointNotFound as EndpointNotFound,
-    )
-    from runpod.apps import (
-        GlobalVolume as GlobalVolume,
-    )
-    from runpod.apps import (
-        Job as Job,
-    )
-    from runpod.apps import (
-        Model as Model,
-    )
-    from runpod.apps import (
-        NetworkVolume as NetworkVolume,
-    )
-    from runpod.apps import (
-        Queue as Queue,
-    )
-    from runpod.apps import (
-        Secret as Secret,
-    )
-    from runpod.apps import (
-        Task as Task,
-    )
-    from runpod.apps import (
-        Volume as Volume,
-    )
-    from runpod.apps import (
-        is_local as is_local,
-    )
-    from runpod.apps import (
-        local_entrypoint as local_entrypoint,
-    )
-    from runpod.apps.gpu import (
-        CpuInstanceType as CpuInstanceType,
-    )
-    from runpod.apps.gpu import (
-        GpuGroup as GpuGroup,
-    )
-    from runpod.apps.gpu import (
-        GpuType as GpuType,
-    )
-    from runpod.apps.markers import (
-        delete as delete,
-    )
-    from runpod.apps.markers import (
-        get as get,
-    )
-    from runpod.apps.markers import (
-        init as init,
-    )
-    from runpod.apps.markers import (
-        patch as patch,
-    )
-    from runpod.apps.markers import (
-        post as post,
-    )
-    from runpod.apps.markers import (
-        put as put,
-    )
-    from runpod.cli.groups.config.functions import (
-        check_credentials as check_credentials,
-    )
-    from runpod.cli.groups.config.functions import (
-        get_credentials as get_credentials,
-    )
-    from runpod.cli.groups.config.functions import (
-        set_credentials as set_credentials,
-    )
-    from runpod.endpoint import (
-        AsyncioEndpoint as AsyncioEndpoint,
-    )
-    from runpod.endpoint import (
-        AsyncioJob as AsyncioJob,
-    )
-    from runpod.endpoint import (
-        Endpoint as Endpoint,
-    )
 
 # lazy names resolve through __getattr__, so __all__ derives from the
 # lazy table plus the eagerly-defined module attributes
@@ -248,22 +100,10 @@ def _selected_profile() -> str:
 
 
 def _load_api_key():
-    """resolve the api key from the environment, then stored credentials.
+    """resolve the api key from the environment or selected profile."""
+    from .auth import load_api_key
 
-    the credential lookup is deferred (and tolerant of a missing cli
-    dependency closure) so a bare `import runpod` never drags in the
-    config/cli modules; the deployed worker gets its key from the env.
-    """
-    key = os.environ.get("RUNPOD_API_KEY")
-    if key:
-        return key
-    try:
-        creds = importlib.import_module(
-            "runpod.cli.groups.config.functions"
-        ).get_credentials(profile)
-    except Exception:  # noqa: BLE001 - no stored key is a valid state
-        return None
-    return creds.get("api_key") if creds else None
+    return load_api_key(profile)
 
 
 def __getattr__(name):
@@ -291,6 +131,7 @@ api_key = _load_api_key()  # pylint: disable=invalid-name
 endpoint_url_base = os.environ.get(
     "RUNPOD_ENDPOINT_BASE_URL", "https://api.runpod.ai/v2"
 )  # pylint: disable=invalid-name
+_initial_endpoint_url_base = endpoint_url_base
 
 
 # --------------------------- Force Logging Levels --------------------------- #

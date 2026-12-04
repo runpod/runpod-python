@@ -66,7 +66,7 @@ async def get_stop_signals(session: ClientSession) -> list[str]:
                 response.request_info,
                 response.history,
                 status=response.status,
-                message=response.reason,
+                message=response.reason or "",
             )
 
         response.raise_for_status()
@@ -147,18 +147,18 @@ async def get_job(
 
         if response.status == 204:
             log.debug("rp_job | Received 204 status, no jobs.")
-            return
+            return None
 
         if response.status == 400:
             log.debug("rp_job | Received 400 status, expected when FlashBoot is enabled.")
-            return
+            return None
 
         if response.status == 429:
             raise TooManyRequests(
                 response.request_info,
                 response.history,
                 status=response.status,
-                message=response.reason
+                message=response.reason or "",
             )
 
         # All other errors should raise an exception
@@ -167,22 +167,22 @@ async def get_job(
         # Verify if the content type is JSON
         if response.content_type != "application/json":
             log.debug(f"rp_job | Unexpected content type: {response.content_type}")
-            return
+            return None
 
         # Check if there is a non-empty content to parse
         if response.content_length == 0:
             log.debug("rp_job | No content to parse.")
-            return
+            return None
 
         try:
             jobs = await response.json()
             log.debug("rp_job | Received Job(s)")
         except aiohttp.ContentTypeError:
             log.debug(f"rp_job | Response content is not valid JSON. {response.content}")
-            return
+            return None
         except ValueError as json_error:
             log.debug(f"rp_job | Failed to parse JSON response: {json_error}")
-            return
+            return None
 
         # legacy job-take API
         if isinstance(jobs, dict):
@@ -193,6 +193,8 @@ async def get_job(
         # batch job-take API
         if isinstance(jobs, list):
             return [_with_default_input(job) for job in jobs]
+
+    return None
 
 
 def _with_default_input(job: Any) -> Any:
@@ -226,13 +228,14 @@ async def handle_job(
         generator_output = run_job_generator(config["handler"], job)
         log.debug("Handler is a generator, streaming results.", job["id"])
 
-        job_result = {"output": []}
+        job_result: dict[str, Any] = {"output": []}
         async for stream_output in generator_output:
             log.debug(f"Stream output: {stream_output}", job["id"])
 
-            if isinstance(stream_output.get("output"), dict):
-                if stream_output["output"].get("error"):
-                    stream_output = {"error": str(stream_output["output"]["error"])}
+            output = stream_output.get("output")
+            if isinstance(output, dict):
+                if output.get("error"):
+                    stream_output = {"error": str(output["error"])}
 
             if stream_output.get("error"):
                 job_result = stream_output
@@ -268,7 +271,7 @@ async def handle_job(
         if inspect.isawaitable(callback_result):
             # Await the callback's coroutine for its side effects (freeing the
             # slot, draining earlier uploads); it resolves to None.
-            callback_result = await callback_result
+            await callback_result
 
     # Send the job result back to JOB_DONE_URL
     await send_result(session, job_result, job, is_stream=is_stream)
@@ -287,7 +290,7 @@ async def run_job(handler: Callable, job: dict[str, Any]) -> dict[str, Any]:
         Dict[str, Any]: The result of running the job.
     """
     log.info("Started.", job["id"])
-    run_result = {}
+    run_result: dict[str, object] = {}
 
     with capture(enabled=handler_capture_enabled()) as cap:
         try:

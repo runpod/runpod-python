@@ -23,6 +23,7 @@ def _path_segment(value: str) -> str:
 def _split_values(value: Iterable[Any] | str | None) -> list[str]:
     if value is None:
         return []
+    values: Iterable[object]
     if isinstance(value, str):
         values = value.split(",")
     else:
@@ -32,6 +33,12 @@ def _split_values(value: Iterable[Any] | str | None) -> list[str]:
 
 def _environment(env: dict | None) -> dict[str, str]:
     return {str(key): str(value) for key, value in (env or {}).items()}
+
+
+def _require_record(response: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(response, dict):
+        raise error.QueryError("expected a JSON object response")
+    return response
 
 
 def _cpu_config(instance_id: str | None) -> dict[str, Any]:
@@ -72,21 +79,23 @@ def get_gpus(
     response = run_rest_request(
         "GET", "/v2/catalog/gpus", api_key=api_key, user_agent=user_agent
     )
-    return response["gpus"]
+    return _require_record(response)["gpus"]
 
 
 def get_gpu(gpu_id: str, gpu_quantity: int = 1, api_key: str | None = None) -> dict:
     """Get a GPU type and its pod availability."""
     try:
-        return run_rest_request(
-            "GET",
-            f"/v2/catalog/gpus/{_path_segment(gpu_id)}",
-            api_key=api_key,
-            params={
-                "include": "AVAILABILITY",
-                "product": "POD",
-                "count": gpu_quantity,
-            },
+        return _require_record(
+            run_rest_request(
+                "GET",
+                f"/v2/catalog/gpus/{_path_segment(gpu_id)}",
+                api_key=api_key,
+                params={
+                    "include": "AVAILABILITY",
+                    "product": "POD",
+                    "count": gpu_quantity,
+                },
+            )
         )
     except error.QueryError as exc:
         if exc.status_code == HTTP_STATUS_NOT_FOUND:
@@ -100,7 +109,7 @@ def get_gpu(gpu_id: str, gpu_quantity: int = 1, api_key: str | None = None) -> d
 def get_pods(api_key: str | None = None) -> list[dict]:
     """Get all standalone pods."""
     response = run_rest_request("GET", "/v2/pods", api_key=api_key)
-    return response["pods"]
+    return _require_record(response)["pods"]
 
 
 def get_pod(pod_id: str, api_key: str | None = None) -> dict | None:
@@ -199,7 +208,7 @@ def create_pod(
         template = run_rest_request(
             "GET", f"/v2/templates/{_path_segment(template_id)}"
         )
-        persistent = template.get("mounts", {}).get("persistent")
+        persistent = _require_record(template).get("mounts", {}).get("persistent")
         if persistent is not None:
             body["mounts"] = {
                 "persistent": {"size": persistent["size"], "path": volume_mount_path}
@@ -217,15 +226,17 @@ def create_pod(
     else:
         body["cpu"] = _cpu_config(instance_id)
 
-    return run_rest_request("POST", "/v2/pods", json=body)
+    return _require_record(run_rest_request("POST", "/v2/pods", json=body))
 
 
 def stop_pod(pod_id: str) -> dict:
     """Stop a pod."""
-    return run_rest_request(
-        "POST",
-        f"/v2/pods/{_path_segment(pod_id)}/action",
-        json={"action": "stop"},
+    return _require_record(
+        run_rest_request(
+            "POST",
+            f"/v2/pods/{_path_segment(pod_id)}/action",
+            json={"action": "stop"},
+        )
     )
 
 
@@ -233,10 +244,12 @@ def resume_pod(pod_id: str, gpu_count: int | None = None) -> dict:
     """Start a stopped pod without changing its GPU allocation."""
     if gpu_count is not None:
         raise ValueError("REST API v2 does not support gpu_count when resuming a pod")
-    return run_rest_request(
-        "POST",
-        f"/v2/pods/{_path_segment(pod_id)}/action",
-        json={"action": "start"},
+    return _require_record(
+        run_rest_request(
+            "POST",
+            f"/v2/pods/{_path_segment(pod_id)}/action",
+            json={"action": "start"},
+        )
     )
 
 
@@ -248,14 +261,14 @@ def terminate_pod(pod_id: str) -> None:
 def create_template(
     name: str,
     image_name: str,
-    docker_start_cmd: str = None,
+    docker_start_cmd: str | None = None,
     container_disk_in_gb: int = 10,
-    volume_in_gb: int = None,
-    volume_mount_path: str = None,
-    ports: str = None,
-    env: dict = None,
+    volume_in_gb: int | None = None,
+    volume_mount_path: str | None = None,
+    ports: str | None = None,
+    env: dict | None = None,
     is_serverless: bool = False,
-    registry_auth_id: str = None,
+    registry_auth_id: str | None = None,
 ) -> dict:
     """Create a pod or serverless template."""
     body: dict[str, Any] = {
@@ -280,28 +293,28 @@ def create_template(
     if registry_auth_id is not None:
         body["registry"] = registry_auth_id
 
-    return run_rest_request("POST", "/v2/templates", json=body)
+    return _require_record(run_rest_request("POST", "/v2/templates", json=body))
 
 
 def get_endpoints() -> list[dict]:
     """Get all serverless endpoints."""
     response = run_rest_request("GET", "/v2/serverless")
-    return response["endpoints"]
+    return _require_record(response)["endpoints"]
 
 
 def create_endpoint(
     name: str,
     template_id: str,
     gpu_ids: str = "AMPERE_16",
-    network_volume_id: str = None,
-    locations: str = None,
+    network_volume_id: str | None = None,
+    locations: str | None = None,
     idle_timeout: int | None = None,
     scaler_type: str = "QUEUE_DELAY",
     scaler_value: int = 4,
     workers_min: int = 0,
     workers_max: int = 3,
     flashboot=False,
-    allowed_cuda_versions: str = None,
+    allowed_cuda_versions: str | None = None,
     gpu_count: int = 1,
 ) -> dict:
     """Create a queue-based serverless endpoint; locations are datacenter IDs."""
@@ -351,24 +364,28 @@ def create_endpoint(
     if locations:
         body["dataCenterIds"] = _split_values(locations)
 
-    return run_rest_request("POST", "/v2/serverless", json=body)
+    return _require_record(run_rest_request("POST", "/v2/serverless", json=body))
 
 
 def update_endpoint_template(endpoint_id: str, template_id: str) -> dict:
     """Apply a serverless template to an endpoint."""
-    return run_rest_request(
-        "PATCH",
-        f"/v2/serverless/{_path_segment(endpoint_id)}",
-        json={"templateId": template_id},
+    return _require_record(
+        run_rest_request(
+            "PATCH",
+            f"/v2/serverless/{_path_segment(endpoint_id)}",
+            json={"templateId": template_id},
+        )
     )
 
 
 def create_container_registry_auth(name: str, username: str, password: str) -> dict:
     """Create a container registry credential."""
-    return run_rest_request(
-        "POST",
-        "/v2/registries",
-        json={"name": name, "username": username, "password": password},
+    return _require_record(
+        run_rest_request(
+            "POST",
+            "/v2/registries",
+            json={"name": name, "username": username, "password": password},
+        )
     )
 
 

@@ -26,14 +26,14 @@ class TestJob(IsolatedAsyncioTestCase):
         Tests Job.status
         """
         with patch(
-            "aiohttp.ClientSession", new_callable=AsyncMock
+            "aiohttp.ClientSession", new_callable=MagicMock
         ) as mock_session_class:
             mock_session = mock_session_class.return_value
-            mock_get = mock_session.get
+            mock_get = mock_session.request
             mock_resp = AsyncMock()
 
             mock_resp.json.return_value = {"status": "COMPLETED"}
-            mock_get.return_value = mock_resp
+            mock_get.return_value.__aenter__.return_value = mock_resp
 
             headers = {
                 "Content-Type": "application/json",
@@ -52,10 +52,10 @@ class TestJob(IsolatedAsyncioTestCase):
         with patch(
             "runpod.endpoint.asyncio.asyncio_runner.asyncio.sleep"
         ) as mock_sleep, patch(
-            "aiohttp.ClientSession", new_callable=AsyncMock
+            "aiohttp.ClientSession", new_callable=MagicMock
         ) as mock_session_class:
             mock_session = mock_session_class.return_value
-            mock_get = mock_session.get
+            mock_get = mock_session.request
             mock_resp = AsyncMock()
 
             async def json_side_effect():
@@ -64,7 +64,7 @@ class TestJob(IsolatedAsyncioTestCase):
                 return {"output": "OUTPUT", "status": "COMPLETED"}
 
             mock_resp.json.side_effect = json_side_effect
-            mock_get.return_value = mock_resp
+            mock_get.return_value.__aenter__.return_value = mock_resp
 
             headers = {
                 "Content-Type": "application/json",
@@ -83,14 +83,14 @@ class TestJob(IsolatedAsyncioTestCase):
         Tests Job.output with a timeout
         """
         with patch(
-            "aiohttp.ClientSession", new_callable=AsyncMock
+            "aiohttp.ClientSession", new_callable=MagicMock
         ) as mock_session_class:
             mock_session = mock_session_class.return_value
-            mock_get = mock_session.get
+            mock_get = mock_session.request
             mock_resp = AsyncMock()
 
             mock_resp.json.return_value = {"status": "IN_PROGRESS"}
-            mock_get.return_value = mock_resp
+            mock_get.return_value.__aenter__.return_value = mock_resp
 
             headers = {
                 "Content-Type": "application/json",
@@ -108,10 +108,10 @@ class TestJob(IsolatedAsyncioTestCase):
         Tests Job.stream
         """
         with patch(
-            "aiohttp.ClientSession", new_callable=AsyncMock
+            "aiohttp.ClientSession", new_callable=MagicMock
         ) as mock_session_class:
             mock_session = mock_session_class.return_value
-            mock_get = mock_session.get
+            mock_get = mock_session.request
             mock_resp = AsyncMock()
 
             responses = [
@@ -127,7 +127,7 @@ class TestJob(IsolatedAsyncioTestCase):
                 )
 
             mock_resp.json.side_effect = json_side_effect
-            mock_get.return_value = mock_resp
+            mock_get.return_value.__aenter__.return_value = mock_resp
 
             headers = {
                 "Content-Type": "application/json",
@@ -146,10 +146,10 @@ class TestJob(IsolatedAsyncioTestCase):
         """output() after a completed stream fetches the aggregate result
         from /status instead of returning the stream's empty output."""
         with patch(
-            "aiohttp.ClientSession", new_callable=AsyncMock
+            "aiohttp.ClientSession", new_callable=MagicMock
         ) as mock_session_class:
             mock_session = mock_session_class.return_value
-            mock_get = mock_session.get
+            mock_get = mock_session.request
             mock_resp = AsyncMock()
 
             responses = [
@@ -165,7 +165,7 @@ class TestJob(IsolatedAsyncioTestCase):
                 }
 
             mock_resp.json.side_effect = json_side_effect
-            mock_get.return_value = mock_resp
+            mock_get.return_value.__aenter__.return_value = mock_resp
 
             headers = {
                 "Content-Type": "application/json",
@@ -186,7 +186,7 @@ class TestJob(IsolatedAsyncioTestCase):
             mock_resp = MagicMock()
             mock_resp.json = MagicMock(return_value=asyncio.Future())
             mock_resp.json.return_value.set_result({"result": "CANCELLED"})
-            mock_session.post.return_value.__aenter__.return_value = mock_resp
+            mock_session.request.return_value.__aenter__.return_value = mock_resp
 
             headers = {
                 "Content-Type": "application/json",
@@ -200,10 +200,10 @@ class TestJob(IsolatedAsyncioTestCase):
     async def test_output_in_progress_then_completed(self):
         """Tests Job.output when status is initially IN_PROGRESS and then changes to COMPLETED"""
         with patch(
-            "aiohttp.ClientSession", new_callable=AsyncMock
+            "aiohttp.ClientSession", new_callable=MagicMock
         ) as mock_session_class:
             mock_session = mock_session_class.return_value
-            mock_get = mock_session.get
+            mock_get = mock_session.request
             mock_resp = AsyncMock()
 
             responses = [
@@ -219,7 +219,7 @@ class TestJob(IsolatedAsyncioTestCase):
                 )  # pylint: disable=line-too-long
 
             mock_resp.json.side_effect = json_side_effect
-            mock_get.return_value = mock_resp
+            mock_get.return_value.__aenter__.return_value = mock_resp
 
             headers = {
                 "Content-Type": "application/json",
@@ -247,7 +247,7 @@ class TestEndpoint(IsolatedAsyncioTestCase):
             mock_resp = MagicMock()
             mock_resp.json = MagicMock(return_value=asyncio.Future())
             mock_resp.json.return_value.set_result({"id": "job_id"})
-            mock_session.post.return_value.__aenter__.return_value = mock_resp
+            mock_session.request.return_value.__aenter__.return_value = mock_resp
 
             endpoint = Endpoint("endpoint_id", mock_session)
             job = await endpoint.run({"input": "INPUT"})
@@ -261,7 +261,7 @@ class TestEndpoint(IsolatedAsyncioTestCase):
             mock_resp = MagicMock()
             mock_resp.json = MagicMock(return_value=asyncio.Future())
             mock_resp.json.return_value.set_result({"status": "HEALTHY"})
-            mock_session.get.return_value.__aenter__.return_value = mock_resp
+            mock_session.request.return_value.__aenter__.return_value = mock_resp
 
             endpoint = Endpoint("endpoint_id", mock_session)
             health = await endpoint.health()
@@ -275,7 +275,7 @@ class TestEndpoint(IsolatedAsyncioTestCase):
             mock_resp = MagicMock()
             mock_resp.json = MagicMock(return_value=asyncio.Future())
             mock_resp.json.return_value.set_result({"result": "PURGED"})
-            mock_session.post.return_value.__aenter__.return_value = mock_resp
+            mock_session.request.return_value.__aenter__.return_value = mock_resp
 
             endpoint = Endpoint("endpoint_id", mock_session)
             purge_result = await endpoint.purge_queue()
@@ -317,10 +317,10 @@ class TestJobOutputDefaultTimeout(IsolatedAsyncioTestCase):
 
     async def test_output_without_timeout_does_not_raise_for_unfinished_job(self):
         """An unfinished job returns its current (empty) output, like sync."""
-        session = AsyncMock()
+        session = MagicMock()
         response = AsyncMock()
         response.json.return_value = {"status": "IN_PROGRESS"}
-        session.get.return_value = response
+        session.request.return_value.__aenter__.return_value = response
 
         job = Job("endpoint_id", "job_id", session, {})
 
@@ -339,11 +339,11 @@ class TestEndpointRunInputWrapping(IsolatedAsyncioTestCase):
         response = MagicMock()
         response.json = AsyncMock(return_value={"id": "job_id"})
         session = MagicMock()
-        session.post.return_value.__aenter__.return_value = response
+        session.request.return_value.__aenter__.return_value = response
 
         await Endpoint("endpoint_id", session).run(endpoint_input)
 
-        return session.post.call_args.kwargs["json"]
+        return session.request.call_args.kwargs["json"]
 
     async def test_already_wrapped_input_is_not_wrapped_again(self):
         assert await self._posted_json({"input": {"prompt": "hi"}}) == {

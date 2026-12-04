@@ -6,8 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from runpod import __version__ as runpod_version
-from runpod import agent
+from runpod import __version__ as runpod_version, agent
 from runpod.user_agent import construct_user_agent
 
 

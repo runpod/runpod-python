@@ -19,6 +19,10 @@ def auth_hint() -> str:
     return API_KEY_REJECTED if api_key else NOT_LOGGED_IN
 
 
+class AppError(Exception):
+    """base error for the apps sdk."""
+
+
 class RunPodError(Exception):
     """
     Base class for all runpod errors

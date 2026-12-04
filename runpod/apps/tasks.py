@@ -19,12 +19,13 @@ from typing import Any
 
 import aiohttp
 
-from .._hosts import proxy_url
+from ..api.http import HTTPClient
+from ..api.routes import Route, pod_proxy_base_url
 from ..user_agent import APPS_USER_AGENT
 from .api import AppsApiClient, is_capacity_error
 from .context import CLEANUP_TIMEOUT
 from .invoker import Invoker
-from .spec import ResourceSpec
+from .spec import ResourceSpec, normalize_gpu
 from .utils.http import raise_for_status
 
 log = logging.getLogger(__name__)
@@ -36,7 +37,7 @@ READY_TIMEOUT = 600.0
 RESULT_POLL_INTERVAL = 2.0
 DELETE_ATTEMPTS = 3
 DELETE_TIMEOUT = 5.0
-_pending_cleanups = set()
+_pending_cleanups: set[asyncio.Task[None]] = set()
 
 
 def _validate_timeout(timeout):
@@ -117,8 +118,9 @@ def _device_names(gpu: list[str] | None) -> list[str]:
     return names
 
 
-def _proxy_url(pod_id: str) -> str:
-    return proxy_url(pod_id, TASK_PORT)
+def _proxy_url(pod_id: str | None) -> str:
+    assert pod_id is not None
+    return pod_proxy_base_url(pod_id, TASK_PORT)
 
 
 def _pod_input(spec: ResourceSpec, token: str, task_name: str) -> dict[str, Any]:
@@ -162,13 +164,15 @@ def _pod_input(spec: ResourceSpec, token: str, task_name: str) -> dict[str, Any]
         from .datacenter import CPU3_DATACENTERS, CPU5_DATACENTERS, DEFAULT_DATACENTERS
 
         if spec.is_cpu:
-            pool = dict.fromkeys(
-                dc
-                for instance in spec.cpu or []
-                for dc in (
-                    CPU5_DATACENTERS
-                    if instance.startswith("cpu5")
-                    else CPU3_DATACENTERS
+            pool = list(
+                dict.fromkeys(
+                    dc
+                    for instance in spec.cpu or []
+                    for dc in (
+                        CPU5_DATACENTERS
+                        if instance.startswith("cpu5")
+                        else CPU3_DATACENTERS
+                    )
                 )
             )
         else:
@@ -177,7 +181,7 @@ def _pod_input(spec: ResourceSpec, token: str, task_name: str) -> dict[str, Any]
     if spec.is_cpu:
         pod["instanceIds"] = spec.cpu
     else:
-        pod["gpuTypeIdList"] = _device_names(spec.gpu)
+        pod["gpuTypeIdList"] = _device_names(normalize_gpu(spec.gpu))
         pod["gpuCount"] = spec.gpu_count
         if min_cuda_version := spec.effective_min_cuda_version:
             pod["minCudaVersion"] = min_cuda_version
@@ -200,14 +204,12 @@ class _TaskTransport:
 
     async def wait_ready(self, timeout: float = READY_TIMEOUT) -> None:
         """poll the runner's /ping through the pod proxy until it answers."""
-        url = f"{_proxy_url(self.pod_id)}/ping"
         deadline = time.monotonic() + timeout
-        async with aiohttp.ClientSession() as session:
+        async with HTTPClient(base_url=_proxy_url(self.pod_id)) as client:
             while time.monotonic() < deadline:
                 try:
-                    async with session.get(
-                        url,
-                        timeout=aiohttp.ClientTimeout(total=5),
+                    async with client.stream(
+                        Route("GET", "/ping"), timeout=5,
                         headers={"User-Agent": APPS_USER_AGENT},
                     ) as resp:
                         if resp.status == 200:
@@ -261,15 +263,14 @@ class _TaskTransport:
         timeout = request.get("timeout")
         _validate_timeout(timeout)
         require_json_value(request, "task request body must be JSON-serializable")
-        url = f"{_proxy_url(self.pod_id)}{path}"
         attempts = 6
-        async with aiohttp.ClientSession() as session:
+        async with HTTPClient(base_url=_proxy_url(self.pod_id)) as client:
             for attempt in range(attempts):
-                async with session.post(
-                    url,
+                async with client.stream(
+                    Route("POST", path),
                     json=request,
                     headers=self._headers,
-                    timeout=aiohttp.ClientTimeout(total=30),
+                    timeout=30,
                 ) as resp:
                     if resp.status == 404 and attempt < attempts - 1:
                         await asyncio.sleep(2 * (attempt + 1))
@@ -295,15 +296,14 @@ class _TaskTransport:
         retried briefly; a persistent 404 means the pod is gone and
         surfaces as an error.
         """
-        url = f"{_proxy_url(self.pod_id)}/result"
         attempts = 6
         data: dict[str, Any] = {}
-        async with aiohttp.ClientSession() as session:
+        async with HTTPClient(base_url=_proxy_url(self.pod_id)) as client:
             for attempt in range(attempts):
-                async with session.get(
-                    url,
+                async with client.stream(
+                    Route("GET", "/result"),
                     headers=self._headers,
-                    timeout=aiohttp.ClientTimeout(total=30),
+                    timeout=30,
                 ) as resp:
                     if resp.status == 404 and attempt < attempts - 1:
                         await asyncio.sleep(2 * (attempt + 1))

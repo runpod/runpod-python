@@ -11,6 +11,7 @@ import os
 import shutil
 import uuid
 import zipfile
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 
@@ -132,7 +133,9 @@ def extract_disposition_params(content_disposition: str) -> dict[str, str]:
     return params
 
 
-def download_files_from_urls(job_id: str, urls: str | list[str]) -> list[str]:
+def download_files_from_urls(
+    job_id: str, urls: str | Sequence[str | None]
+) -> list[str | None]:
     """
     Accepts a single URL or a list of URLs and downloads the files.
     Returns the list of downloaded file absolute paths.
@@ -168,7 +171,7 @@ def download_files_from_urls(job_id: str, urls: str | list[str]) -> list[str]:
 
             return file_extension
 
-    def download_file_to_path(url: str) -> str:
+    def download_file_to_path(url: str | None) -> str | None:
         if url is None:
             return None
 

@@ -116,6 +116,8 @@ def resolve_and_validate(host: str, port: int) -> list[str]:
     ips: list[str] = []
     for info in infos:
         ip = info[4][0]
+        if not isinstance(ip, str):
+            raise SSRFError(f"unexpected address resolved for host {host!r}")
         if ip not in ips:
             ips.append(ip)
 

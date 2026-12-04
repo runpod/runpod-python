@@ -8,6 +8,7 @@ import datetime
 import functools
 import platform
 import time
+from typing import NotRequired, TypedDict
 
 # ---------------------------------------------------------------------------- #
 #                                  System Info                                 #
@@ -31,6 +32,15 @@ def get_processor_info():
 
 
 PYTHON_VERSION = platform.python_version()
+
+
+class _Checkpoint(TypedDict):
+    name: str
+    start: NotRequired[float]
+    start_utc: NotRequired[str]
+    end: NotRequired[float]
+    stop_utc: NotRequired[str]
+    duration_ms: NotRequired[float]
 
 
 class Checkpoints:
@@ -63,8 +73,8 @@ class Checkpoints:
     """
 
     __instance = None
-    checkpoints = []
-    name_lookup = {}
+    checkpoints: list[_Checkpoint] = []
+    name_lookup: dict[str, int] = {}
 
     def __new__(cls):
         if Checkpoints.__instance is None:

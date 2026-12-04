@@ -18,6 +18,7 @@ import sys
 import time
 import traceback
 from collections.abc import Callable
+from typing import Literal, TypedDict
 
 from runpod._logger import RunPodLogger
 
@@ -110,6 +111,17 @@ def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
 
 
+class _FitnessCheckMetadata(TypedDict, total=False):
+    _runpod_defer_to_worker_start: bool
+    _runpod_recheck_at_worker_start: bool
+    _runpod_builtin: Literal["gpu_check", "system_checks"]
+
+
+def _mark_check(func: Callable, metadata: _FitnessCheckMetadata) -> None:
+    for name, value in metadata.items():
+        setattr(func, name, value)
+
+
 def defer_to_worker_start(func: Callable) -> Callable:
     """
     Mark a check as unsafe to run at import.
@@ -119,7 +131,7 @@ def defer_to_worker_start(func: Callable) -> Callable:
     handler module runs would leave a CUDA context in a process the handler
     may later fork (vLLM, DeepSpeed), which CUDA does not support.
     """
-    func._runpod_defer_to_worker_start = True
+    _mark_check(func, {"_runpod_defer_to_worker_start": True})
     return func
 
 
@@ -129,7 +141,7 @@ def _is_deferred(func: Callable) -> bool:
 
 def recheck_at_worker_start(func: Callable) -> Callable:
     """Run a built-in check again after handler initialization."""
-    func._runpod_recheck_at_worker_start = True
+    _mark_check(func, {"_runpod_recheck_at_worker_start": True})
     return func
 
 
@@ -260,7 +272,7 @@ def _ensure_gpu_check_registered() -> None:
     before = len(_fitness_checks)
     auto_register_gpu_check()
     for check in _fitness_checks[before:]:
-        check._runpod_builtin = "gpu_check"
+        _mark_check(check, {"_runpod_builtin": "gpu_check"})
     _registration_state["gpu_check"] = True
 
 
@@ -288,7 +300,7 @@ def _ensure_system_checks_registered() -> None:
     before = len(_fitness_checks)
     auto_register_system_checks()
     for check in _fitness_checks[before:]:
-        check._runpod_builtin = "system_checks"
+        _mark_check(check, {"_runpod_builtin": "system_checks"})
     _registration_state["system_checks"] = True
 
 

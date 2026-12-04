@@ -216,7 +216,7 @@ def discover_apps(target: Path, *, strict: bool = False) -> list[App]:
                 log.warning("%s", exc)
 
         found = [app for app in get_registered_apps() if id(app) not in before]
-        by_name = {}
+        by_name: dict[str, App] = {}
         for app in found:
             if app.name in by_name and by_name[app.name] is not app:
                 other = by_name[app.name]

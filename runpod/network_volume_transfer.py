@@ -25,9 +25,10 @@ import math
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeVar
 
@@ -146,8 +147,6 @@ def is_resumable(exc: BaseException) -> bool:
     same way on every run."""
     from botocore.exceptions import (  # pylint: disable=import-outside-toplevel
         ConnectionError as BotoConnectionError,
-    )
-    from botocore.exceptions import (
         HTTPClientError,
         IncompleteReadError,
         ResponseStreamingError,
@@ -266,7 +265,7 @@ class _Transfer:
         if self._stop.is_set() and not event_name.endswith(_CLEANUP_OPERATIONS):
             raise NetworkVolumeTransferError("interrupted", resumable=True)
 
-    def _run(self, tasks: list[Callable[[], Any]]) -> list[Any]:
+    def _run(self, tasks: Iterable[Callable[[], T]]) -> list[T]:
         """run tasks in parallel; the first failure cancels the ones not started."""
         pool = ThreadPoolExecutor(max_workers=self.concurrency)
         try:
@@ -289,7 +288,7 @@ class _Transfer:
         if self._progress is not None:
             self._progress(event, path, nbytes)
 
-    def _run_files(self, jobs: list[tuple[Any, Callable[[], Any]]]) -> None:
+    def _run_files(self, jobs: Iterable[tuple[Any, Callable[[], Any]]]) -> None:
         """run every file; failures are reported together, resumable only
         when every one of them is."""
         failures: list[tuple[str, bool]] = []
@@ -304,7 +303,7 @@ class _Transfer:
                 with self._lock:
                     failures.append((f"{label}: {exc}", is_resumable(exc)))
 
-        self._run([lambda lbl=label, t=task: guarded(lbl, t) for label, task in jobs])
+        self._run([partial(guarded, label, task) for label, task in jobs])
         if failures:
             raise NetworkVolumeTransferError(
                 f"{len(failures)} file(s) failed:\n  "
@@ -404,7 +403,7 @@ class _Transfer:
             ):
                 self._emit("skip", str(path), path.stat().st_size)
             else:
-                jobs.append((path, lambda p=path, k=key: self.upload_file(p, k)))
+                jobs.append((path, partial(self.upload_file, path, key)))
         self._run_files(jobs)
 
     def _upload_one(self, local: Path, remote_path: str | None) -> None:
@@ -528,17 +527,11 @@ class _Transfer:
         )
         jobs = [(_safe_target(root, obj["Key"][len(listed) :]), obj) for obj in objects]
         _check_local_names([dest for dest, _ in jobs], root)
-        self._run_files(
-            [
-                (
-                    dest,
-                    lambda d=dest, o=obj: _Download(
-                        self, o["Key"], o["Size"], o, d
-                    ).run(),
-                )
-                for dest, obj in jobs
-            ]
-        )
+
+        def download(dest: Path, obj: dict[str, Any]) -> None:
+            _Download(self, obj["Key"], obj["Size"], obj, dest).run()
+
+        self._run_files([(dest, partial(download, dest, obj)) for dest, obj in jobs])
 
 
 class _Upload:
@@ -567,7 +560,7 @@ class _Upload:
         if reused:
             self.t._emit("reuse", str(self.local), reused)
         todo = [n for n in range(1, self.count + 1) if n not in self.parts]
-        self.parts.update(self.t._run([lambda n=n: self._send(n) for n in todo]))
+        self.parts.update(self.t._run([partial(self._send, n) for n in todo]))
         # the parts were read over the whole upload; if the file moved under
         # them, they may mix two versions of it
         if not _same_version(self.stat, self.local.stat()):
@@ -735,11 +728,7 @@ class _Download:
         if reused:
             self.t._emit("reuse", label, reused)
         self.t._run(
-            [
-                lambda i=i: self._fetch(i)
-                for i in range(self.count)
-                if i not in self.done
-            ]
+            [partial(self._fetch, i) for i in range(self.count) if i not in self.done]
         )
         if self.partial.stat().st_size != self.size:
             raise NetworkVolumeTransferError(
@@ -889,7 +878,7 @@ def _resolve_volume(reference: str, *, user_agent: str = USER_AGENT) -> tuple[st
 def saved_s3_keys() -> tuple[str | None, str | None]:
     """the s3 keys saved in ~/.runpod/config.toml for the current profile."""
     from runpod import profile  # pylint: disable=import-outside-toplevel
-    from runpod.cli.groups.config.functions import (  # pylint: disable=import-outside-toplevel
+    from runpod.auth.credentials import (  # pylint: disable=import-outside-toplevel
         get_credentials,
     )
 
@@ -905,11 +894,15 @@ def find_s3_keys(
     mixes sources."""
     if access_key and secret_key:
         return access_key, secret_key
-    from_env = (os.environ.get(ACCESS_KEY_ENV), os.environ.get(SECRET_KEY_ENV))
-    if all(from_env):
-        return from_env
-    saved = saved_s3_keys()
-    return saved if all(saved) else None
+    env_access, env_secret = os.environ.get(ACCESS_KEY_ENV), os.environ.get(
+        SECRET_KEY_ENV
+    )
+    if env_access and env_secret:
+        return env_access, env_secret
+    saved_access, saved_secret = saved_s3_keys()
+    if saved_access and saved_secret:
+        return saved_access, saved_secret
+    return None
 
 
 def _s3_keys(access_key: str | None, secret_key: str | None) -> tuple[str, str]:
