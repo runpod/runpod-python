@@ -31,7 +31,7 @@ class TestApi:
                 "pagination": {"hasNextPage": False, "nextCursor": None},
             },
         ]
-        with patch.object(api, "run_rest_request", side_effect=pages) as request:
+        with patch("runpod.api.rest.run_rest_request", side_effect=pages) as request:
             assert api.list_all("/v2/pods", "pods", {"limit": 1}) == [
                 {"id": "a"},
                 {"id": "b"},

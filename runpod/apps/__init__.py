@@ -16,7 +16,6 @@ from .errors import (
 from .handles import ApiHandle, FunctionHandle
 from .job import Job
 from .markers import delete, get, init, patch, post, put
-from .schedule import schedule
 from .spec import ResourceKind, ResourceSpec, RouteSpec
 from .stubs import Api, Queue, Task
 from .model import Model
@@ -58,5 +57,13 @@ __all__ = [
     "patch",
     "post",
     "put",
-    "schedule",
 ]
+
+
+def __getattr__(name):
+    if name == "schedule":
+        raise AttributeError(
+            "recurring schedules are not supported by the runpod api. "
+            "use an external scheduler to invoke a deployed queue function with .spawn()."
+        )
+    raise AttributeError(f"module 'runpod.apps' has no attribute {name!r}")

@@ -1224,12 +1224,26 @@ def undeploy(app_name, env_name, yes):
 def _mount_groups() -> None:
     from runpod.cli.groups.ssh.commands import ssh_cli
     from runpod.cli.catalog import catalog
+    from runpod.cli.datacenter import datacenter
     from runpod.cli.endpoint import endpoint
     from runpod.cli.pod import pod
+    from runpod.cli.template import template
+    from runpod.cli.user import user
     from runpod.cli.volume import volume
 
-    for command in (ssh_cli, pod, catalog, volume, endpoint):
+    for command in (
+        ssh_cli,
+        pod,
+        catalog,
+        volume,
+        endpoint,
+        template,
+        user,
+        datacenter,
+    ):
         cli.add_command(command)
+    cli.add_command(user, name="account")
+    cli.add_command(user, name="me")
 
 
 _mount_groups()

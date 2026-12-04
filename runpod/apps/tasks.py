@@ -24,6 +24,7 @@ from ..api.routes import Route, pod_proxy_base_url
 from ..user_agent import APPS_USER_AGENT
 from .api import AppsApiClient, is_capacity_error
 from .context import CLEANUP_TIMEOUT
+from .invoker import Invoker
 from .spec import ResourceSpec
 from .utils.http import raise_for_status
 
@@ -191,6 +192,7 @@ class _TaskTransport:
         self.api = api
         self.token = secrets.token_urlsafe(32)
         self.pod_id: Optional[str] = None
+        self._terminated = False
         self._deployment: Optional[asyncio.Task] = None
 
     @property
@@ -317,7 +319,7 @@ class _TaskTransport:
             except Exception:
                 if self.pod_id is None:
                     return
-        if self.pod_id is None:
+        if self.pod_id is None or self._terminated:
             return
         try:
             for attempt in range(DELETE_ATTEMPTS):
@@ -353,7 +355,7 @@ class _TaskTransport:
                 exc,
             )
             raise
-        self.pod_id = None
+        self._terminated = True
 
     async def _terminate_pod(self):
         raise NotImplementedError
@@ -470,18 +472,33 @@ def unwrap_task_response(response: Dict[str, Any]) -> Any:
 
 
 class TaskJob:
-    """handle for a spawned task; owns the pod until the result is read."""
+    """handle for a spawned task that owns its pod until wait or cancel.
+
+    operations are sync by default with async forms through ``.aio``:
+
+        job = task.spawn()
+        result = job.wait()
+        job.cancel()
+
+        job = await task.spawn.aio()
+        result = await job.wait.aio()
+        await job.cancel.aio()
+
+    ``pod_id`` remains available after the pod is terminated.
+    """
 
     def __init__(self, execution: _TaskTransport):
         self._execution = execution
         self._result: Any = None
         self._done = False
+        self.wait = Invoker(self._wait_async)
+        self.cancel = Invoker(self._cancel_async)
 
     @property
     def pod_id(self) -> Optional[str]:
         return self._execution.pod_id
 
-    async def wait(self, timeout: Optional[float] = None) -> Any:
+    async def _wait_async(self, timeout: Optional[float] = None) -> Any:
         """wait for the result, terminating the pod on every exit."""
         try:
             deadline = time.monotonic() + timeout if timeout is not None else None
@@ -502,7 +519,7 @@ class TaskJob:
             await finish_cleanup(self._execution.terminate())
         return self._result
 
-    async def cancel(self) -> None:
+    async def _cancel_async(self) -> None:
         """terminate the pod, abandoning the task."""
         await finish_cleanup(self._execution.terminate())
         self._done = True

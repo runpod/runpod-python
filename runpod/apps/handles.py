@@ -43,7 +43,6 @@ from .errors import InvalidResourceError
 from .invoker import Invoker, StreamInvoker, close_iterator
 from .job import Job
 from .markers import INIT_ATTR, is_init, route_of
-from .schedule import SCHEDULE_ATTR
 from .spec import ResourceKind, ResourceSpec, RouteSpec
 
 if TYPE_CHECKING:
@@ -71,11 +70,6 @@ class FunctionHandle:
         self._init_fn: Optional[Callable] = None
         # per-job options merged into the run payload; set by with_options
         self._job_options: Dict[str, Any] = {}
-
-        # adopt a schedule stamped by @schedule below the app decorator
-        stamped = getattr(fn, SCHEDULE_ATTR, None)
-        if stamped and not spec.schedule:
-            spec.schedule = stamped
 
         self.remote = Invoker(self._remote_async, sync_factory=self._remote_sync)
         self.stream = StreamInvoker(self._stream_async)
