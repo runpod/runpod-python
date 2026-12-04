@@ -5,6 +5,7 @@ Arguments can be passed in when the worker is started, and will be passed to the
 """
 
 import argparse
+import importlib
 import json
 import os
 import signal
@@ -13,13 +14,10 @@ import time
 from typing import Any
 
 from ..version import __version__ as runpod_version
-from . import worker
 from .modules.rp_fitness import register_fitness_check
 from .modules.rp_logger import RunPodLogger
 from .modules.rp_prestart import has_prestart_hooks as _has_prestart_hooks
 from .modules.rp_prestart import register_prestart_hook
-from .modules.rp_progress import progress_update
-from .utils.rp_volume_cache import VolumeCache
 
 __all__ = [
     "VolumeCache",
@@ -29,6 +27,32 @@ __all__ = [
     "runpod_version",
     "start",
 ]
+
+# names resolved on first access (PEP 562). worker, progress and the utils
+# package pull in aiohttp, boto3 helpers and the http client, which a process
+# that only imports runpod.serverless to register hooks never needs.
+_LAZY_ATTRS = {
+    "VolumeCache": ("runpod.serverless.utils.rp_volume_cache", "VolumeCache"),
+    "progress_update": ("runpod.serverless.modules.rp_progress", "progress_update"),
+    "utils": ("runpod.serverless.utils", None),
+    "worker": ("runpod.serverless.worker", None),
+}
+
+
+def __getattr__(name):
+    target = _LAZY_ATTRS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_path, attribute = target
+    module = importlib.import_module(module_path)
+    value = module if attribute is None else getattr(module, attribute)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_LAZY_ATTRS))
+
 
 log = RunPodLogger()
 
@@ -217,6 +241,8 @@ def start(config: dict[str, Any]):
             api_concurrency=realtime_concurrency,
         )
         return
+
+    from . import worker  # pylint: disable=import-outside-toplevel
 
     worker.main(config)
     return
