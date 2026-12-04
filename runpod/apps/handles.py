@@ -362,7 +362,9 @@ def _validate_native_route(cls: Type, name: str, method: str, path: str) -> None
         localns = dict(vars(cls))
         if inspect.isfunction(annotate):
             for variable, cell in zip(
-                annotate.__code__.co_freevars, annotate.__closure__ or ()
+                annotate.__code__.co_freevars,
+                annotate.__closure__ or (),
+                strict=True,
             ):
                 try:
                     localns[variable] = cell.cell_contents

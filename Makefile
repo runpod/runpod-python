@@ -1,4 +1,4 @@
-.PHONY: setup test test-coverage build verify quality-check
+.PHONY: setup test test-coverage lint build verify quality-check
 
 # --- Setup ---
 setup:
@@ -18,5 +18,9 @@ build:
 verify: build
 	uv run twine check dist/*
 
-# --- Quality Gate (expand with lint/format when ruff is configured) ---
-quality-check: test-coverage
+# --- Lint ---
+lint:
+	uv run ruff check .
+
+# --- Quality Gate ---
+quality-check: lint test-coverage

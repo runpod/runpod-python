@@ -83,17 +83,22 @@ class TestJob(IsolatedAsyncioTestCase):
         """Tests the get_job function with a 500 response."""
         # Mock 500 response
         response = Mock(ClientResponse)
-        response.raise_for_status.side_effect = TooManyRequests(
+        response.status = 500
+        response.raise_for_status.side_effect = ClientResponseError(
             request_info=None,  # Not needed for the test
             history=(),  # Not needed for the test
-            status=500, 
+            status=500,
         )
         with patch("aiohttp.ClientSession") as mock_session, patch(
             "runpod.serverless.modules.rp_job.JOB_GET_URL", "http://mock.url"
         ):
             mock_session.get.return_value.__aenter__.return_value = response
-            with self.assertRaises(Exception):
+            with self.assertRaises(ClientResponseError) as raised:
                 await rp_job.get_job(mock_session)
+
+        # A 500 is a plain server error, not the 429 rate-limit subclass.
+        self.assertIs(type(raised.exception), ClientResponseError)
+        self.assertEqual(raised.exception.status, 500)
 
     async def test_get_job_no_id(self):
         """Tests the get_job function with a 200 response but no 'id' field."""
@@ -407,7 +412,8 @@ class TestRunJob(IsolatedAsyncioTestCase):
 
         job_result = await rp_job.run_job(mock_handler, self.sample_job)
 
-        self.assertRaises(Exception, job_result)
+        assert "error" in job_result
+        assert "output" not in job_result
 
 
 class TestRunJobGenerator(IsolatedAsyncioTestCase):

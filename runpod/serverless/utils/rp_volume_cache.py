@@ -465,7 +465,7 @@ class VolumeCache:
             results = pool.map(
                 lambda sd: self._copy_file(sd[0], sd[1], metadata=metadata), todo
             )
-            copied = {s for (s, _), ok in zip(todo, results) if ok}
+            copied = {s for (s, _), ok in zip(todo, results, strict=True) if ok}
         return copied, current
 
     def _hydrate_ranged(self, entries, stats):
@@ -492,7 +492,7 @@ class VolumeCache:
         # already published temp is a no-op.
         tmps = [_tmp_path(dst) for _src, dst, _entry in entries]
         try:
-            prepared = (self._prepare_ranged(*e, tmp) for e, tmp in zip(entries, tmps))
+            prepared = (self._prepare_ranged(*e, tmp) for e, tmp in zip(entries, tmps, strict=True))
             files = [f for f in prepared if f]
             failed = self._copy_ranges(files, stats)
             metadata = _MetadataPolicy()
@@ -627,7 +627,7 @@ class VolumeCache:
                     _silent_remove(listing)
             else:
                 with tarfile.open(tmp, "w") as tf:
-                    for f, rel in zip(files, rels):
+                    for f, rel in zip(files, rels, strict=True):
                         tf.add(f, arcname=rel, recursive=False)
             os.replace(tmp, self._small_archive_path)
             return True
