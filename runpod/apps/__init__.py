@@ -13,7 +13,7 @@ from .errors import (
     RemoteExecutionError,
     ScheduleNotSupported,
 )
-from .handles import ApiHandle, FunctionHandle
+from .handles import ApiHandle, FunctionHandle, WorkerImageHandle
 from .job import Job
 from .markers import delete, get, init, patch, post, put
 from .model import Model
@@ -46,6 +46,7 @@ __all__ = [
     "ResourceKind",
     "ResourceSpec",
     "RouteSpec",
+    "WorkerImageHandle",
     "ScheduleNotSupported",
     "current_context",
     "delete",

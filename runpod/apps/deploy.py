@@ -406,7 +406,10 @@ def _deployed_endpoint_input(
     if spec.flashboot:
         payload["flashBootType"] = "FLASHBOOT"
 
-    if spec.image:
+    if spec.image_only:
+        # a prebuilt worker image runs its own handler, not the runtime
+        payload["template"]["dockerArgs"] = spec.docker_args or ""
+    elif spec.image:
         # custom images install the runtime before attaching the artifact
         payload["template"]["env"].append(
             {"key": "RUNPOD_RUNTIME_KIND", "value": spec.kind.value}
