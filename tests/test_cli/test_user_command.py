@@ -8,7 +8,7 @@ from click.testing import CliRunner
 from requests import Timeout
 
 from runpod import error
-from runpod.rp_cli.user import user
+from runpod.cli.user import user
 
 ACCOUNT = {
     "id": "user-123",
@@ -34,7 +34,7 @@ def isolated_requests():
 @pytest.fixture
 def query():
     with patch(
-        "runpod.rp_cli.user.run_graphql_query",
+        "runpod.cli.user.run_graphql_query",
         return_value={"data": {"myself": ACCOUNT}},
     ) as mocked:
         yield mocked
@@ -168,9 +168,9 @@ def test_unknown_subcommand_does_not_query(query):
     "args", [[], ["--json"], ["info", "--json"], ["balance", "--json"]]
 )
 def test_root_account_aliases(alias, args, query):
-    from runpod.rp_cli.main import cli
+    from runpod.cli.main import cli
 
-    with patch("runpod.rp_cli.update.start_background_check"):
+    with patch("runpod.cli.update.start_background_check"):
         result = CliRunner().invoke(cli, [alias, *args])
     assert result.exit_code == 0, result.output
     query.assert_called_once()

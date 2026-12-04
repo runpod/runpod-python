@@ -38,10 +38,10 @@ def AsyncClientSession(*args, **kwargs):  # pylint: disable=invalid-name
     This is now a factory method
     """
     return ClientSession(
+        *args,
         connector=TCPConnector(limit=0),
         headers=get_auth_header(),
         timeout=ClientTimeout(600, ceil_threshold=400),
-        *args,
         **kwargs,
     )
 

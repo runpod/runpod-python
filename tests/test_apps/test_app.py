@@ -270,7 +270,7 @@ def test_schedule_not_exported(namespace):
     assert "schedule" not in namespace.__all__
     assert not hasattr(namespace, "schedule")
     with pytest.raises(AttributeError) as exc:
-        namespace.schedule
+        _ = namespace.schedule
     assert str(exc.value) == (
         "recurring schedules are not supported by the runpod api. "
         "use an external scheduler to invoke a deployed queue function with .spawn()."
@@ -282,7 +282,7 @@ def test_schedule_not_exported(namespace):
 @pytest.mark.parametrize("namespace", [runpod, runpod.apps])
 def test_unknown_attribute(namespace):
     with pytest.raises(AttributeError) as exc:
-        namespace.unknown_attribute
+        _ = namespace.unknown_attribute
     assert str(exc.value) == (
         f"module '{namespace.__name__}' has no attribute 'unknown_attribute'"
     )

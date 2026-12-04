@@ -771,8 +771,8 @@ def test_network_volume_methods_delegate():
         "T",
         (),
         {
-            "upload": lambda self, l, r: ("up", l, r),
-            "download": lambda self, r, l: ("down", r, l),
+            "upload": lambda self, loc, r: ("up", loc, r),
+            "download": lambda self, r, loc: ("down", r, loc),
         },
     )()
 
@@ -1641,7 +1641,7 @@ def test_cli_looks_up_the_volume_once(monkeypatch, tmp_path):
             "T",
             (),
             {
-                "upload": lambda self, l, r: {
+                "upload": lambda self, loc, r: {
                     "files_transferred": 1,
                     "files_skipped": 0,
                     "bytes_transferred": 1,

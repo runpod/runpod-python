@@ -53,7 +53,7 @@ def endpoints(require_api_key, test_cases):
     Endpoints deploy lazily on first .run()/.runsync() call.
     """
     eps = provision_endpoints(test_cases)
-    for key, ep in eps.items():
+    for ep in eps.values():
         log.info("Endpoint ready: name=%s image=%s template.dockerArgs=%s", ep.name, ep.image, ep.template.dockerArgs if ep.template else "N/A")
     yield eps
 

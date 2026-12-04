@@ -9,6 +9,8 @@ from unittest import mock
 from unittest import TestCase
 from unittest.mock import patch, mock_open, Mock, MagicMock, AsyncMock
 
+import pytest
+
 import runpod
 from runpod.serverless.modules.rp_logger import RunPodLogger
 from runpod.serverless.modules.rp_scale import _handle_uncaught_exception
@@ -145,6 +147,10 @@ def generator_handler(job):
     yield "test2"
 
 
+class GeneratorHandlerError(Exception):
+    """Raised by generator_handler_exception after its first yield."""
+
+
 def generator_handler_exception(job):
     """
     Test generator_handler
@@ -152,7 +158,7 @@ def generator_handler_exception(job):
     print(job)
     yield "test1"
     print("Raise exception")
-    raise Exception()  # pylint: disable=broad-exception-raised
+    raise GeneratorHandlerError()
 
 
 def test_generator_handler_exception():
@@ -165,11 +171,8 @@ def test_generator_handler_exception():
     assert output == "test1", "First output should be 'test1'"
 
     # Attempt to get the next value, expecting an exception
-    try:
+    with pytest.raises(GeneratorHandlerError):
         next(gen)
-        assert False, "Expected an exception to be raised"
-    except Exception:  # pylint: disable=broad-except
-        assert True, "Exception was caught as expected"
 
 
 class TestRunWorker(TestCase):

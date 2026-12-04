@@ -8,7 +8,7 @@ from click.testing import CliRunner
 from requests import Timeout
 
 from runpod import error
-from runpod.rp_cli.datacenter import datacenter
+from runpod.cli.datacenter import datacenter
 
 DATA_CENTERS = [
     {
@@ -39,7 +39,7 @@ DATA_CENTERS = [
 
 @pytest.fixture(autouse=True)
 def isolated_requests(monkeypatch):
-    from runpod.rp_cli import console as ui
+    from runpod.cli import console as ui
 
     monkeypatch.setattr(ui.console, "_width", 200)
     with patch(
@@ -52,7 +52,7 @@ def isolated_requests(monkeypatch):
 @pytest.fixture
 def query():
     with patch(
-        "runpod.rp_cli.datacenter.run_graphql_query",
+        "runpod.cli.datacenter.run_graphql_query",
         return_value={"data": {"dataCenters": DATA_CENTERS}},
     ) as mocked:
         yield mocked
@@ -170,9 +170,9 @@ def test_unknown_option_does_not_query(query):
 
 
 def test_root_datacenter_command(query):
-    from runpod.rp_cli.main import cli
+    from runpod.cli.main import cli
 
-    with patch("runpod.rp_cli.update.start_background_check"):
+    with patch("runpod.cli.update.start_background_check"):
         result = CliRunner().invoke(cli, ["datacenter", "list", "--json"])
     assert result.exit_code == 0, result.output
     assert json.loads(result.output) == DATA_CENTERS
