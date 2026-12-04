@@ -2,9 +2,9 @@
 Test Serverless Job Module
 """
 
+from unittest import IsolatedAsyncioTestCase
 from unittest.mock import Mock, patch
 
-from unittest import IsolatedAsyncioTestCase
 from aiohttp import ClientResponse, ClientResponseError
 from aiohttp.test_utils import make_mocked_coro
 

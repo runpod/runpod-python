@@ -215,8 +215,7 @@ def test_handle_remote_stream_early_close_closes_retained_target_stream(
 def test_handle_worker_stream_early_close_closes_retained_generator(
     monkeypatch, probe_cls
 ):
-    from runpod.apps import App, Context
-    from runpod.apps import handles
+    from runpod.apps import App, Context, handles
     from runpod.apps.app import _clear_registry
 
     _clear_registry()

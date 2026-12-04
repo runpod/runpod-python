@@ -10,7 +10,7 @@ import tarfile
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional, Set
+from typing import Any
 
 import aiohttp
 
@@ -24,12 +24,12 @@ from .build import (
     BuildResult,
     build_environment,
 )
+from .discovery import resolve_project, validate_apps
 from .errors import (
     EndpointReconciliationError,
     InvalidResourceError,
     ScheduleNotSupported,
 )
-from .discovery import resolve_project, validate_apps
 from .shim import runtime_launcher
 from .source import iter_source_files
 from .spec import ResourceKind
@@ -63,14 +63,14 @@ class DeployResult:
     app_name: str
     build_id: str
     environment_id: str
-    resources: List[str]
-    endpoints: Dict[str, str] = field(default_factory=dict)
+    resources: list[str]
+    endpoints: dict[str, str] = field(default_factory=dict)
 
 
 SECRET_LIKE_ENV_SUFFIXES = ("_TOKEN", "_KEY", "_SECRET", "_PASSWORD")
 
 
-def _warn_secret_like_plain_env(resource_name: str, env: Dict[str, Any]) -> None:
+def _warn_secret_like_plain_env(resource_name: str, env: dict[str, Any]) -> None:
     """warn when a secret-looking env name carries a literal value.
 
     literal values are stored in the endpoint or task definition as typed;
@@ -90,7 +90,7 @@ def _warn_secret_like_plain_env(resource_name: str, env: Dict[str, Any]) -> None
             )
 
 
-def _without_env(manifest: Dict[str, Any]) -> Dict[str, Any]:
+def _without_env(manifest: dict[str, Any]) -> dict[str, Any]:
     """copy of a manifest with every resource's env removed.
 
     the packaged artifact never needs env: endpoints get it from their
@@ -105,7 +105,7 @@ def _without_env(manifest: Dict[str, Any]) -> Dict[str, Any]:
     return {**manifest, "resources": resources}
 
 
-def _validate_endpoint_env(env: Dict[str, str]) -> None:
+def _validate_endpoint_env(env: dict[str, str]) -> None:
     reserved = {
         "RUNPOD_API_KEY",
         "RUNPOD_AI_API_KEY",
@@ -135,7 +135,7 @@ def build_manifest(
     project_root: Path,
     *,
     python_version: str = DEFAULT_PYTHON_VERSION,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """serialize an app's resources for the coordinator and workers."""
     validate_apps([app])
     resources = []
@@ -212,7 +212,7 @@ def build_manifest(
             entry["qualname"] = getattr(fn, "__qualname__", fn.__name__)
         resources.append(entry)
 
-    manifest: Dict[str, Any] = {
+    manifest: dict[str, Any] = {
         "version": MANIFEST_VERSION,
         "app": app.name,
         "pythonVersion": python_version,
@@ -224,7 +224,7 @@ def build_manifest(
 
 async def _prepare_task_resources(
     app: App,
-    manifest: Dict[str, Any],
+    manifest: dict[str, Any],
     client: AppsApiClient,
     events=None,
     *,
@@ -252,9 +252,9 @@ ENV_DIR_NAME = "env"
 
 def package_project(
     project_root: Path,
-    manifest: Dict[str, Any],
-    output: Optional[Path] = None,
-    env_dir: Optional[Path] = None,
+    manifest: dict[str, Any],
+    output: Path | None = None,
+    env_dir: Path | None = None,
 ) -> Path:
     """tar source + vendored env + manifest into a build artifact.
 
@@ -341,10 +341,10 @@ def _deployed_endpoint_input(
     build_id: str,
     python_version: str,
     *,
-    env_name: Optional[str] = None,
-    pool_members: Optional[Dict[str, Set[str]]] = None,
-    template_name: Optional[str] = None,
-) -> Dict[str, Any]:
+    env_name: str | None = None,
+    pool_members: dict[str, set[str]] | None = None,
+    template_name: str | None = None,
+) -> dict[str, Any]:
     """saveEndpoint payload for one deployed queue/api resource.
 
     template_name names the bound template; it defaults to the legacy
@@ -357,7 +357,6 @@ def _deployed_endpoint_input(
     """
     from .datacenter import CPU3_DATACENTERS, CPU5_DATACENTERS, DEFAULT_DATACENTERS
     from .images import image_for_spec
-
     from .secret import render_env
 
     spec.validate()
@@ -386,7 +385,7 @@ def _deployed_endpoint_input(
         template_env["PORT"] = "80"
         template_env["PORT_HEALTH"] = "80"
 
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "name": spec.name,
         "flashEnvironmentId": environment_id,
         "workersMin": spec.workers[0],
@@ -443,7 +442,7 @@ def _deployed_endpoint_input(
 async def reconcile_endpoints(
     client: AppsApiClient,
     app: App,
-    environment: Dict[str, Any],
+    environment: dict[str, Any],
     build_id: str,
     python_version: str,
     *,
@@ -451,7 +450,7 @@ async def reconcile_endpoints(
     activate_build: bool = False,
     environment_created: bool = False,
     events=None,
-) -> Dict[str, str]:
+) -> dict[str, str]:
     """snapshot and reconcile endpoints with best-effort rollback on failure.
 
     obsolete endpoints are removed after the deployment commits.
@@ -478,7 +477,7 @@ async def reconcile_endpoints(
     from .gpu import needs_gpu_catalog
     from .registry import resolve_registry_auth
 
-    endpoints: Dict[str, str] = {}
+    endpoints: dict[str, str] = {}
     snapshots = {}
     undo = []
     activation_attempted = False
@@ -752,9 +751,9 @@ def build_artifact(
     project_root: Path,
     *,
     python_version: str = DEFAULT_PYTHON_VERSION,
-    exclude: Optional[List[str]] = None,
-    events: Optional[object] = None,
-    output: Optional[Path] = None,
+    exclude: list[str] | None = None,
+    events: object | None = None,
+    output: Path | None = None,
 ) -> Path:
     """vendor, build the manifest, and package one app's artifact."""
     manifest = build_manifest(app, project_root, python_version=python_version)
@@ -787,11 +786,11 @@ async def deploy_app(
     app: App,
     project_root: Path,
     *,
-    env_name: Optional[str] = None,
-    api: Optional[AppsApiClient] = None,
+    env_name: str | None = None,
+    api: AppsApiClient | None = None,
     python_version: str = DEFAULT_PYTHON_VERSION,
-    exclude: Optional[List[str]] = None,
-    events: Optional[object] = None,
+    exclude: list[str] | None = None,
+    events: object | None = None,
 ) -> DeployResult:
     """run the full deploy pipeline for one app."""
     manifest = build_manifest(app, project_root, python_version=python_version)

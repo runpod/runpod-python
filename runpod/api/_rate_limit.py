@@ -7,17 +7,17 @@ import random
 import re
 import threading
 import time
+from collections.abc import Mapping
 from concurrent.futures import Future
 from contextlib import contextmanager
-from datetime import timezone
+from datetime import UTC
 from email.utils import parsedate_to_datetime
-from typing import Mapping, Optional
 from urllib.parse import urlsplit
 
 from runpod.error import RateLimitError
 
 
-def _retry_after(value: Optional[str]) -> Optional[float]:
+def _retry_after(value: str | None) -> float | None:
     if value is None:
         return None
     try:
@@ -26,7 +26,7 @@ def _retry_after(value: Optional[str]) -> Optional[float]:
         try:
             date = parsedate_to_datetime(value)
             if date.tzinfo is None:
-                date = date.replace(tzinfo=timezone.utc)
+                date = date.replace(tzinfo=UTC)
             delay = date.timestamp() - time.time()
         except (ValueError, TypeError, OverflowError):
             return None
@@ -63,7 +63,7 @@ class _RetryBudget:
             )
         self.remaining_wait -= delay
 
-    def can_retry(self, attempt: int, retry_after: Optional[float]) -> bool:
+    def can_retry(self, attempt: int, retry_after: float | None) -> bool:
         return (
             retry_after is not None
             and attempt < self.max_retries
@@ -75,7 +75,7 @@ class _Bucket:
     def __init__(self):
         self.lock = threading.Lock()
         self.waiters: set[Future[None]] = set()
-        self.windows: dict[str, tuple[Optional[int], float]] = {}
+        self.windows: dict[str, tuple[int | None, float]] = {}
         self.estimates: dict[str, int] = {}
         self.reset_lower_bounds: dict[str, float] = {}
         self.blocked_until = 0.0
@@ -84,7 +84,7 @@ class _Bucket:
         self.users = 0
         self.last_used = time.monotonic()
 
-    def acquire(self, budget: Optional[_RetryBudget] = None) -> float | Future[None]:
+    def acquire(self, budget: _RetryBudget | None = None) -> float | Future[None]:
         with self.lock:
             now = time.monotonic()
             delay = max(0.0, self.blocked_until - now)
@@ -130,8 +130,8 @@ class _Bucket:
         headers: Mapping[str, str],
         attempt: int,
         *,
-        started_at: Optional[float] = None,
-    ) -> Optional[float]:
+        started_at: float | None = None,
+    ) -> float | None:
         windows = _windows(
             ", ".join(
                 value for key, value in headers.items() if key.lower() == "ratelimit"

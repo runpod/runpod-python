@@ -1,6 +1,7 @@
 """worker monitor: metrics transitions, log attach, event emission."""
 
 import asyncio
+from datetime import UTC
 from unittest.mock import AsyncMock, patch
 
 from runpod.apps.monitor import WorkerMonitor, emit, format_worker_counts
@@ -177,7 +178,7 @@ class TestPodLogStream:
         ]
 
     async def test_stop_snapshots_when_stream_never_attached(self):
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
         from runpod.apps.monitor import PodLogStream
 
@@ -189,7 +190,7 @@ class TestPodLogStream:
 
         stream = PodLogStream("pod1", "calc", sink)
         after = (
-            datetime.now(timezone.utc) + timedelta(seconds=5)
+            datetime.now(UTC) + timedelta(seconds=5)
         ).isoformat()
         snapshot = {
             "container": [f"{after} recovered output"],

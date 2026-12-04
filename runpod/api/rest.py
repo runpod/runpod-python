@@ -4,9 +4,10 @@ import asyncio
 import json as json_module
 import os
 import time
+from collections.abc import Mapping
 from concurrent.futures import Future
 from contextlib import nullcontext
-from typing import Any, Mapping, Optional
+from typing import Any
 
 import aiohttp
 import requests
@@ -22,7 +23,7 @@ HTTP_STATUS_UNAUTHORIZED = 401
 HTTP_STATUS_NOT_FOUND = 404
 
 
-def _resolve_api_key(api_key: Optional[str]) -> str:
+def _resolve_api_key(api_key: str | None) -> str:
     from runpod import (  # pylint: disable=import-outside-toplevel,cyclic-import
         api_key as global_api_key,
     )
@@ -52,7 +53,7 @@ def _raise_for_error(
     method: str,
     path: str,
     text: str = "",
-    retry_after: Optional[float] = None,
+    retry_after: float | None = None,
 ) -> None:
     if status_code == HTTP_STATUS_UNAUTHORIZED:
         raise error.AuthenticationError(
@@ -92,14 +93,14 @@ def run_rest_request(
     method: str,
     path: str,
     *,
-    api_key: Optional[str] = None,
-    params: Optional[Mapping[str, Any]] = None,
-    json: Optional[Mapping[str, Any]] = None,
+    api_key: str | None = None,
+    params: Mapping[str, Any] | None = None,
+    json: Mapping[str, Any] | None = None,
     timeout: float = 30,
     max_retries: int = 3,
     max_rate_limit_wait: float = 60,
     user_agent: str = USER_AGENT,
-) -> Optional[dict[str, Any]]:
+) -> dict[str, Any] | None:
     """Send a REST request with bounded 429 retries and shared quota waits.
 
     ``timeout`` applies to each HTTP attempt. ``max_rate_limit_wait`` bounds
@@ -162,15 +163,15 @@ async def run_rest_request_async(
     method: str,
     path: str,
     *,
-    api_key: Optional[str] = None,
-    params: Optional[Mapping[str, Any]] = None,
-    json: Optional[Mapping[str, Any]] = None,
+    api_key: str | None = None,
+    params: Mapping[str, Any] | None = None,
+    json: Mapping[str, Any] | None = None,
     timeout: float = 30,
     max_retries: int = 3,
     max_rate_limit_wait: float = 60,
-    session: Optional[aiohttp.ClientSession] = None,
+    session: aiohttp.ClientSession | None = None,
     user_agent: str = USER_AGENT,
-) -> Optional[dict[str, Any]]:
+) -> dict[str, Any] | None:
     """Send a REST request with cancellable quota waits and bounded 429 retries.
 
     ``timeout`` applies to each HTTP attempt. ``max_rate_limit_wait`` bounds
@@ -237,7 +238,7 @@ class _CursorPagination:
         self,
         path: str,
         collection: str,
-        params: Optional[Mapping[str, Any]] = None,
+        params: Mapping[str, Any] | None = None,
     ):
         self.params = dict(params or {})
         self.records: list[dict[str, Any]] = []
@@ -282,8 +283,8 @@ def run_rest_paginated_request(
     path: str,
     collection: str,
     *,
-    api_key: Optional[str] = None,
-    params: Optional[Mapping[str, Any]] = None,
+    api_key: str | None = None,
+    params: Mapping[str, Any] | None = None,
     user_agent: str = USER_AGENT,
 ) -> list[dict[str, Any]]:
     """read all cursor pages with the synchronous REST transport."""
@@ -304,7 +305,7 @@ async def run_rest_paginated_request_async(
     path: str,
     collection: str,
     *,
-    api_key: Optional[str] = None,
+    api_key: str | None = None,
     user_agent: str = USER_AGENT,
 ) -> list[dict[str, Any]]:
     """read all cursor pages with one session and four transport attempts per page."""
@@ -322,7 +323,7 @@ async def run_rest_paginated_request_async(
                         user_agent=user_agent,
                     )
                     break
-                except (aiohttp.ClientError, OSError, asyncio.TimeoutError):
+                except (TimeoutError, aiohttp.ClientError, OSError):
                     if attempt == 3:
                         raise
                     await asyncio.sleep(2**attempt)

@@ -24,8 +24,9 @@ def test_occupancy_counts_single_in_flight_job():
 def test_run_worker_attaches_one_shared_mirror():
     """run_worker attaches one mirror to JobsProgress and passes the same
     instance to the ping process."""
-    import runpod.serverless.worker as worker_mod
     from unittest.mock import MagicMock, patch
+
+    import runpod.serverless.worker as worker_mod
 
     captured = {}
 

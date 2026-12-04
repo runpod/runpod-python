@@ -8,7 +8,7 @@ module turns them into pixels.
 """
 
 import time
-from typing import Dict, Iterable, List, Optional, Tuple
+from collections.abc import Iterable
 
 from rich.console import Console
 from rich.progress import (
@@ -19,8 +19,8 @@ from rich.progress import (
     TextColumn,
 )
 from rich.spinner import SPINNERS
-from rich.theme import Theme
 from rich.text import Text
+from rich.theme import Theme
 
 from runpod._hosts import console_url
 
@@ -76,7 +76,7 @@ SPINNERS[RUNPOD_SAND_SPINNER] = {
     "frames": RUNPOD_SAND_SPINNER_FRAMES,
 }
 
-KIND_STYLES: Dict[str, str] = {
+KIND_STYLES: dict[str, str] = {
     "queue": "bold cyan",
     "api": "bold magenta",
     "task": "bold yellow",
@@ -179,7 +179,7 @@ def request_completed(name: str, elapsed_s: float) -> None:
     )
 
 
-def request_failed(name: str, elapsed_s: float, err: Optional[str] = None) -> None:
+def request_failed(name: str, elapsed_s: float, err: str | None = None) -> None:
     console.print(
         f"[err]✗[/err] {_padded(name)} [dim]{elapsed_s:.1f}s[/dim]"
     )
@@ -196,7 +196,7 @@ def dev_banner(app_names: Iterable[str], module: str) -> None:
     )
 
 
-def deploy_plan(apps: Iterable[Tuple[str, str, int]]) -> None:
+def deploy_plan(apps: Iterable[tuple[str, str, int]]) -> None:
     """upfront summary for multi-app deploys: (name, source, n_resources)."""
     apps = list(apps)
     console.print(
@@ -214,7 +214,7 @@ def deploy_plan(apps: Iterable[Tuple[str, str, int]]) -> None:
 def deploy_banner(
     app_name: str,
     env: str,
-    resources: Iterable[Tuple[str, str]],
+    resources: Iterable[tuple[str, str]],
     source: str = "",
 ) -> None:
     """resources: (name, kind) pairs."""
@@ -305,7 +305,7 @@ class DeployEvents:
             console=console,
             transient=False,
         )
-        self._current: Optional[TaskID] = None
+        self._current: TaskID | None = None
         self._current_name = ""
         self._started = False
         self._package_count = 0
@@ -369,7 +369,7 @@ class DeployEvents:
     def endpoint_ready(self, name: str, endpoint_id: str) -> None:
         # collected, not printed: endpoint urls render in the final
         # summary after the progress display stops
-        self.endpoints: Dict[str, str] = getattr(self, "endpoints", {})
+        self.endpoints: dict[str, str] = getattr(self, "endpoints", {})
         self.endpoints[name] = endpoint_id
 
     def close(self, *, failed: bool = False) -> None:
@@ -397,8 +397,8 @@ class DevEvents:
     """
 
     def __init__(self) -> None:
-        self._progress: Optional[Progress] = None
-        self._tasks: Dict[str, TaskID] = {}
+        self._progress: Progress | None = None
+        self._tasks: dict[str, TaskID] = {}
 
     def session_starting(self) -> None:
         self._progress = Progress(
@@ -450,7 +450,7 @@ class DevEvents:
             f"[dim]{kind} on {hardware}[/dim]"
         )
 
-    def resource_changed(self, name: str, fields: List[str]) -> None:
+    def resource_changed(self, name: str, fields: list[str]) -> None:
         what = ", ".join(fields) if fields else "config"
         console.print(
             f" [warn]~[/warn] [white]{name}[/white] [dim]{what}[/dim]"
@@ -469,7 +469,7 @@ class DevEvents:
         detail = f" [dim]{label}[/dim]" if label else ""
         console.print(f" [accent]→[/accent] [white]{name}()[/white]{detail}")
 
-    def worker_status(self, name: str, counts: Dict[str, int]) -> None:
+    def worker_status(self, name: str, counts: dict[str, int]) -> None:
         from runpod.apps.monitor import format_worker_counts
 
         console.print(
@@ -513,8 +513,8 @@ class CleanupEvents:
     """session teardown sink: one spinner line with delete progress."""
 
     def __init__(self) -> None:
-        self._progress: Optional[Progress] = None
-        self._task: Optional[TaskID] = None
+        self._progress: Progress | None = None
+        self._task: TaskID | None = None
         self._total = 0
         self._done = 0
 

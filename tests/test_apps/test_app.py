@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 import runpod
-from runpod.apps import App, ApiHandle, FunctionHandle, ResourceKind
+from runpod.apps import ApiHandle, App, FunctionHandle, ResourceKind
 from runpod.apps.app import _REGISTRY, _clear_registry
 from runpod.apps.errors import InvalidResourceError
 from runpod.apps.gpu import live_pool_members as _real_live_pool_members
