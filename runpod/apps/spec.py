@@ -226,6 +226,8 @@ class ResourceSpec:
     container_disk_gb: int | None = None
     routes: list[RouteSpec] = field(default_factory=list)
     asgi_factory: str | None = None
+    image_only: bool = False
+    docker_args: str | None = None
 
     def __post_init__(self) -> None:
         self.validate()
@@ -304,6 +306,7 @@ class ResourceSpec:
                 f"available on queue and api resources; tasks download "
                 f"weights themselves"
             )
+        self._validate_image_only()
         if self.schedule is not None and (
             not isinstance(self.schedule, str) or not self.schedule
         ):
@@ -324,6 +327,28 @@ class ResourceSpec:
                     f"duplicate route {route.method} {route.path} on {self.name}"
                 )
             seen.add(key)
+
+    def _validate_image_only(self) -> None:
+        """image-only resources run a prebuilt worker image's own handler."""
+        if not self.image_only:
+            if self.docker_args is not None:
+                raise InvalidResourceError(
+                    f"resource '{self.name}': args are only supported on "
+                    f"worker image resources"
+                )
+            return
+        if self.kind is not ResourceKind.QUEUE:
+            raise InvalidResourceError(
+                f"resource '{self.name}': worker image resources are queue endpoints"
+            )
+        if not isinstance(self.image, str) or not self.image.strip():
+            raise InvalidResourceError(
+                f"resource '{self.name}': worker image resources need an image"
+            )
+        if self.docker_args is not None and not isinstance(self.docker_args, str):
+            raise InvalidResourceError(
+                f"resource '{self.name}': args must be a string start command"
+            )
 
     @property
     def is_cpu(self) -> bool:
@@ -410,4 +435,8 @@ class ResourceSpec:
             ]
         if self.asgi_factory:
             data["asgiFactory"] = self.asgi_factory
+        if self.image_only:
+            data["imageOnly"] = True
+        if self.docker_args:
+            data["dockerArgs"] = self.docker_args
         return data

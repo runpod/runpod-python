@@ -86,14 +86,20 @@ class Queue(_StubBase):
         new_options = build_job_options(
             webhook, execution_timeout, ttl, low_priority, s3_config
         )
-        clone = Queue(
+        clone = self._clone()
+        clone._job_options = merge_job_options(self._job_options, new_options)
+        return clone
+
+    def _clone(self) -> "Queue":
+        return Queue(
             app=self.app_name,
             name=self.resource_name,
             id=self.resource_id,
             env=self.env,
         )
-        clone._job_options = merge_job_options(self._job_options, new_options)
-        return clone
+
+    async def _resolve_target(self):
+        return self._target()
 
     def _payload(self, kwargs: dict) -> dict:
         payload = {"input": kwargs or {"__empty": True}}
@@ -102,15 +108,16 @@ class Queue(_StubBase):
         return payload
 
     async def _remote_async(self, **kwargs: Any) -> Any:
-        return await self._target().invoke(self._payload(kwargs))
+        target = await self._resolve_target()
+        return await target.invoke(self._payload(kwargs))
 
     async def _spawn_async(self, **kwargs: Any) -> Job:
-        target = self._target()
+        target = await self._resolve_target()
         data = await target.submit(self._payload(kwargs))
         return Job(data, target)
 
     async def _stream_async(self, **kwargs: Any) -> AsyncIterator[Any]:
-        target = self._target()
+        target = await self._resolve_target()
         data = await target.submit(self._payload(kwargs))
         stream = target.stream_job(data["id"])
         try:
@@ -122,7 +129,7 @@ class Queue(_StubBase):
     async def _job_async(self, job_id: str) -> Job:
         return Job(
             {"id": job_id, "status": "UNKNOWN"},
-            self._target(),
+            await self._resolve_target(),
         )
 
     def __repr__(self) -> str:

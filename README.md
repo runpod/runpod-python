@@ -88,6 +88,25 @@ rp flash dev main.py    # live dev session: edit, re-run, logs stream back
 rp flash deploy         # deploy production endpoints
 ```
 
+To run a worker image you already built, declare it with `app.worker_image`.
+The image's own handler serves the jobs, and `args` replaces its start command
+(leave it out to keep the image's own). Keyword arguments become the job input:
+
+```python
+echo = app.worker_image(
+    name="echo",
+    image="runpod/mock-worker:latest",
+    args="python3 -u /handler.py --generator",
+    gpu="ADA_24",
+    workers=(0, 3),
+)
+
+echo.remote(mock_return="hello")
+```
+
+`rp flash dev`, `rp flash deploy` and `rp flash undeploy` manage it like any
+other queue resource.
+
 Recurring schedules are not supported by `runpod.apps`. For periodic jobs, use
 an external scheduler to invoke a deployed queue function with `.spawn()`.
 

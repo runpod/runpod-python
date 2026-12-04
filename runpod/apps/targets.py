@@ -679,11 +679,15 @@ class LiveTarget(InvocationTarget):
         resource_name: str = "",
         events: object | None = None,
         api=None,
+        raw: bool = False,
     ):
         self.endpoint_id = endpoint_id
         self.resource_name = resource_name
         self.events = events
         self.api = api
+        # raw endpoints run a prebuilt worker image's own handler, so
+        # job output is returned as the worker produced it
+        self.raw = raw
         self._client = QueueClient(endpoint_id, _headers)
         self._source_target: Any | None = None
         self._source_resource: str = ""
@@ -753,6 +757,8 @@ class LiveTarget(InvocationTarget):
 
     def unwrap(self, data: dict[str, Any]) -> Any:
         output = unwrap_job_output(data)
+        if self.raw:
+            return output
         # the live handler is a generator handler, so job output is an
         # aggregated list: one plain response for normal functions,
         # __stream__-marked chunk envelopes for generator functions
