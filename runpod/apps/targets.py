@@ -847,10 +847,16 @@ class LiveTarget(InvocationTarget):
         finally:
             if registered:
                 elapsed = time.monotonic() - start
-                async with self._request_monitor_lock:
-                    self._requests_in_flight -= 1
-                    if not self._requests_in_flight:
-                        await self._stop_request_monitor()
+                cleanup = asyncio.create_task(self._release_request_monitor())
+                cancelled = False
+                while not cleanup.done():
+                    try:
+                        await asyncio.shield(cleanup)
+                    except asyncio.CancelledError:
+                        cancelled = True
+                cleanup.result()
+                if cancelled:
+                    raise asyncio.CancelledError
         emit(
             self.events,
             "request_completed",
@@ -858,6 +864,12 @@ class LiveTarget(InvocationTarget):
             elapsed,
         )
         return result
+
+    async def _release_request_monitor(self) -> None:
+        async with self._request_monitor_lock:
+            self._requests_in_flight -= 1
+            if not self._requests_in_flight:
+                await self._stop_request_monitor()
 
     async def _stop_request_monitor(self) -> None:
         try:

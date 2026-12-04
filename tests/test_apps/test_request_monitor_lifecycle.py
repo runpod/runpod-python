@@ -338,3 +338,84 @@ async def test_unhealthy_worker_output_recovered_during_stop(monkeypatch):
     await monitor.stop()
     events.worker_log.assert_called_once_with("api", "handler stalled")
     events.worker_ready.assert_not_called()
+
+
+@pytest.mark.parametrize("initially_cold", [False, True])
+def test_serving_worker_flap_does_not_repeat_readiness(monkeypatch, initially_cold):
+    events = Mock()
+    monitor = WorkerMonitor("ep1", "api", events, follow_pool=True)
+    monkeypatch.setattr("runpod.apps.monitor.PodLogStream.attach", Mock())
+    if initially_cold:
+        monitor._attach_pool({"workers": []})
+    for status in ("RUNNING", "THROTTLED", "RUNNING", "UNHEALTHY", "RUNNING"):
+        monitor._attach_pool({"workers": [{"id": "w1", "status": status}]})
+    assert events.worker_ready.call_count == int(initially_cold)
+
+
+@pytest.mark.parametrize("cancellations", [1, 2])
+async def test_registered_request_cancellation_during_cleanup_lock(
+    monitored_target, cancellations
+):
+    target, monitors = monitored_target
+    entered = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def http(*args, **kwargs):
+        entered.set()
+        await finish.wait()
+        return {"ok": True}
+
+    target._client.http.side_effect = http
+    request = asyncio.create_task(target.request("GET", "/"))
+    await asyncio.wait_for(entered.wait(), 1)
+    await target._request_monitor_lock.acquire()
+    try:
+        finish.set()
+        await asyncio.sleep(0)
+        assert target._requests_in_flight == 1
+        for _ in range(cancellations):
+            request.cancel()
+            await asyncio.sleep(0)
+    finally:
+        target._request_monitor_lock.release()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    assert target._requests_in_flight == 0
+    assert target._request_monitor is None
+    monitors[0].stop.assert_awaited_once()
+
+
+async def test_cancellation_during_slow_cleanup_preserves_single_monitor(
+    monitored_target,
+):
+    target, monitors = monitored_target
+    entered = asyncio.Event()
+    finish = asyncio.Event()
+    create = target._monitor
+
+    async def stop():
+        entered.set()
+        await finish.wait()
+
+    def create_monitor(**kwargs):
+        monitor = create(**kwargs)
+        if len(monitors) == 1:
+            monitor.stop.side_effect = stop
+        return monitor
+
+    target._monitor = create_monitor
+    first = asyncio.create_task(target.request("GET", "/"))
+    await asyncio.wait_for(entered.wait(), 1)
+    first.cancel()
+    second = asyncio.create_task(target.request("GET", "/"))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert len(monitors) == 1
+    assert target._request_monitor is monitors[0]
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert await second == {"ok": True}
+    assert len(monitors) == 2
+    assert target._requests_in_flight == 0
+    assert target._request_monitor is None

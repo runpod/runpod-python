@@ -110,11 +110,14 @@ class PodLogStream:
         if self._task is None:
             self._task = asyncio.ensure_future(self._follow())
 
-    async def stop(self) -> None:
+    async def cancel(self) -> None:
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
             self._task = None
+
+    async def stop(self) -> None:
+        await self.cancel()
         # the stream often cannot attach within a short job's lifetime
         # (fresh pods 403 on the logs endpoint until the gateway can
         # resolve them); a final snapshot recovers the output
@@ -230,6 +233,7 @@ class WorkerMonitor:
         self._since = datetime.now(timezone.utc).isoformat()
         self._pool_listed = False
         self._pool_serving = False
+        self._served_workers: set = set()
 
     async def start(self) -> None:
         self._tasks.append(asyncio.ensure_future(self._poll_metrics()))
@@ -258,6 +262,7 @@ class WorkerMonitor:
                 task.cancel()
             if self._tasks:
                 await asyncio.gather(*self._tasks, return_exceptions=True)
+            self._tasks.clear()
             if self.follow_pool and not self._streams:
                 # a request shorter than the first poll still gets its
                 # output through the stream's snapshot fallback
@@ -267,15 +272,13 @@ class WorkerMonitor:
                     log.debug("worker listing for %s failed", self.name, exc_info=True)
             await asyncio.gather(*(stream.stop() for stream in self._streams.values()))
         finally:
-            tasks = self._tasks + [
-                stream._task
-                for stream in self._streams.values()
-                if stream._task is not None
-            ]
-            for task in tasks:
+            for task in self._tasks:
                 task.cancel()
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(
+                *self._tasks,
+                *(stream.cancel() for stream in self._streams.values()),
+                return_exceptions=True,
+            )
             self._tasks.clear()
 
     async def _poll_metrics(self) -> None:
@@ -306,15 +309,15 @@ class WorkerMonitor:
             status = str(worker.get("status") or "").upper()
             if status in _SERVING_STATUSES:
                 self._pool_serving = True
-                if cold_start_ended:
+                if cold_start_ended and worker_id not in self._served_workers:
                     emit(self.events, "worker_ready", self.name, worker_id)
+                self._served_workers.add(worker_id)
             if (
                 status in _SERVING_STATUSES or status == "UNHEALTHY"
             ) and worker_id not in self._streams:
                 self._attach(worker_id, since=self._since)
 
     def _report_counts(self, data: Dict[str, Any]) -> None:
-        # once a worker picked the job up, pool churn is noise
         if self._streams and (not self.follow_pool or self._pool_serving):
             return
         workers = data.get("summary")
