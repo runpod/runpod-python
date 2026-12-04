@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 import aiohttp
 
 from .._hosts import proxy_url
+from ..loop_session import get_session
 from ..user_agent import APPS_USER_AGENT
 from .api import AppsApiClient, is_capacity_error
 from .context import CLEANUP_TIMEOUT
@@ -202,21 +203,23 @@ class _TaskTransport:
         """poll the runner's /ping through the pod proxy until it answers."""
         url = f"{_proxy_url(self.pod_id)}/ping"
         deadline = time.monotonic() + timeout
-        async with aiohttp.ClientSession() as session:
-            while time.monotonic() < deadline:
-                try:
-                    async with session.get(
-                        url,
-                        timeout=aiohttp.ClientTimeout(total=5),
-                        headers={"User-Agent": APPS_USER_AGENT},
-                    ) as resp:
-                        if resp.status == 200:
-                            return
-                except (aiohttp.ClientError, asyncio.TimeoutError):
-                    # pod not reachable yet; the surrounding deadline
-                    # decides when to stop trying
-                    pass
-                await asyncio.sleep(READY_POLL_INTERVAL)
+        session = await get_session()
+        while time.monotonic() < deadline:
+            try:
+                async with session.get(
+                    url,
+                    timeout=aiohttp.ClientTimeout(total=5),
+                    headers={"User-Agent": APPS_USER_AGENT},
+                ) as resp:
+                    if resp.status == 200:
+                        # drain the body so the connection returns to the pool
+                        await resp.read()
+                        return
+            except (aiohttp.ClientError, asyncio.TimeoutError):
+                # pod not reachable yet; the surrounding deadline
+                # decides when to stop trying
+                pass
+            await asyncio.sleep(READY_POLL_INTERVAL)
         raise TimeoutError(
             f"task pod {self.pod_id} did not become ready within {timeout}s"
         )
@@ -263,29 +266,29 @@ class _TaskTransport:
         require_json_value(request, "task request body must be JSON-serializable")
         url = f"{_proxy_url(self.pod_id)}{path}"
         attempts = 6
-        async with aiohttp.ClientSession() as session:
-            for attempt in range(attempts):
-                async with session.post(
-                    url,
-                    json=request,
-                    headers=self._headers,
-                    timeout=aiohttp.ClientTimeout(total=30),
-                ) as resp:
-                    if resp.status == 404 and attempt < attempts - 1:
-                        await asyncio.sleep(2 * (attempt + 1))
-                        continue
-                    await raise_for_status(resp)
-                    if timeout is not None:
-                        response = await resp.json()
-                        if (
-                            not isinstance(response, dict)
-                            or response.get("timeout") != timeout
-                        ):
-                            raise RuntimeError(
-                                "task runtime did not acknowledge the timeout; "
-                                "update the task runtime image"
-                            )
-                    return
+        session = await get_session()
+        for attempt in range(attempts):
+            async with session.post(
+                url,
+                json=request,
+                headers=self._headers,
+                timeout=aiohttp.ClientTimeout(total=30),
+            ) as resp:
+                if resp.status == 404 and attempt < attempts - 1:
+                    await asyncio.sleep(2 * (attempt + 1))
+                    continue
+                await raise_for_status(resp)
+                if timeout is not None:
+                    response = await resp.json()
+                    if (
+                        not isinstance(response, dict)
+                        or response.get("timeout") != timeout
+                    ):
+                        raise RuntimeError(
+                            "task runtime did not acknowledge the timeout; "
+                            "update the task runtime image"
+                        )
+                return
 
     async def poll_result(self) -> Optional[Dict[str, Any]]:
         """fetch /result; returns the response dict once DONE, else None.
@@ -298,19 +301,19 @@ class _TaskTransport:
         url = f"{_proxy_url(self.pod_id)}/result"
         attempts = 6
         data: Dict[str, Any] = {}
-        async with aiohttp.ClientSession() as session:
-            for attempt in range(attempts):
-                async with session.get(
-                    url,
-                    headers=self._headers,
-                    timeout=aiohttp.ClientTimeout(total=30),
-                ) as resp:
-                    if resp.status == 404 and attempt < attempts - 1:
-                        await asyncio.sleep(2 * (attempt + 1))
-                        continue
-                    await raise_for_status(resp)
-                    data = await resp.json()
-                    break
+        session = await get_session()
+        for attempt in range(attempts):
+            async with session.get(
+                url,
+                headers=self._headers,
+                timeout=aiohttp.ClientTimeout(total=30),
+            ) as resp:
+                if resp.status == 404 and attempt < attempts - 1:
+                    await asyncio.sleep(2 * (attempt + 1))
+                    continue
+                await raise_for_status(resp)
+                data = await resp.json()
+                break
         if data.get("status") == "DONE":
             return data.get("response")
         return None
