@@ -59,7 +59,6 @@ RUNTIME_REQUIREMENTS = (
     "backoff",
     "py-cpuinfo",
     "requests",
-    "tomli",
     "tomlkit",
     "tqdm-loggable",
 )

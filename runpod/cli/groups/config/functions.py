@@ -9,7 +9,7 @@ import os
 import tempfile
 from pathlib import Path
 
-import tomli as toml
+import tomllib
 import tomlkit
 
 CREDENTIAL_FILE = os.path.expanduser("~/.runpod/config.toml")
@@ -100,7 +100,7 @@ def check_credentials(profile: str = "default"):
     # Check for default api_key
     try:
         with open(CREDENTIAL_FILE, "rb") as cred_file:
-            config = toml.load(cred_file)
+            config = tomllib.load(cred_file)
 
         if profile not in config:
             return False, f"~/.runpod/config.toml is missing {profile} profile."
@@ -129,7 +129,7 @@ def get_credentials(profile="default"):
 
     try:
         with open(CREDENTIAL_FILE, "rb") as cred_file:
-            credentials = toml.load(cred_file)
+            credentials = tomllib.load(cred_file)
     except (TypeError, ValueError):
         return None
 
