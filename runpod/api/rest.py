@@ -13,7 +13,7 @@ from runpod.auth import resolve_api_key as _resolve_api_key
 from runpod.user_agent import USER_AGENT
 
 from ._rate_limit import _RetryBudget, _validate_retry_options, rate_limits
-from .http import HTTPClient, SyncHTTPClient
+from .http import HTTPClient, SyncHTTPClient, _AsyncHTTPTransport
 from .routes import Route
 
 HTTP_STATUS_NO_CONTENT = 204
@@ -113,7 +113,8 @@ class RESTClient(SyncHTTPClient):
             max_retries, max_rate_limit_wait, f"{method.upper()} {path}"
         )
         with rate_limits.bucket(url, key) as bucket:
-            for attempt in range(max_retries + 1):
+            attempt = 0
+            while True:
                 while wait := bucket.acquire(budget):
                     if isinstance(wait, Future):
                         wait.result()
@@ -135,6 +136,7 @@ class RESTClient(SyncHTTPClient):
                             started_at=started_at,
                         )
                         if budget.can_retry(attempt, retry_after):
+                            attempt += 1
                             continue
                         if response.status_code >= 300:
                             _raise_for_error(
@@ -154,7 +156,7 @@ class RESTClient(SyncHTTPClient):
                     bucket.release()
 
 
-class AsyncRESTClient(HTTPClient):
+class AsyncRESTClient(_AsyncHTTPTransport):
     """reusable async REST requests with cancellable quota handling."""
 
     def __init__(self, api_key=None, *, base_url=None, session=None):
@@ -189,7 +191,8 @@ class AsyncRESTClient(HTTPClient):
             max_retries, max_rate_limit_wait, f"{method.upper()} {path}"
         )
         with rate_limits.bucket(url, key) as bucket:
-            for attempt in range(max_retries + 1):
+            attempt = 0
+            while True:
                 while wait := bucket.acquire(budget):
                     if isinstance(wait, Future):
                         await asyncio.wrap_future(wait)
@@ -211,6 +214,7 @@ class AsyncRESTClient(HTTPClient):
                             started_at=started_at,
                         )
                         if budget.can_retry(attempt, retry_after):
+                            attempt += 1
                             continue
                         if response.status >= 300:
                             text = (

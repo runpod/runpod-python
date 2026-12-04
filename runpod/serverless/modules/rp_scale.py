@@ -102,7 +102,9 @@ class JobScaler:
         self.stop_signals_fetcher = get_stop_signals
         self.stop_signals_fetcher_timeout = 90
 
-        self.jobs_queue = asyncio.Queue(maxsize=self.current_concurrency)
+        self.jobs_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(
+            maxsize=self.current_concurrency
+        )
 
         self.concurrency_modifier = _default_concurrency_modifier
         self.jobs_fetcher = get_job
@@ -571,7 +573,11 @@ class JobScaler:
 
         log.info("Stopping job.", job_id)
         self._stopped_jobs.add(job_id)
-        if inspect.getcoroutinestate(task.get_coro()) == inspect.CORO_CREATED:
+        coro = task.get_coro()
+        if (
+            inspect.iscoroutine(coro)
+            and inspect.getcoroutinestate(coro) == inspect.CORO_CREATED
+        ):
             # Cancelling a task before its first step skips handle_job's
             # try/finally entirely; handle_job checks _stopped_jobs on entry.
             return True

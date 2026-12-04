@@ -51,6 +51,8 @@ include-package-data = true
 runpod = [
     "serverless/binaries/gpu_test",
     "serverless/binaries/README.md",
+    "py.typed",
+    "*.pyi",
 ]
 
 [tool.setuptools_scm]
@@ -66,6 +68,7 @@ rp = "runpod.cli.main:run"
 [dependency-groups]
 dev = [
     "build>=1.2.2.post1",
+    "mypy>=2.4.1",
     "ruff>=0.17.6",
     "twine>=6.1.0",
 ]
@@ -100,3 +103,14 @@ target-version = "py311"
 # E4/E7/E9: pycodestyle errors that are not formatting (E501 line length is
 # deliberately off: the codebase is not ruff-formatted). F: pyflakes. B: bugbear.
 select = ["E4", "E7", "E9", "F", "B"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["runpod"]
+# Third-party libs without stubs (boto3, paramiko, InquirerPy, ...) are not
+# worth stubbing yet.
+ignore_missing_imports = true
+# Unannotated function bodies are not checked; typed code (and new modules) is.
+check_untyped_defs = false
+warn_unused_configs = true
+disable_error_code = ["annotation-unchecked"]

@@ -213,7 +213,8 @@ async def _closed_reason(client: AuthApiClient, request_id: str) -> Optional[str
         request = await client.get_auth_request_status(request_id)
     except (QueryError, aiohttp.ClientError, OSError, asyncio.TimeoutError):
         return None
-    return _CLOSED_REASONS.get(request.get("status"))
+    status = request.get("status")
+    return _CLOSED_REASONS.get(status) if status is not None else None
 
 
 async def browser_login(

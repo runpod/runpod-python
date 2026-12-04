@@ -25,6 +25,14 @@ from .utils.http import raise_for_status
 _TRANSPORT_RETRIES = 4
 
 
+def _require_rest_response(
+    data: Optional[Dict[str, Any]], operation: str
+) -> Dict[str, Any]:
+    if data is None:
+        raise QueryError(f"{operation} returned an empty response")
+    return data
+
+
 class FlashTaskApiClient:
     """named task lifecycle operations with runtime-scoped authentication."""
 
@@ -319,12 +327,15 @@ class AppsApiClient:
             path = "/v2/serverless"
             if endpoint_id:
                 path += f"/{_path_segment(endpoint_id)}"
-            return await run_rest_request_async(
-                "PATCH" if endpoint_id else "POST",
-                path,
-                user_agent=APPS_USER_AGENT,
-                api_key=self._api_key,
-                json=body,
+            return _require_rest_response(
+                await run_rest_request_async(
+                    "PATCH" if endpoint_id else "POST",
+                    path,
+                    user_agent=APPS_USER_AGENT,
+                    api_key=self._api_key,
+                    json=body,
+                ),
+                "saving endpoint",
             )
         template = endpoint_input.get("template")
         if template is not None and "name" not in template and "name" in endpoint_input:
@@ -347,19 +358,28 @@ class AppsApiClient:
         return True
 
     async def list_my_endpoints(self) -> List[Dict[str, Any]]:
-        data = await run_rest_request_async(
-            "GET", "/v2/serverless", user_agent=APPS_USER_AGENT, api_key=self._api_key
+        data = _require_rest_response(
+            await run_rest_request_async(
+                "GET",
+                "/v2/serverless",
+                user_agent=APPS_USER_AGENT,
+                api_key=self._api_key,
+            ),
+            "listing endpoints",
         )
         return data["endpoints"]
 
     async def endpoint_workers(self, endpoint_id: str) -> Dict[str, Any]:
         """worker state uses the user key."""
-        return await run_rest_request_async(
-            "GET",
-            f"/v2/serverless/{_path_segment(endpoint_id)}/workers",
-            user_agent=APPS_USER_AGENT,
-            api_key=self._api_key,
-            timeout=10,
+        return _require_rest_response(
+            await run_rest_request_async(
+                "GET",
+                f"/v2/serverless/{_path_segment(endpoint_id)}/workers",
+                user_agent=APPS_USER_AGENT,
+                api_key=self._api_key,
+                timeout=10,
+            ),
+            "reading endpoint workers",
         )
 
     async def deploy_task_pod(
@@ -432,17 +452,20 @@ class AppsApiClient:
         pods: bool = False,
     ) -> Optional[str]:
         """secure-cloud stock scoped to GPU count and pod/serverless product."""
-        data = await run_rest_request_async(
-            "GET",
-            f"/v2/catalog/gpus/{_path_segment(gpu_id)}",
-            user_agent=APPS_USER_AGENT,
-            api_key=self._api_key,
-            params={
-                "include": "AVAILABILITY",
-                "product": "POD" if pods else "SERVERLESS",
-                "count": gpu_count,
-                "cloud": "SECURE",
-            },
+        data = _require_rest_response(
+            await run_rest_request_async(
+                "GET",
+                f"/v2/catalog/gpus/{_path_segment(gpu_id)}",
+                user_agent=APPS_USER_AGENT,
+                api_key=self._api_key,
+                params={
+                    "include": "AVAILABILITY",
+                    "product": "POD" if pods else "SERVERLESS",
+                    "count": gpu_count,
+                    "cloud": "SECURE",
+                },
+            ),
+            "reading GPU stock",
         )
         return _stock_in_datacenter(data, data_center_id)
 
@@ -469,16 +492,19 @@ class AppsApiClient:
             flavors = data.get("cpuFlavors") or []
             specifics = (flavors[0].get("specifics") or {}) if flavors else {}
             return specifics.get("stockStatus")
-        data = await run_rest_request_async(
-            "GET",
-            f"/v2/catalog/cpus/{_path_segment(cpu['id'])}",
-            user_agent=APPS_USER_AGENT,
-            api_key=self._api_key,
-            params={
-                "include": "AVAILABILITY",
-                "product": "POD" if pods else "SERVERLESS",
-                "vcpuCount": cpu["vcpuCount"],
-            },
+        data = _require_rest_response(
+            await run_rest_request_async(
+                "GET",
+                f"/v2/catalog/cpus/{_path_segment(cpu['id'])}",
+                user_agent=APPS_USER_AGENT,
+                api_key=self._api_key,
+                params={
+                    "include": "AVAILABILITY",
+                    "product": "POD" if pods else "SERVERLESS",
+                    "vcpuCount": cpu["vcpuCount"],
+                },
+            ),
+            "reading CPU stock",
         )
         return _stock_in_datacenter(data, data_center_id)
 
@@ -562,12 +588,15 @@ class AppsApiClient:
     async def create_network_volume(
         self, name: str, size: int, data_center_id: str
     ) -> Dict[str, Any]:
-        return await run_rest_request_async(
-            "POST",
-            "/v2/network-volumes",
-            user_agent=APPS_USER_AGENT,
-            api_key=self._api_key,
-            json={"name": name, "size": size, "dataCenter": data_center_id},
+        return _require_rest_response(
+            await run_rest_request_async(
+                "POST",
+                "/v2/network-volumes",
+                user_agent=APPS_USER_AGENT,
+                api_key=self._api_key,
+                json={"name": name, "size": size, "dataCenter": data_center_id},
+            ),
+            "creating network volume",
         )
 
     async def delete_network_volume(self, volume_id: str) -> bool:
@@ -581,20 +610,29 @@ class AppsApiClient:
         return True
 
     async def list_registry_auths(self) -> List[Dict[str, Any]]:
-        data = await run_rest_request_async(
-            "GET", "/v2/registries", user_agent=APPS_USER_AGENT, api_key=self._api_key
+        data = _require_rest_response(
+            await run_rest_request_async(
+                "GET",
+                "/v2/registries",
+                user_agent=APPS_USER_AGENT,
+                api_key=self._api_key,
+            ),
+            "listing registry credentials",
         )
         return data["registries"]
 
     async def create_registry_auth(
         self, name: str, username: str, password: str
     ) -> Dict[str, Any]:
-        return await run_rest_request_async(
-            "POST",
-            "/v2/registries",
-            user_agent=APPS_USER_AGENT,
-            api_key=self._api_key,
-            json={"name": name, "username": username, "password": password},
+        return _require_rest_response(
+            await run_rest_request_async(
+                "POST",
+                "/v2/registries",
+                user_agent=APPS_USER_AGENT,
+                api_key=self._api_key,
+                json={"name": name, "username": username, "password": password},
+            ),
+            "creating registry credentials",
         )
 
     async def delete_registry_auth(self, auth_id: str) -> bool:

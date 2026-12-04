@@ -44,10 +44,10 @@ class RunPodClient:
         from runpod import (  # pylint: disable=import-outside-toplevel, cyclic-import
             api_key as global_api_key,
         )
-        
+
         # Use provided api_key or fall back to global
         self.api_key = api_key or global_api_key
-        
+
         if self.api_key is None:
             raise RuntimeError(API_KEY_NOT_SET_MSG)
 
@@ -76,8 +76,11 @@ class RunPodClient:
         self.rp_session.close()
 
     def _request(
-        self, method: str, endpoint: str, data: Optional[dict] = None, 
-        timeout: int = 10
+        self,
+        method: str,
+        endpoint: str,
+        data: Optional[dict] = None,
+        timeout: float = 10,
     ):
         """
         Make a request to the specified endpoint using the given HTTP method.
@@ -106,11 +109,11 @@ class RunPodClient:
             response.raise_for_status()
             return response.json()
 
-    def post(self, endpoint: str, data: dict, timeout: int = 10):
+    def post(self, endpoint: str, data: Optional[dict], timeout: float = 10):
         """Post to the endpoint."""
         return self._request("POST", endpoint, data, timeout)
 
-    def get(self, endpoint: str, timeout: int = 10):
+    def get(self, endpoint: str, timeout: float = 10):
         """Get from the endpoint."""
         return self._request("GET", endpoint, timeout=timeout)
 
@@ -134,9 +137,9 @@ class Job:
         self.job_id = job_id
         self.rp_client = client
 
-        self.job_status = None
-        self.job_output = None
-        self.job_error = None
+        self.job_status: Optional[str] = None
+        self.job_output: object = None
+        self.job_error: Optional[str] = None
 
     def _fetch_job(
         self, source: str = "status", timeout: float = STATUS_REQUEST_TIMEOUT_SECONDS
@@ -165,7 +168,7 @@ class Job:
 
         return self._fetch_job()["status"]
 
-    def output(self, timeout: int = 0) -> Any:
+    def output(self, timeout: float = 0) -> Any:
         """
         Returns the output of the job request.
 
@@ -200,6 +203,7 @@ class Job:
             # output; fetch it from /status before returning the result
             self._fetch_job()
 
+        assert self.job_status is not None
         raise_for_job_state(self.job_id, self.job_status, self.job_error)
         return self.job_output
 

@@ -1088,7 +1088,7 @@ def _fsync_dir(path):
 # background sync completion
 # ----------------------------------------------------------------------- #
 
-_pending_syncs = []
+_pending_syncs: list[threading.Thread] = []
 
 
 def _register_pending(thread):

@@ -16,7 +16,7 @@ import json
 import threading
 import traceback
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, Protocol
 
 from runpod.serverless.modules.rp_capture import (
     MAX_CAPTURED_CHARS,
@@ -157,7 +157,11 @@ async def _run_sync_in_daemon(hook: Callable[[], Any]) -> Any:
     return results[0] if results else None
 
 
-async def _invoke_hook(hook: Callable[[], Any]) -> None:
+class _PrestartHook(Protocol):
+    def __call__(self) -> object: ...
+
+
+async def _invoke_hook(hook: _PrestartHook) -> None:
     if inspect.iscoroutinefunction(hook) or inspect.iscoroutinefunction(hook.__call__):
         result = hook()
     else:

@@ -26,7 +26,7 @@ from .errors import (
 from .invoker import close_iterator
 from .protocol import FORMAT_JSON, FunctionRequest
 from .serialization import require_json_value
-from .spec import ResourceSpec
+from .spec import ResourceSpec, normalize_cpu, normalize_gpu
 from .utils.events import emit
 from .utils.http import raise_for_status
 from .utils.network import api_key as _api_key
@@ -167,7 +167,9 @@ class InvocationTarget(ABC):
         return unwrap_job_output(data)
 
     @abstractmethod
-    async def invoke(self, payload: Dict[str, Any], *, timeout: float) -> Any:
+    async def invoke(
+        self, payload: Dict[str, Any], *, timeout: float = DEFAULT_TIMEOUT_SECONDS
+    ) -> Any:
         """submit and wait for the result."""
 
     @abstractmethod
@@ -188,7 +190,9 @@ class InvocationTarget(ABC):
         """retry a failed or timed-out job."""
         raise NotImplementedError(f"{type(self).__name__} does not support job retries")
 
-    def stream_job(self, job_id: str, *, timeout: float) -> AsyncIterator[Any]:
+    def stream_job(
+        self, job_id: str, *, timeout: float = DEFAULT_TIMEOUT_SECONDS
+    ) -> AsyncIterator[Any]:
         """yield partial outputs of a generator job as they arrive."""
         raise NotImplementedError(
             f"{type(self).__name__} does not support job streaming"
@@ -920,6 +924,10 @@ def _validate_task_payload(payload: Dict[str, Any]) -> None:
 class _TaskTarget(InvocationTarget):
     """shared execution, result collection, and cleanup for task targets."""
 
+    resource_name: str
+    hardware: str
+    events: Optional[object]
+
     @abstractmethod
     def _execution(self, payload, timeout=None):
         raise NotImplementedError
@@ -1009,7 +1017,7 @@ class PodTarget(_TaskTarget):
     def __init__(
         self,
         spec: ResourceSpec,
-        fn: Callable,
+        fn: Optional[Callable],
         events: Optional[object] = None,
         *,
         specs: Optional[List[ResourceSpec]] = None,
@@ -1019,7 +1027,9 @@ class PodTarget(_TaskTarget):
         self.events = events
         self.specs = specs
         self.resource_name = spec.name
-        self.hardware = ",".join(spec.cpu or spec.gpu or ["any"])
+        self.hardware = ",".join(
+            normalize_cpu(spec.cpu) or normalize_gpu(spec.gpu) or ["any"]
+        )
 
     def _execution(self, payload, timeout=None):
         from .tasks import TaskExecution

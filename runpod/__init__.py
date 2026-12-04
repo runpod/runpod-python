@@ -69,10 +69,11 @@ _LAZY_ATTRS = {
     "post": "runpod.apps.markers",
     "put": "runpod.apps.markers",
     # logger
-    "RunPodLogger": "runpod.serverless.modules.rp_logger",
+    "RunPodLogger": "runpod._logger",
     # submodule
     "serverless": "runpod.serverless",
 }
+
 
 # lazy names resolve through __getattr__, so __all__ derives from the
 # lazy table plus the eagerly-defined module attributes

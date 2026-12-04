@@ -104,10 +104,14 @@ def _gpu_columns(product: str, count: int, cloud: Optional[str]):
     else:
         tiers = [cloud] if cloud else ["secure", "community"]
         for tier in tiers:
+
+            def price(row: dict, tier: str = tier) -> str:
+                return _money(row["totalPrice"].get(tier))
+
             columns.append(
                 (
                     f"{tier.upper()} $/HR{suffix}",
-                    lambda row, tier=tier: _money(row["totalPrice"].get(tier)),
+                    price,
                 )
             )
         columns.append(

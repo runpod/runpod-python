@@ -69,7 +69,7 @@ def _remove_shared_paths() -> None:
         os.remove("output.zip")
 
 
-def clean(folder_list: List[str] = None, job_id: Optional[str] = None):
+def clean(folder_list: Optional[List[str]] = None, job_id: Optional[str] = None):
     """
     Removes the download folders created for a job.
 

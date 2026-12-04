@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from typing import Any, Optional
 
 from runpod.api.rest import run_rest_request
+from runpod.error import QueryError
 
 AVAILABILITY_RANK = {"NONE": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3}
 
@@ -54,7 +55,10 @@ def list_gpus(
         cudaVersions=cuda_versions if product else None,
         minCudaVersion=min_cuda_version if product else None,
     )
-    return run_rest_request("GET", "/v2/catalog/gpus", params=params)["gpus"]
+    response = run_rest_request("GET", "/v2/catalog/gpus", params=params)
+    if response is None:
+        raise QueryError("empty GPU catalog response")
+    return response["gpus"]
 
 
 def list_cpus(
@@ -66,14 +70,20 @@ def list_cpus(
         product=product,
         vcpuCount=vcpu_count if product else None,
     )
-    return run_rest_request("GET", "/v2/catalog/cpus", params=params)["cpus"]
+    response = run_rest_request("GET", "/v2/catalog/cpus", params=params)
+    if response is None:
+        raise QueryError("empty CPU catalog response")
+    return response["cpus"]
 
 
 def list_datacenters(include: Optional[list[str]] = None) -> list[dict]:
     """every data center in the catalog."""
-    return run_rest_request(
+    response = run_rest_request(
         "GET", "/v2/catalog/datacenters", params=_query_params(include=include)
-    )["dataCenters"]
+    )
+    if response is None:
+        raise QueryError("empty data center catalog response")
+    return response["dataCenters"]
 
 
 def _tokens(text: str) -> list[str]:

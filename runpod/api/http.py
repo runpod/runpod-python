@@ -21,7 +21,7 @@ async def _without_disconnect_replay(request, handler):
         raise aiohttp.ClientConnectionError(str(exc)) from exc
 
 
-class HTTPClient:
+class _AsyncHTTPTransport:
     """an async transport with an explicitly scoped connection pool."""
 
     def __init__(
@@ -55,7 +55,9 @@ class HTTPClient:
     @asynccontextmanager
     async def stream(self, route: Route, *, timeout=30, headers=None, **kwargs):
         if self.session is None:
-            async with HTTPClient(self.base_url, headers=self.headers) as client:
+            async with _AsyncHTTPTransport(
+                self.base_url, headers=self.headers
+            ) as client:
                 async with client.stream(
                     route, timeout=timeout, headers=headers, **kwargs
                 ) as response:
@@ -77,6 +79,10 @@ class HTTPClient:
             **kwargs,
         ) as response:
             yield response
+
+
+class HTTPClient(_AsyncHTTPTransport):
+    """an async transport with JSON and text response decoding."""
 
     async def request(self, route: Route, *, response_type="json", **kwargs):
         if response_type not in {"json", "text"}:

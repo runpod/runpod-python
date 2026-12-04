@@ -19,20 +19,21 @@ def runtime_headers() -> Optional[Dict[str, str]]:
     pod = os.getenv("RUNPOD_POD_ID")
     if os.getenv("RUNPOD_RUNTIME_KIND") == "task":
         endpoint = None
-    if not endpoint and not pod:
+    source = endpoint or pod
+    if not source:
         raise RuntimeError("production flash runtime source identity is missing")
     key = os.getenv("RUNPOD_AI_API_KEY" if endpoint else "RUNPOD_API_KEY")
     if not key or key != key.strip():
         raise RuntimeError("production flash runtime credential is missing")
-    if (endpoint or pod) != (endpoint or pod).strip():
+    if source != source.strip():
         raise RuntimeError("production flash runtime source identity is malformed")
     return {
         "Authorization": f"Bearer {key}",
-        "X-RunPod-Endpoint-Id" if endpoint else "X-RunPod-Pod-Id": endpoint or pod,
+        "X-RunPod-Endpoint-Id" if endpoint else "X-RunPod-Pod-Id": source,
     }
 
 
-def validate_runtime_target(app_name: str, env_name: str) -> None:
+def validate_runtime_target(app_name: object, env_name: object) -> None:
     from ..context import deployed_identity
 
     identity = deployed_identity()

@@ -141,7 +141,8 @@ def scale_patch(options: dict, current: dict) -> dict:
 
 def config_body(options: dict, current: Optional[dict] = None) -> dict:
     updating = current is not None
-    current = current if updating else {"type": options["endpoint_type"]}
+    if current is None:
+        current = {"type": options["endpoint_type"]}
     body = container_fields(
         {**options, "ports": options.get("port")},
         current,
@@ -187,7 +188,7 @@ def config_body(options: dict, current: Optional[dict] = None) -> dict:
         )
     if options.get("volume"):
         mounts = dict(current.get("mounts") or {})
-        resolved = {}
+        resolved: dict[str, list[dict[str, str]]] = {}
         for volume_id in options["volume"]:
             kind, _ = _get_volume(volume_id)
             if any(mount["volumeId"] == volume_id for mount in resolved.get(kind, [])):
@@ -258,7 +259,7 @@ def validate(text: str, before: dict) -> dict:
             problems.append(f"'{key}' must be {' or '.join(_kind(k) for k in kinds)}")
             continue
         allowed = NESTED_FIELDS.get(key)
-        if allowed:
+        if allowed and isinstance(value, dict):
             problems.extend(
                 f"unknown field '{key}.{nested}'"
                 for nested in value

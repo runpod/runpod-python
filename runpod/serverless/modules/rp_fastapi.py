@@ -359,12 +359,13 @@ class WorkerAPI:
 
         if is_generator(self.config["handler"]):
             generator_output = run_job_generator(self.config["handler"], job.__dict__)
-            job_output = {"output": []}
+            aggregate: list[object] = []
+            job_output: dict[str, object] = {"output": aggregate}
             async for stream_output in generator_output:
                 if stream_output.get("error"):
                     job_output = stream_output
                     break
-                job_output["output"].append(stream_output["output"])
+                aggregate.append(stream_output["output"])
         else:
             job_output = await run_job(self.config["handler"], job.__dict__)
 
@@ -442,12 +443,13 @@ class WorkerAPI:
 
         if is_generator(self.config["handler"]):
             generator_output = run_job_generator(self.config["handler"], job.__dict__)
-            job_output = {"output": []}
+            aggregate: list[object] = []
+            job_output: dict[str, object] = {"output": aggregate}
             async for stream_output in generator_output:
                 if stream_output.get("error"):
                     job_output = stream_output
                     break
-                job_output["output"].append(stream_output["output"])
+                aggregate.append(stream_output["output"])
         else:
             job_output = await run_job(self.config["handler"], job.__dict__)
 

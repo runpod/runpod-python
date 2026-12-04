@@ -15,7 +15,7 @@ import os as _os
 import secrets
 import sys
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 import aiohttp
 
@@ -25,7 +25,7 @@ from ..user_agent import APPS_USER_AGENT
 from .api import AppsApiClient, is_capacity_error
 from .context import CLEANUP_TIMEOUT
 from .invoker import Invoker
-from .spec import ResourceSpec
+from .spec import ResourceSpec, normalize_gpu
 from .utils.http import raise_for_status
 
 log = logging.getLogger(__name__)
@@ -37,7 +37,7 @@ READY_TIMEOUT = 600.0
 RESULT_POLL_INTERVAL = 2.0
 DELETE_ATTEMPTS = 3
 DELETE_TIMEOUT = 5.0
-_pending_cleanups = set()
+_pending_cleanups: Set[asyncio.Task[None]] = set()
 
 
 def _validate_timeout(timeout):
@@ -118,7 +118,8 @@ def _device_names(gpu: Optional[List[str]]) -> List[str]:
     return names
 
 
-def _proxy_url(pod_id: str) -> str:
+def _proxy_url(pod_id: Optional[str]) -> str:
+    assert pod_id is not None
     return pod_proxy_base_url(pod_id, TASK_PORT)
 
 
@@ -163,13 +164,15 @@ def _pod_input(spec: ResourceSpec, token: str, task_name: str) -> Dict[str, Any]
         from .datacenter import CPU3_DATACENTERS, CPU5_DATACENTERS, DEFAULT_DATACENTERS
 
         if spec.is_cpu:
-            pool = dict.fromkeys(
-                dc
-                for instance in spec.cpu or []
-                for dc in (
-                    CPU5_DATACENTERS
-                    if instance.startswith("cpu5")
-                    else CPU3_DATACENTERS
+            pool = list(
+                dict.fromkeys(
+                    dc
+                    for instance in spec.cpu or []
+                    for dc in (
+                        CPU5_DATACENTERS
+                        if instance.startswith("cpu5")
+                        else CPU3_DATACENTERS
+                    )
                 )
             )
         else:
@@ -178,7 +181,7 @@ def _pod_input(spec: ResourceSpec, token: str, task_name: str) -> Dict[str, Any]
     if spec.is_cpu:
         pod["instanceIds"] = spec.cpu
     else:
-        pod["gpuTypeIdList"] = _device_names(spec.gpu)
+        pod["gpuTypeIdList"] = _device_names(normalize_gpu(spec.gpu))
         pod["gpuCount"] = spec.gpu_count
         if min_cuda_version := spec.effective_min_cuda_version:
             pod["minCudaVersion"] = min_cuda_version

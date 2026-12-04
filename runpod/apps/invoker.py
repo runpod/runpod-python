@@ -61,13 +61,17 @@ class StreamInvoker:
 
     def __call__(self, *args: Any, **kwargs: Any) -> Iterator[Any]:
         agen = self._factory(*args, **kwargs)
+
+        async def advance() -> Any:
+            return await agen.__anext__()
+
         # true only while agen is suspended at a yield, the one state in which
         # it is safe and necessary to close it.
         parked_at_yield = False
         try:
             while True:
                 try:
-                    item = block(agen.__anext__())
+                    item = block(advance())
                 except StopAsyncIteration:
                     return
                 parked_at_yield = True

@@ -87,7 +87,9 @@ def normalize_workers(workers: Union[int, Tuple[int, int], None]) -> Tuple[int, 
 
 
 def normalize_gpu(
-    gpu: Union[GpuGroup, GpuType, str, List[Union[GpuGroup, GpuType, str]], None],
+    gpu: Union[
+        GpuGroup, GpuType, str, List[Union[GpuGroup, GpuType, str]], List[str], None
+    ],
 ) -> Optional[List[str]]:
     """normalize gpu input to a list of api-facing string values."""
     if gpu is None:
@@ -201,7 +203,7 @@ class ResourceSpec:
 
     kind: ResourceKind
     name: str
-    gpu: Optional[Union[GpuLike, List[GpuLike]]] = None
+    gpu: Optional[Union[GpuLike, List[GpuLike], List[str]]] = None
     cpu: Optional[Union[str, List[str]]] = None
     gpu_count: int = 1
     workers: Union[int, Tuple[int, int], None] = DEFAULT_WORKERS
@@ -349,12 +351,13 @@ class ResourceSpec:
         never written into the packaged artifact.
         """
         self.validate()
+        workers = normalize_workers(self.workers)
         data: Dict[str, Any] = {
             "kind": self.kind.value,
             "name": self.name,
             "gpuCount": self.gpu_count,
-            "workersMin": self.workers[0],
-            "workersMax": self.workers[1],
+            "workersMin": workers[0],
+            "workersMax": workers[1],
             "idleTimeout": self.idle_timeout,
         }
         if self.gpu is not None:

@@ -202,7 +202,7 @@ class GlobalVolume(Volume):
         return f"<GlobalVolume {self.name!r}>"
 
 
-def _mount_path(path: str) -> str:
+def _mount_path(path: object) -> str:
     if (
         not isinstance(path, str)
         or not path.startswith("/")
@@ -259,16 +259,20 @@ def _configure_mounts(bindings: List[Dict[str, str]]) -> None:
     """install resolved mounts for this worker before importing user code."""
     if not isinstance(bindings, list):
         raise VolumeError("worker mount bindings must be a list")
-    resolved = {}
+    resolved: Dict[Tuple[str, str], List[Path]] = {}
     for binding in bindings:
         if not isinstance(binding, Mapping):
             raise VolumeError("worker mount bindings must be objects")
         kind = binding.get("kind")
         reference = binding.get("reference")
         volume_id = binding.get("id")
-        if kind not in ("network", "global") or any(
-            not isinstance(value, str) or not value.strip()
-            for value in (reference, volume_id)
+        if (
+            not isinstance(kind, str)
+            or kind not in ("network", "global")
+            or not isinstance(reference, str)
+            or not reference.strip()
+            or not isinstance(volume_id, str)
+            or not volume_id.strip()
         ):
             raise VolumeError("worker mount bindings require kind, reference, and id")
         path = Path(_mount_path(binding.get("path")))
@@ -289,12 +293,14 @@ class VolumeResolver:
     """resolve storage references once per provisioning run."""
 
     def __init__(self, api=None, events: Optional[object] = None):
+        from .placement import StockMap
+
         self._api = api
         self.events = events
         self._resolved: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self.created_volumes: List[Dict[str, str]] = []
         self._planned: Dict[Tuple[str, str], Tuple[Dict[str, Any], List]] = {}
-        self._stock = None
+        self._stock: Optional["StockMap"] = None
         self._volume_datacenters: Optional[Set[str]] = None
 
     async def _client(self):
@@ -328,6 +334,7 @@ class VolumeResolver:
             )
             log.info("created global volume %s (%s)", volume.name, record["id"])
         else:
+            assert isinstance(volume, NetworkVolume)
             dc = planned["dataCenterId"]
             record = await client.create_network_volume(
                 name=volume.name, size=volume.size, data_center_id=dc
@@ -351,7 +358,9 @@ class VolumeResolver:
         self, specs: List, *, keys: Optional[Set[Tuple[str, str]]] = None
     ) -> None:
         """plan selected volumes and their sharing constraints before provisioning."""
-        volumes = {}
+        from .spec import ResourceSpec
+
+        volumes: Dict[Tuple[str, str], Tuple[Volume, List["ResourceSpec"]]] = {}
         for spec in specs:
             if keys is not None and not any(
                 (volume.kind, volume.reference) in keys

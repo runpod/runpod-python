@@ -12,6 +12,7 @@ import shlex
 import signal
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 import click
 
@@ -51,7 +52,7 @@ def flash(ctx):
         start_background_check()
 
 
-def _fail(message: str) -> None:
+def _fail(message: str) -> NoReturn:
     raise click.ClickException(message)
 
 
@@ -382,7 +383,11 @@ def dev(target, once, entrypoint_selector):
         for a in session.apps:
             for handle in a.resources.values():
                 spec = handle.spec
-                hardware = ",".join(spec.cpu or spec.gpu or ["any"])
+                devices = spec.cpu or spec.gpu or ["any"]
+                hardware = ",".join(
+                    device if isinstance(device, str) else device.value
+                    for device in (devices if isinstance(devices, list) else [devices])
+                )
                 endpoint_id = session._endpoints.get(
                     dev_endpoint_name(a.name, spec.name), ""
                 ) or ("per-call" if spec.kind.value == "task" else "")
@@ -511,7 +516,8 @@ def dev(target, once, entrypoint_selector):
                 force_stop.set()
             else:
                 stopping = True
-                task.cancel()
+                if task is not None:
+                    task.cancel()
 
         for sig in (signal.SIGINT, signal.SIGTERM):
             try:

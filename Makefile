@@ -1,4 +1,4 @@
-.PHONY: setup test test-coverage lint build verify quality-check
+.PHONY: setup test test-coverage lint typecheck build verify quality-check
 
 # --- Setup ---
 setup:
@@ -10,6 +10,10 @@ test:
 
 test-coverage:
 	uv run pytest --cov=runpod --cov-report=term-missing --cov-report=xml
+
+# --- Typecheck ---
+typecheck:
+	uv run mypy
 
 # --- Build ---
 build:
@@ -23,4 +27,4 @@ lint:
 	uv run ruff check .
 
 # --- Quality Gate ---
-quality-check: lint test-coverage
+quality-check: lint typecheck test-coverage

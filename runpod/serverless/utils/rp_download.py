@@ -12,7 +12,7 @@ import shutil
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from typing import List, Union, Dict
+from typing import List, Union, Dict, Optional, Sequence
 from urllib.parse import urlparse
 
 import backoff
@@ -133,7 +133,9 @@ def extract_disposition_params(content_disposition: str) -> Dict[str, str]:
     return params
 
 
-def download_files_from_urls(job_id: str, urls: Union[str, List[str]]) -> List[str]:
+def download_files_from_urls(
+    job_id: str, urls: Union[str, Sequence[Optional[str]]]
+) -> List[Optional[str]]:
     """
     Accepts a single URL or a list of URLs and downloads the files.
     Returns the list of downloaded file absolute paths.
@@ -169,7 +171,7 @@ def download_files_from_urls(job_id: str, urls: Union[str, List[str]]) -> List[s
 
             return file_extension
 
-    def download_file_to_path(url: str) -> str:
+    def download_file_to_path(url: Optional[str]) -> Optional[str]:
         if url is None:
             return None
 

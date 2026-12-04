@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from collections import deque
 from email.parser import HeaderParser
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import tomli
 from packaging.markers import Marker
@@ -472,7 +472,9 @@ def _requires_dist(dist_info: Path) -> Optional[List[Requirement]]:
     requirements = [
         _parse_requirement(line) for line in headers.get_all("Requires-Dist") or []
     ]
-    return None if None in requirements else requirements
+    if any(requirement is None for requirement in requirements):
+        return None
+    return [requirement for requirement in requirements if requirement is not None]
 
 
 def _extra_marker_applies(markers: list, extra: str) -> bool:
@@ -534,7 +536,7 @@ def installed_closure(env_dir: Path, roots: List[str]) -> set:
         if known is not None and extras <= known:
             continue
         active = activated[node] = (known or set()) | extras
-        stack.extend(_active_requirements(requires.get(node) or (), active))
+        stack.extend(_active_requirements(requires.get(node) or [], active))
     return set(activated)
 
 
@@ -630,7 +632,7 @@ def _distributions_to_drop(
     parsed_roots = [_parse_requirement(r) for r in roots]
     if None in records.values() or None in parsed_roots:
         return targets
-    root_names = {canonicalize_name(r.name) for r in parsed_roots}
+    root_names = {canonicalize_name(r.name) for r in parsed_roots if r is not None}
     requires = {}
     for name, dist_info in dist_infos.items():
         dependencies = _requires_dist(dist_info)
@@ -657,8 +659,8 @@ def _delete_distributions(
 ) -> None:
     """delete the dropped distributions' files, keeping any file a kept
     distribution also installed."""
-    dropped_files = set()
-    kept_files = set()
+    dropped_files: set[str] = set()
+    kept_files: set[str] = set()
     for name, paths in records.items():
         (dropped_files if name in dropped else kept_files).update(paths or ())
     touched = _remove_files(env_dir, dropped_files - kept_files)
@@ -785,7 +787,7 @@ def vendor(
     python_version: str,
     *,
     no_deps: bool = False,
-    progress: Optional[callable] = None,
+    progress: Optional[Callable[[int, str], None]] = None,
 ) -> None:
     """resolve requirements into env_dir for the worker platform.
 
@@ -824,7 +826,8 @@ def vendor(
         text=True,
     )
     count = 0
-    output = deque(maxlen=30)
+    output: deque[str] = deque(maxlen=30)
+    assert proc.stdout is not None
     for line in proc.stdout:
         output.append(line)
         line = line.strip()

@@ -1,12 +1,13 @@
 import posixpath
 import time
 from operator import itemgetter
-from typing import Optional
+from typing import NotRequired, Optional, TypedDict
 
 import click
 
 from runpod._hosts import proxy_url
 from runpod.api.rest import run_rest_request
+from runpod.error import QueryError
 from runpod.cli.groups.pod.commands import sync_pods
 from runpod.cli import compute
 from runpod.cli.api import api_errors, list_all
@@ -26,6 +27,16 @@ from runpod.cli.output import (
 STATUSES = ["PROVISIONING", "STARTING", "RUNNING", "EXITED", "ERROR", "TERMINATED"]
 WAIT_TIMEOUT = 600
 WAIT_INTERVAL = 5
+
+
+class _PersistentMount(TypedDict):
+    size: int
+    path: str
+
+
+class _VolumeMount(TypedDict):
+    volumeId: str
+    path: NotRequired[str]
 
 
 def _pod_choices(action: Optional[str] = None) -> list[tuple[str, str]]:
@@ -170,6 +181,8 @@ def _wait_running(pod_id: str, since: float, previous: Optional[dict] = None) ->
     with ui.console.status(f"[dim]waiting for {pod_id} to start ...[/dim]"):
         while True:
             pod = run_rest_request("GET", f"/v2/pods/{pod_id}")
+            if pod is None:
+                raise QueryError(f"empty response for pod {pod_id}")
             status = _status(pod)
             uptime = pod["runtime"]["uptime"] if status == "running" else 0
             if status != "running" or uptime < previous_uptime:
@@ -199,8 +212,8 @@ def _container_body(
     """build container settings, preserving existing environment and mount paths."""
     current = current or {}
     body = container_fields(options, current, unset_env)
-    mounts = {}
-    values = (
+    mounts: dict[str, _PersistentMount | list[_VolumeMount]] = {}
+    values: list[tuple[Optional[str], str]] = (
         [("persistent", options["persistent_volume"])]
         if options["persistent_volume"] is not None
         else []
@@ -222,7 +235,7 @@ def _container_body(
             existing = next(
                 (mount for mount in existing or [] if mount["volumeId"] == head), None
             )
-        path = path or (existing or {}).get("path")
+        path = path or (existing or {}).get("path") or ""
         if kind != "global":
             path = path or DEFAULT_MOUNT_PATH
         if kind == "persistent":
@@ -232,25 +245,28 @@ def _container_body(
                 )
             mounts[kind] = {"size": int(head), "path": path}
         else:
-            if any(mount["volumeId"] == head for mount in mounts.get(kind, [])):
+            entries = mounts.setdefault(kind, [])
+            assert isinstance(entries, list)
+            if any(mount["volumeId"] == head for mount in entries):
                 raise click.BadParameter(
                     f"volume {head!r} is specified more than once", param_hint=flag
                 )
-            mounts.setdefault(kind, []).append(
-                {"volumeId": head, **({"path": path} if path else {})}
-            )
+            volume_mount: _VolumeMount = {"volumeId": head}
+            if path:
+                volume_mount["path"] = path
+            entries.append(volume_mount)
     if mounts:
         effective_mounts = dict(current.get("mounts") or {})
-        for kind, entries in mounts.items():
-            if kind == "persistent":
-                effective_mounts[kind] = entries
+        for kind, mount_entries in mounts.items():
+            if isinstance(mount_entries, dict):
+                effective_mounts[kind] = mount_entries
                 continue
-            replaced_ids = {mount["volumeId"] for mount in entries}
+            replaced_ids = {mount["volumeId"] for mount in mount_entries}
             effective_mounts[kind] = [
                 mount
                 for mount in effective_mounts.get(kind) or []
                 if mount["volumeId"] not in replaced_ids
-            ] + entries
+            ] + mount_entries
         paths = set()
         for kind, entries in effective_mounts.items():
             if not entries:
@@ -733,6 +749,8 @@ def _act(
         _say(f"{done} pod {pod_id}", as_json)
         if wait:
             result = _wait_running(pod_id, since, previous)
+        if result is None:
+            raise QueryError(f"empty response for pod {pod_id}")
     _show(result, as_json)
 
 

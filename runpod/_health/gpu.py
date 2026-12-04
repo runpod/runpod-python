@@ -14,7 +14,7 @@ import asyncio
 import os
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 from runpod._binary_helpers import get_binary_path
 from .fitness import _env_flag, register_fitness_check
@@ -52,7 +52,15 @@ def _get_gpu_test_binary_path() -> Path | None:
     return get_binary_path("gpu_test")
 
 
-def _parse_gpu_test_output(output: str) -> dict[str, Any]:
+class _GpuTestResult(TypedDict):
+    success: bool
+    gpu_count: int
+    found_gpus: int
+    errors: list[str]
+    details: dict[str, str]
+
+
+def _parse_gpu_test_output(output: str) -> _GpuTestResult:
     """
     Parse gpu_test binary output and detect success/failure.
 
@@ -74,7 +82,7 @@ def _parse_gpu_test_output(output: str) -> dict[str, Any]:
     """
     lines = output.strip().split("\n")
 
-    result = {
+    result: _GpuTestResult = {
         "success": False,
         "gpu_count": 0,
         "found_gpus": 0,
@@ -120,7 +128,7 @@ def _parse_gpu_test_output(output: str) -> dict[str, Any]:
     return result
 
 
-async def _run_gpu_test_binary() -> dict[str, Any]:
+async def _run_gpu_test_binary() -> _GpuTestResult:
     """
     Execute gpu_test binary and parse output.
 
@@ -255,7 +263,7 @@ async def _check_gpu_health() -> None:
         RuntimeError: If GPU health check fails
     """
     binary_attempted = False
-    binary_error = None
+    binary_error: Exception | None = None
 
     # Try binary first
     try:

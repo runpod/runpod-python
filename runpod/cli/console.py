@@ -10,7 +10,7 @@ module turns them into pixels.
 import time
 from typing import Dict, Iterable, List, Optional, Tuple
 
-from rich.console import Console
+from rich.console import Console, RenderableType
 from rich.progress import (
     Progress,
     SpinnerColumn,
@@ -160,7 +160,7 @@ def warn(message: str) -> None:
 
 
 def rule(title: str = "") -> None:
-    console.rule(f"[accent]{title}[/accent]" if title else None, style="dim")
+    console.rule(f"[accent]{title}[/accent]" if title else "", style="dim")
 
 
 # -- request lifecycle -----------------------------------------------------
@@ -281,7 +281,8 @@ def _bar(fraction: float) -> str:
 
 
 class _DeploySpinnerColumn(SpinnerColumn):
-    def render(self, task: Task) -> Text:
+
+    def render(self, task: Task) -> RenderableType:
         if task.fields.get("failed"):
             return Text("✗", style="err")
         return super().render(task)

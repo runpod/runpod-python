@@ -101,12 +101,14 @@ def _pick_endpoint(endpoint_id: Optional[str]) -> str:
 
 def _type(endpoint: dict) -> Optional[str]:
     names = {value: key for key, value in TYPES.items()}
-    return names.get(endpoint.get("type"), endpoint.get("type"))
+    kind = endpoint.get("type")
+    return names.get(kind, kind) if kind is not None else None
 
 
 def _flashboot(endpoint: dict) -> Optional[str]:
     names = {value: key for key, value in config.FLASHBOOT.items()}
-    return names.get(endpoint.get("flashboot"), endpoint.get("flashboot"))
+    mode = endpoint.get("flashboot")
+    return names.get(mode, mode) if mode is not None else None
 
 
 def _compute(endpoint: dict, compact: bool = False) -> Optional[str]:
@@ -360,6 +362,10 @@ def _follow_rollout(
                 state = run_rest_request(
                     "GET", _path(endpoint_id, "releases"), params={"limit": 1}
                 )
+                if state is None:
+                    raise QueryError(
+                        f"empty release response for endpoint {endpoint_id}"
+                    )
             version = state.get("endpointVersion")
             elapsed = time.monotonic() - started
             waiting_for_release = (
@@ -401,14 +407,21 @@ def _apply(
     if follow:
         try:
             with api_errors():
-                before = run_rest_request(
+                state = run_rest_request(
                     "GET", _path(endpoint_id, "releases"), params={"limit": 1}
-                ).get("endpointVersion")
+                )
+                if state is None:
+                    raise QueryError(
+                        f"empty release response for endpoint {endpoint_id}"
+                    )
+                before = state.get("endpointVersion")
         except click.ClickException as exc:
             click.echo(f"warning: cannot follow rollout: {exc.message}", err=True)
             follow = False
     with api_errors():
         updated = run_rest_request("PATCH", _path(endpoint_id), json=patch)
+        if updated is None:
+            raise QueryError(f"empty response for endpoint {endpoint_id}")
     if as_json:
         print_json(updated)
     else:

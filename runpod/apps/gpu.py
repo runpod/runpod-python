@@ -388,7 +388,9 @@ def gpu_ids_value(
             value = pool
         if value not in pools:
             pools.append(value)
-    device_pools = {_device_pool(d) for d in devices} - named_pools
+    device_pools = {
+        pool for d in devices if (pool := _device_pool(d)) is not None
+    } - named_pools
     if pool_members is None and device_pools:
         pool_members = live_pool_members()
     exclusions = sorted(
