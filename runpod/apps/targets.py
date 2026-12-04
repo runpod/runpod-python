@@ -8,6 +8,7 @@ runpod api); no local state is kept.
 import asyncio
 import inspect
 import json
+import logging
 import math
 from abc import ABC, abstractmethod
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional
@@ -31,12 +32,15 @@ from .utils.http import raise_for_status
 from .utils.network import api_key as _api_key
 from .utils.network import endpoint_url_base as _endpoint_url_base
 
+log = logging.getLogger(__name__)
+
 # the sentinel pseudo-endpoint id; ai-api resolves the real endpoint from
 # the X-Flash-App / X-Flash-Environment / X-Flash-Endpoint headers.
 SENTINEL_ID = "flash"
 
 DEFAULT_TIMEOUT_SECONDS = 300.0
 QUEUE_EXECUTION_HEADROOM_SECONDS = 60.0
+REQUEST_MONITOR_STOP_TIMEOUT_SECONDS = 1.0
 
 # terminal job statuses on the queue data plane
 FINAL_STATUSES = frozenset({"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"})
@@ -690,6 +694,11 @@ class LiveTarget(InvocationTarget):
         # source hash the worker last confirmed; None forces a sync
         self._synced_hash: Optional[str] = None
         self._sync_lock = asyncio.Lock()
+        # overlapping api requests share one monitor so each worker log
+        # line is shown once
+        self._request_monitor: Any = None
+        self._request_monitor_lock = asyncio.Lock()
+        self._requests_in_flight = 0
 
     def attach_source(
         self, target: Any, resource: str, spec: Optional[ResourceSpec] = None
@@ -773,7 +782,7 @@ class LiveTarget(InvocationTarget):
             return unwrap_function_response(output)
         return output
 
-    def _monitor(self):
+    def _monitor(self, *, follow_pool: bool = False):
         if self.events is None:
             return None
         from .monitor import WorkerMonitor
@@ -783,6 +792,7 @@ class LiveTarget(InvocationTarget):
             self.resource_name,
             self.events,
             api=self.api,
+            follow_pool=follow_pool,
         )
 
     async def invoke(
@@ -865,27 +875,76 @@ class LiveTarget(InvocationTarget):
     ) -> Any:
         import time
 
-        emit(self.events, "dispatch", self.resource_name, f"{method} {path}")
-        start = time.monotonic()
+        start = None
+        registered = False
         try:
+            async with self._request_monitor_lock:
+                emit(self.events, "dispatch", self.resource_name, f"{method} {path}")
+                start = time.monotonic()
+                if self._request_monitor is None:
+                    try:
+                        self._request_monitor = self._monitor(follow_pool=True)
+                        if self._request_monitor is not None:
+                            await self._request_monitor.start()
+                    except BaseException:
+                        await self._stop_request_monitor()
+                        raise
+                self._requests_in_flight += 1
+                registered = True
             require_json_value(body, "api request body must be JSON-serializable")
             await self._sync_source(timeout)
             result = await self._client.http(method, path, body, timeout=timeout)
         except Exception:
-            emit(
-                self.events,
-                "request_failed",
-                self.resource_name,
-                time.monotonic() - start,
-            )
+            if start is not None:
+                emit(
+                    self.events,
+                    "request_failed",
+                    self.resource_name,
+                    time.monotonic() - start,
+                )
             raise
+        finally:
+            if registered:
+                elapsed = time.monotonic() - start
+                cleanup = asyncio.create_task(self._release_request_monitor())
+                cancelled = False
+                while not cleanup.done():
+                    try:
+                        await asyncio.shield(cleanup)
+                    except asyncio.CancelledError:
+                        cancelled = True
+                cleanup.result()
+                if cancelled:
+                    raise asyncio.CancelledError
         emit(
             self.events,
             "request_completed",
             self.resource_name,
-            time.monotonic() - start,
+            elapsed,
         )
         return result
+
+    async def _release_request_monitor(self) -> None:
+        async with self._request_monitor_lock:
+            self._requests_in_flight -= 1
+            if not self._requests_in_flight:
+                await self._stop_request_monitor()
+
+    async def _stop_request_monitor(self) -> None:
+        try:
+            if self._request_monitor is not None:
+                await asyncio.wait_for(
+                    self._request_monitor.stop(),
+                    timeout=REQUEST_MONITOR_STOP_TIMEOUT_SECONDS,
+                )
+        except asyncio.TimeoutError:
+            log.debug(
+                "worker monitor cleanup for %s exceeded %ss. worker logs may be incomplete",
+                self.resource_name,
+                REQUEST_MONITOR_STOP_TIMEOUT_SECONDS,
+            )
+        finally:
+            self._request_monitor = None
 
 
 def _validate_task_payload(payload: Dict[str, Any]) -> None:
