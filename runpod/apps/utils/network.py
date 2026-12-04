@@ -1,7 +1,7 @@
 """shared authentication and lightweight data-plane requests."""
 
 import os
-from typing import Any, Dict, Optional
+from typing import Any
 
 from ...api.http import HTTPClient
 from ...api.routes import Route, endpoint_base_url
@@ -10,7 +10,7 @@ from ...user_agent import APPS_USER_AGENT
 from .http import raise_for_status
 
 
-def runtime_headers() -> Optional[Dict[str, str]]:
+def runtime_headers() -> dict[str, str] | None:
     from ..context import deployed_identity
 
     if deployed_identity() is None:
@@ -58,7 +58,7 @@ def endpoint_url_base() -> str:
     return endpoint_base_url()
 
 
-async def get_json(url: str, headers: Dict[str, str], timeout: float) -> Dict[str, Any]:
+async def get_json(url: str, headers: dict[str, str], timeout: float) -> dict[str, Any]:
     async with HTTPClient(base_url=url).stream(
         Route("GET", ""),
         headers={**headers, "User-Agent": APPS_USER_AGENT},

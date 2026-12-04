@@ -158,7 +158,9 @@ async def _run_sync_in_daemon(hook: Callable[[], Any]) -> Any:
 
 
 class _PrestartHook(Protocol):
-    def __call__(self) -> object: ...
+
+    def __call__(self) -> object:
+        raise NotImplementedError
 
 
 async def _invoke_hook(hook: _PrestartHook) -> None:
@@ -224,7 +226,7 @@ async def run_prestart_hooks_async(
     else:
         try:
             await asyncio.wait_for(run_all(), timeout=timeout)
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise PrestartTimeout(_hook_name(current_hook), timeout) from exc
     _progress("Prestart | ready")
 

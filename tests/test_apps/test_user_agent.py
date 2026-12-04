@@ -15,11 +15,11 @@ from runpod.api.graphql import run_graphql_query, run_graphql_query_async
 from runpod.api.rest import run_rest_request, run_rest_request_async
 from runpod.apps import gpu, logs, tasks
 from runpod.apps.api import AppsApiClient, FlashTaskApiClient
-from runpod.auth.api import AuthApiClient
-from runpod.auth.login import agent_login
 from runpod.apps.gpu import live_pool_members, live_pool_members_async
 from runpod.apps.targets import LiveTarget, SentinelTarget
 from runpod.apps.utils.network import get_json
+from runpod.auth.api import AuthApiClient
+from runpod.auth.login import agent_login
 from runpod.user_agent import APPS_USER_AGENT, USER_AGENT
 
 

@@ -5,12 +5,12 @@ Tests the fitness check integration with actual subprocess execution
 (using mock binaries) and fitness system interaction.
 """
 
-import asyncio
 import os
 import tempfile
-import pytest
 from pathlib import Path
 from unittest.mock import patch
+
+import pytest
 
 from runpod.serverless.modules.rp_fitness import (
     register_fitness_check,
@@ -185,7 +185,7 @@ class TestGpuFitnessIntegration:
             # Close the awaited coroutine like a real timeout cancels it, so it
             # is not left un-awaited.
             awaitable.close()
-            raise asyncio.TimeoutError()
+            raise TimeoutError()
 
         @register_fitness_check
         async def gpu_check():

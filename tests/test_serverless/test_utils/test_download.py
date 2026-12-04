@@ -13,8 +13,8 @@ import pytest
 from requests import RequestException
 
 from runpod.serverless.utils.rp_download import (
-    calculate_chunk_size,
     UnsafeZipError,
+    calculate_chunk_size,
     download_files_from_urls,
     file,
 )

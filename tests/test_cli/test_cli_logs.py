@@ -81,7 +81,7 @@ def test_empty_workers(monkeypatch, capsys):
 
 def test_snapshot_propagates_connection_timeout(monkeypatch):
     async def stream(*args, **kwargs):
-        raise asyncio.TimeoutError("connection timed out")
+        raise TimeoutError("connection timed out")
         yield
 
     monkeypatch.setattr(logs, "stream_pod_logs", stream)

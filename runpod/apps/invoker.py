@@ -10,7 +10,8 @@ a StreamInvoker is the same idea for async generators: calling it
 returns a sync iterator, `.aio(...)` returns the async iterator.
 """
 
-from typing import Any, AsyncIterator, Callable, Coroutine, Iterator, Optional
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
+from typing import Any
 
 from .context import block
 
@@ -22,7 +23,7 @@ class Invoker:
     __slots__ = ("_factory", "_sync_factory")
 
     def __init__(
-        self, factory: CoroFactory, *, sync_factory: Optional[Callable] = None
+        self, factory: CoroFactory, *, sync_factory: Callable | None = None
     ):
         self._factory = factory
         self._sync_factory = sync_factory

@@ -9,8 +9,9 @@ the one where the most-constrained resource has the best availability.
 
 import asyncio
 import logging
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from collections.abc import Iterable
 
+from ._stock import StockKey as StockKey, StockSource
 from .datacenter import DEFAULT_DATACENTERS, DataCenter, datacenter_id
 from .errors import AppError
 from .gpu import GpuGroup
@@ -20,20 +21,19 @@ log = logging.getLogger(__name__)
 
 # stock signal ranking; unknown/none scores zero
 _STOCK_SCORE = {"HIGH": 3, "MEDIUM": 2, "LOW": 1}
-StockKey = Tuple[str, str, int]
 
 
 class PlacementError(AppError):
     pass
 
 
-def _score(status: Optional[str]) -> int:
+def _score(status: str | None) -> int:
     if not isinstance(status, str):
         return 0
     return _STOCK_SCORE.get(status.strip().upper(), 0)
 
 
-def _hardware_keys(spec) -> List[StockKey]:
+def _hardware_keys(spec) -> list[StockKey]:
     """(kind, id, count) stock lookup keys for a resource's hardware.
 
     gpu entries may be pool ids or device names; pools expand to their
@@ -50,7 +50,7 @@ def _hardware_keys(spec) -> List[StockKey]:
     gpu = spec.gpu
     if not gpu or any(str(g).lower() == "any" for g in gpu):
         return [(gpu_kind, "*", spec.gpu_count)]
-    keys: List[StockKey] = []
+    keys: list[StockKey] = []
     for entry in gpu:
         try:
             for device in GpuGroup(str(entry)).device_names():
@@ -65,17 +65,17 @@ class StockMap:
 
     def __init__(self, api=None):
         self._api = api
-        self._gpu: Dict[Tuple[str, int, str], int] = {}
-        self._gpu_pod: Dict[Tuple[str, int, str], int] = {}
-        self._cpu: Dict[Tuple[str, str, bool], int] = {}
-        self._fetched: Set[Tuple[StockKey, str]] = set()
+        self._gpu: dict[tuple[str, int, str], int] = {}
+        self._gpu_pod: dict[tuple[str, int, str], int] = {}
+        self._cpu: dict[tuple[str, str, bool], int] = {}
+        self._fetched: set[tuple[StockKey, str]] = set()
 
     async def _client(self):
         self._api = default_client(self._api)
         return self._api
 
     async def fetch(
-        self, keys: Iterable[StockKey], *, datacenters: Optional[Iterable[str]] = None
+        self, keys: Iterable[StockKey], *, datacenters: Iterable[str] | None = None
     ) -> None:
         """populate stock for hardware in the default or requested datacenters."""
         datacenters = {
@@ -143,7 +143,9 @@ class StockMap:
         return self._cpu.get((hw, dc, kind == "cpu-pod"), 0)
 
 
-def candidates(spec, stock: StockMap, *, volume_dc: Optional[str] = None) -> Set[str]:
+def candidates(
+    spec, stock: StockSource, *, volume_dc: str | None = None
+) -> set[str]:
     """datacenters where a resource is schedulable.
 
     hardware needs stock in the DC (any of the resource's acceptable
@@ -155,7 +157,7 @@ def candidates(spec, stock: StockMap, *, volume_dc: Optional[str] = None) -> Set
         allowed = {datacenter_id(volume_dc)}
     # stock is only queried for built-in datacenters, so an unlisted pin
     # cannot be ruled out here; the backend decides whether it schedules
-    unlisted: Set[str] = set()
+    unlisted: set[str] = set()
     if spec.datacenter:
         unlisted = {dc for dc in spec.datacenter if not DataCenter.is_known(dc)}
         allowed = {dc for dc in spec.datacenter if DataCenter.is_known(dc)}
@@ -170,7 +172,7 @@ def candidates(spec, stock: StockMap, *, volume_dc: Optional[str] = None) -> Set
     return viable | unlisted
 
 
-def _resource_best_score(spec, stock: StockMap, dc: str) -> int:
+def _resource_best_score(spec, stock: StockSource, dc: str) -> int:
     keys = _hardware_keys(spec)
     if not keys:
         return 1
@@ -178,13 +180,13 @@ def _resource_best_score(spec, stock: StockMap, dc: str) -> int:
 
 
 def solve_placement(
-    specs: List,
-    stock: StockMap,
+    specs: list,
+    stock: StockSource,
     *,
     volume_name: str,
-    volume_datacenters: Set[str],
-    volume_dc: Optional[str] = None,
-    existing_dc: Optional[str] = None,
+    volume_datacenters: set[str],
+    volume_dc: str | None = None,
+    existing_dc: str | None = None,
 ) -> str:
     """pick the datacenter for one volume given every resource using it.
 
@@ -228,7 +230,7 @@ def solve_placement(
 
     # maximin: rank each DC by the worst resource's stock there,
     # tiebreak by the aggregate
-    def rank(dc: str) -> Tuple[int, int]:
+    def rank(dc: str) -> tuple[int, int]:
         scores = [_resource_best_score(spec, stock, dc) for spec in specs]
         return (min(scores), sum(scores))
 

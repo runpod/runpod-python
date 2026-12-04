@@ -72,7 +72,7 @@ async def raise_for_status(
         except asyncio.IncompleteReadError as exc:
             data = exc.partial
         body = data.decode("utf-8", errors="replace")
-    except (aiohttp.ClientError, asyncio.TimeoutError):
+    except (TimeoutError, aiohttp.ClientError):
         body = "[response body unavailable]"
 
     truncated = len(body) > BODY_EXCERPT_LIMIT

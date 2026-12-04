@@ -25,15 +25,14 @@ import math
 import os
 import threading
 import time
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, TypeVar
+from typing import Any, TypeVar
 
 from . import error
-from .user_agent import USER_AGENT
-
 from ._volume_transfer_utils import (  # noqa: F401 - re-exported names
     MIB,
     PARTIAL_SUFFIX,
@@ -52,6 +51,7 @@ from ._volume_transfer_utils import (  # noqa: F401 - re-exported names
     _same_version,
     _write_json,
 )
+from .user_agent import USER_AGENT
 
 T = TypeVar("T")
 
@@ -97,7 +97,7 @@ def part_size_for(size: int) -> int:
     return part_size
 
 
-def _error(exc: BaseException) -> Tuple[str, int]:
+def _error(exc: BaseException) -> tuple[str, int]:
     """the s3 error code and http status of a botocore ClientError."""
     response = getattr(exc, "response", None) or {}
     code = str(response.get("Error", {}).get("Code", ""))
@@ -114,7 +114,7 @@ def _transient(code: str, status: int) -> bool:
     )
 
 
-def _explained(exc: BaseException) -> Optional[NetworkVolumeTransferError]:
+def _explained(exc: BaseException) -> NetworkVolumeTransferError | None:
     """a clearer error for a full volume or refused keys, or None."""
     code, status = _error(exc)
     if code == "QuotaExceeded":
@@ -188,7 +188,7 @@ class _StoppableBody(io.BytesIO):
         super().__init__(data)
         self._stop = stop
 
-    def read(self, size: Optional[int] = -1) -> bytes:
+    def read(self, size: int | None = -1) -> bytes:
         if self._stop.is_set():
             raise NetworkVolumeTransferError("interrupted", resumable=True)
         return super().read(size)
@@ -203,8 +203,8 @@ class _Transfer:
         bucket: str,
         endpoint: str,
         concurrency: int = 4,
-        progress: Optional[Progress] = None,
-        state_dir: Optional[Path] = None,
+        progress: Progress | None = None,
+        state_dir: Path | None = None,
         force: bool = False,
     ):
         self.client = client
@@ -265,7 +265,7 @@ class _Transfer:
         if self._stop.is_set() and not event_name.endswith(_CLEANUP_OPERATIONS):
             raise NetworkVolumeTransferError("interrupted", resumable=True)
 
-    def _run(self, tasks: Iterable[Callable[[], T]]) -> List[T]:
+    def _run(self, tasks: Iterable[Callable[[], T]]) -> list[T]:
         """run tasks in parallel; the first failure cancels the ones not started."""
         pool = ThreadPoolExecutor(max_workers=self.concurrency)
         try:
@@ -288,10 +288,10 @@ class _Transfer:
         if self._progress is not None:
             self._progress(event, path, nbytes)
 
-    def _run_files(self, jobs: Iterable[Tuple[Any, Callable[[], Any]]]) -> None:
+    def _run_files(self, jobs: Iterable[tuple[Any, Callable[[], Any]]]) -> None:
         """run every file; failures are reported together, resumable only
         when every one of them is."""
-        failures: List[Tuple[str, bool]] = []
+        failures: list[tuple[str, bool]] = []
 
         def guarded(label: Any, task: Callable[[], Any]) -> None:
             try:
@@ -313,7 +313,7 @@ class _Transfer:
 
     # -- remote metadata
 
-    def head(self, key: str, directory_ok: bool = False) -> Optional[Dict[str, Any]]:
+    def head(self, key: str, directory_ok: bool = False) -> dict[str, Any] | None:
         """object metadata, or None when there is no file at `key`. with
         `directory_ok`, a 400 also means "not a file": runpod answers
         HeadObject on a directory with 400 rather than 404."""
@@ -326,8 +326,8 @@ class _Transfer:
 
     def _pages(
         self, method: str, items: str, marker: str, arg: str, **kwargs: Any
-    ) -> List[Any]:
-        found: List[Any] = []
+    ) -> list[Any]:
+        found: list[Any] = []
         while True:
             page = self._call(method, **kwargs)
             found.extend(page.get(items) or [])
@@ -340,7 +340,7 @@ class _Transfer:
                 )
             kwargs[arg] = page[marker]
 
-    def list_files(self, prefix: str) -> List[Dict[str, Any]]:
+    def list_files(self, prefix: str) -> list[dict[str, Any]]:
         """the files under prefix, without folder markers and in-progress
         multipart parts."""
         try:
@@ -376,7 +376,7 @@ class _Transfer:
 
     # -- upload
 
-    def upload(self, local: Path, remote_path: Optional[str]) -> Dict[str, int]:
+    def upload(self, local: Path, remote_path: str | None) -> dict[str, int]:
         _check_remote_path(remote_path)
         if not local.exists():
             raise FileNotFoundError(str(local))
@@ -386,7 +386,7 @@ class _Transfer:
             self._upload_one(local, remote_path)
         return self.summary
 
-    def _upload_folder(self, local: Path, remote_path: Optional[str]) -> None:
+    def _upload_folder(self, local: Path, remote_path: str | None) -> None:
         prefix = (local.resolve().name if remote_path is None else remote_path).strip(
             "/"
         )
@@ -406,7 +406,7 @@ class _Transfer:
                 jobs.append((path, partial(self.upload_file, path, key)))
         self._run_files(jobs)
 
-    def _upload_one(self, local: Path, remote_path: Optional[str]) -> None:
+    def _upload_one(self, local: Path, remote_path: str | None) -> None:
         # a remote path ending in "/" keeps the local name inside that folder
         key = local.name if remote_path is None else remote_path.lstrip("/")
         if remote_path is not None and remote_path.endswith("/"):
@@ -427,7 +427,7 @@ class _Transfer:
             return
         self.upload_file(local, key)
 
-    def _unchanged_remote(self, remote: Optional[Dict[str, Any]], local: Path) -> bool:
+    def _unchanged_remote(self, remote: dict[str, Any] | None, local: Path) -> bool:
         if self.force or not remote or remote.get("LastModified") is None:
             return False
         stat = local.stat()
@@ -491,7 +491,7 @@ class _Transfer:
 
     # -- download
 
-    def download(self, remote_path: str, local_path: Any = None) -> Dict[str, int]:
+    def download(self, remote_path: str, local_path: Any = None) -> dict[str, int]:
         """`local_path` is a str or Path; a str ending in "/" is a folder to
         download into (a Path cannot carry the slash)."""
         _check_remote_path(remote_path)
@@ -528,7 +528,7 @@ class _Transfer:
         jobs = [(_safe_target(root, obj["Key"][len(listed) :]), obj) for obj in objects]
         _check_local_names([dest for dest, _ in jobs], root)
 
-        def download(dest: Path, obj: Dict[str, Any]) -> None:
+        def download(dest: Path, obj: dict[str, Any]) -> None:
             _Download(self, obj["Key"], obj["Size"], obj, dest).run()
 
         self._run_files([(dest, partial(download, dest, obj)) for dest, obj in jobs])
@@ -551,7 +551,7 @@ class _Upload:
             hashlib.sha256(ident.encode()).hexdigest() + ".json"
         )
         self.upload_id = ""
-        self.parts: Dict[int, str] = {}  # part number -> etag
+        self.parts: dict[int, str] = {}  # part number -> etag
 
     def run(self) -> None:
         if not self._resume():
@@ -577,7 +577,7 @@ class _Upload:
     def _length(self, number: int) -> int:
         return min(self.part_size, self.stat.st_size - (number - 1) * self.part_size)
 
-    def _state(self) -> Dict[str, Any]:
+    def _state(self) -> dict[str, Any]:
         return {
             "upload_id": self.upload_id,
             "part_size": self.part_size,
@@ -625,7 +625,7 @@ class _Upload:
         }
         return True
 
-    def _part_matches(self, part: Dict[str, Any]) -> bool:
+    def _part_matches(self, part: dict[str, Any]) -> bool:
         """whether a listed part holds this file's bytes. a part whose
         content cannot be verified is uploaded again."""
         number = int(part["PartNumber"])
@@ -649,12 +649,12 @@ class _Upload:
             self.t._abort(self.key, self.upload_id)
             raise
 
-    def _send(self, number: int) -> Tuple[int, str]:
+    def _send(self, number: int) -> tuple[int, str]:
         response = self.t._request(lambda: self._read_and_send(number))
         self.t._emit("advance", str(self.local), self._length(number))
         return number, response["ETag"]
 
-    def _read_and_send(self, number: int) -> Dict[str, Any]:
+    def _read_and_send(self, number: int) -> dict[str, Any]:
         with open(self.local, "rb") as handle:
             handle.seek((number - 1) * self.part_size)
             body = handle.read(self._length(number))
@@ -700,7 +700,7 @@ class _Download:
     recorded in a sidecar json."""
 
     def __init__(
-        self, transfer: _Transfer, key: str, size: Any, meta: Dict[str, Any], dest: Path
+        self, transfer: _Transfer, key: str, size: Any, meta: dict[str, Any], dest: Path
     ):
         self.t = transfer
         self.key = key
@@ -767,7 +767,7 @@ class _Download:
                     f"{path} exists and is not a regular file; remove it and rerun"
                 )
 
-    def _state(self) -> Dict[str, Any]:
+    def _state(self) -> dict[str, Any]:
         return {
             "key": self.key,
             "size": self.size,
@@ -833,7 +833,7 @@ class _Download:
 # ---------------------------------------------------------------- client
 
 
-def _list_volumes(*, user_agent: str = USER_AGENT) -> List[Dict[str, Any]]:
+def _list_volumes(*, user_agent: str = USER_AGENT) -> list[dict[str, Any]]:
     """every network volume of the account."""
     from runpod.api.rest import (  # pylint: disable=import-outside-toplevel
         run_rest_paginated_request_async,
@@ -850,7 +850,7 @@ def _list_volumes(*, user_agent: str = USER_AGENT) -> List[Dict[str, Any]]:
         raise NetworkVolumeTransferError(error.auth_hint()) from exc
 
 
-def _resolve_volume(reference: str, *, user_agent: str = USER_AGENT) -> Tuple[str, str]:
+def _resolve_volume(reference: str, *, user_agent: str = USER_AGENT) -> tuple[str, str]:
     """the id and datacenter of the network volume with this id or name."""
     from runpod.apps.utils.lookup import (  # pylint: disable=import-outside-toplevel
         find_by_id_or_name,
@@ -875,7 +875,7 @@ def _resolve_volume(reference: str, *, user_agent: str = USER_AGENT) -> Tuple[st
     return record["id"], str(datacenter)
 
 
-def saved_s3_keys() -> Tuple[Optional[str], Optional[str]]:
+def saved_s3_keys() -> tuple[str | None, str | None]:
     """the s3 keys saved in ~/.runpod/config.toml for the current profile."""
     from runpod import profile  # pylint: disable=import-outside-toplevel
     from runpod.auth.credentials import (  # pylint: disable=import-outside-toplevel
@@ -887,8 +887,8 @@ def saved_s3_keys() -> Tuple[Optional[str], Optional[str]]:
 
 
 def find_s3_keys(
-    access_key: Optional[str] = None, secret_key: Optional[str] = None
-) -> Optional[Tuple[str, str]]:
+    access_key: str | None = None, secret_key: str | None = None
+) -> tuple[str, str] | None:
     """the first complete pair of s3 keys from the arguments, the
     environment, or the saved config; None when there is none. a pair never
     mixes sources."""
@@ -905,7 +905,7 @@ def find_s3_keys(
     return None
 
 
-def _s3_keys(access_key: Optional[str], secret_key: Optional[str]) -> Tuple[str, str]:
+def _s3_keys(access_key: str | None, secret_key: str | None) -> tuple[str, str]:
     keys = find_s3_keys(access_key, secret_key)
     if keys is None:
         raise NetworkVolumeTransferError(
@@ -935,10 +935,10 @@ def _client_config(concurrency: int, *, user_agent: str = USER_AGENT) -> Any:
 
 def _locate(
     reference: str,
-    endpoint_url: Optional[str] = None,
+    endpoint_url: str | None = None,
     *,
     user_agent: str = USER_AGENT,
-) -> Tuple[str, str, str]:
+) -> tuple[str, str, str]:
     """the id, datacenter, and s3 endpoint of the network volume with this
     id or name."""
     volume_id, datacenter = _resolve_volume(reference, user_agent=user_agent)
@@ -948,13 +948,13 @@ def _locate(
 
 def _make_transfer(
     volume: str,
-    access_key: Optional[str],
-    secret_key: Optional[str],
-    endpoint_url: Optional[str],
+    access_key: str | None,
+    secret_key: str | None,
+    endpoint_url: str | None,
     concurrency: int,
-    progress: Optional[Progress],
+    progress: Progress | None,
     force: bool = False,
-    location: Optional[Tuple[str, str, str]] = None,
+    location: tuple[str, str, str] | None = None,
     *,
     user_agent: str = USER_AGENT,
 ) -> _Transfer:

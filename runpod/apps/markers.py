@@ -14,7 +14,8 @@ when the class is registered. they do not wrap or change the function.
             return {"text": self.model.run(body["prompt"])}
 """
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 ROUTE_ATTR = "__runpod_route__"
 INIT_ATTR = "__runpod_init__"

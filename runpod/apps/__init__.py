@@ -16,10 +16,10 @@ from .errors import (
 from .handles import ApiHandle, FunctionHandle
 from .job import Job
 from .markers import delete, get, init, patch, post, put
-from .spec import ResourceKind, ResourceSpec, RouteSpec
-from .stubs import Api, Queue, Task
 from .model import Model
 from .secret import Secret
+from .spec import ResourceKind, ResourceSpec, RouteSpec
+from .stubs import Api, Queue, Task
 from .volume import GlobalVolume, NetworkVolume, Volume
 
 __all__ = [

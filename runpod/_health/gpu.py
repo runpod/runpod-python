@@ -17,8 +17,9 @@ from pathlib import Path
 from typing import TypedDict
 
 from runpod._binary_helpers import get_binary_path
-from .fitness import _env_flag, register_fitness_check
 from runpod._logger import RunPodLogger
+
+from .fitness import _env_flag, register_fitness_check
 
 log = RunPodLogger()
 
@@ -189,7 +190,7 @@ async def _run_gpu_test_binary() -> _GpuTestResult:
 
         return result
 
-    except asyncio.TimeoutError:
+    except TimeoutError:
         process.kill()
         await process.wait()
         raise RuntimeError(

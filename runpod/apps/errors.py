@@ -2,7 +2,6 @@
 
 from yarl import URL
 
-
 from runpod.error import AppError as AppError
 
 

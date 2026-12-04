@@ -56,7 +56,7 @@ def _load_config() -> tomlkit.TOMLDocument:
     """the config file as an editable document, created empty if missing."""
     os.makedirs(os.path.dirname(CREDENTIAL_FILE), exist_ok=True)
     Path(CREDENTIAL_FILE).touch(exist_ok=True)
-    with open(CREDENTIAL_FILE, "r", encoding="UTF-8") as cred_file:
+    with open(CREDENTIAL_FILE, encoding="UTF-8") as cred_file:
         content = cred_file.read()
     try:
         return tomlkit.parse(content) if content.strip() else tomlkit.document()

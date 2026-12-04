@@ -6,7 +6,7 @@ absent from rest. management verbs for the wider sdk stay in runpod.api.ctl_comm
 """
 
 from copy import deepcopy
-from typing import Any, Dict, List, Optional, Set
+from typing import Any
 
 import aiohttp
 
@@ -26,8 +26,8 @@ _TRANSPORT_RETRIES = 4
 
 
 def _require_rest_response(
-    data: Optional[Dict[str, Any]], operation: str
-) -> Dict[str, Any]:
+    data: dict[str, Any] | None, operation: str
+) -> dict[str, Any]:
     if data is None:
         raise QueryError(f"{operation} returned an empty response")
     return data
@@ -36,7 +36,7 @@ def _require_rest_response(
 class FlashTaskApiClient:
     """named task lifecycle operations with runtime-scoped authentication."""
 
-    async def _execute(self, query: str, task_input: Dict[str, Any]) -> Dict[str, Any]:
+    async def _execute(self, query: str, task_input: dict[str, Any]) -> dict[str, Any]:
         from .utils.network import api_key, runtime_headers
 
         headers = runtime_headers()
@@ -48,7 +48,7 @@ class FlashTaskApiClient:
         )
         return response["data"]
 
-    async def create(self, task_input: Dict[str, Any]) -> Dict[str, Any]:
+    async def create(self, task_input: dict[str, Any]) -> dict[str, Any]:
         from .utils.network import validate_runtime_target
 
         validate_runtime_target(
@@ -73,7 +73,7 @@ class FlashTaskApiClient:
             raise RuntimeError("task termination was not acknowledged")
 
 
-def _rest_endpoint_input(endpoint: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _rest_endpoint_input(endpoint: dict[str, Any]) -> dict[str, Any] | None:
     """translate only saves whose capabilities rest can preserve atomically."""
     fields = {
         "id",
@@ -187,7 +187,7 @@ def _rest_endpoint_input(endpoint: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return body
 
 
-def _stock_in_datacenter(data: Dict[str, Any], data_center_id: str) -> str:
+def _stock_in_datacenter(data: dict[str, Any], data_center_id: str) -> str:
     """catalog omits datacenters where the requested configuration is unavailable."""
     return next(
         (
@@ -215,10 +215,10 @@ def is_capacity_error(exc: Exception) -> bool:
 class AppsApiClient:
     """async control-plane client scoped to apps provisioning."""
 
-    def __init__(self, api_key: Optional[str] = None):
+    def __init__(self, api_key: str | None = None):
         self._api_key = api_key
 
-    async def gpu_pool_members(self) -> Optional[Dict[str, Set[str]]]:
+    async def gpu_pool_members(self) -> dict[str, set[str]] | None:
         from .gpu import live_pool_members_async
 
         return await live_pool_members_async(self._api_key)
@@ -226,11 +226,11 @@ class AppsApiClient:
     async def _execute(
         self,
         query: str,
-        variables: Optional[Dict[str, Any]] = None,
+        variables: dict[str, Any] | None = None,
         *,
         anonymous: bool = False,
         retry: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         import asyncio
 
         attempts = _TRANSPORT_RETRIES if retry else 1
@@ -244,7 +244,7 @@ class AppsApiClient:
                     headers={"User-Agent": APPS_USER_AGENT},
                 )
                 return response["data"]
-            except (aiohttp.ClientError, OSError, asyncio.TimeoutError):
+            except (TimeoutError, aiohttp.ClientError, OSError):
                 await asyncio.sleep(2**attempt)
         response = await run_graphql_query_async(
             query,
@@ -255,7 +255,7 @@ class AppsApiClient:
         )
         return response["data"]
 
-    async def snapshot_endpoint(self, endpoint_id: str) -> Dict[str, Any]:
+    async def snapshot_endpoint(self, endpoint_id: str) -> dict[str, Any]:
         """capture a saveable endpoint configuration in memory for rollback."""
         data = await self._execute(
             app_queries.QUERY_ENDPOINT_SNAPSHOT, {"id": endpoint_id}, retry=True
@@ -288,7 +288,7 @@ class AppsApiClient:
         ]
         return snapshot
 
-    async def save_endpoint(self, endpoint_input: Dict[str, Any]) -> Dict[str, Any]:
+    async def save_endpoint(self, endpoint_input: dict[str, Any]) -> dict[str, Any]:
         """save via rest unless the input requires an unsupported capability."""
         body = _rest_endpoint_input(endpoint_input)
         endpoint_id = endpoint_input.get("id")
@@ -357,7 +357,7 @@ class AppsApiClient:
         )
         return True
 
-    async def list_my_endpoints(self) -> List[Dict[str, Any]]:
+    async def list_my_endpoints(self) -> list[dict[str, Any]]:
         data = _require_rest_response(
             await run_rest_request_async(
                 "GET",
@@ -369,7 +369,7 @@ class AppsApiClient:
         )
         return data["endpoints"]
 
-    async def endpoint_workers(self, endpoint_id: str) -> Dict[str, Any]:
+    async def endpoint_workers(self, endpoint_id: str) -> dict[str, Any]:
         """worker state uses the user key."""
         return _require_rest_response(
             await run_rest_request_async(
@@ -383,8 +383,8 @@ class AppsApiClient:
         )
 
     async def deploy_task_pod(
-        self, pod_input: Dict[str, Any], *, is_cpu: bool
-    ) -> Dict[str, Any]:
+        self, pod_input: dict[str, Any], *, is_cpu: bool
+    ) -> dict[str, Any]:
         """provision with a termination deadline and public-ip requirement."""
         pod_input = dict(pod_input)
         if is_cpu:
@@ -422,7 +422,7 @@ class AppsApiClient:
             api_key=self._api_key,
         )
 
-    async def get_app_by_name(self, name: str) -> Optional[Dict[str, Any]]:
+    async def get_app_by_name(self, name: str) -> dict[str, Any] | None:
         query = app_queries.QUERY_FLASH_APP_BY_NAME
         try:
             data = await self._execute(query, {"flashAppName": name}, retry=True)
@@ -432,12 +432,12 @@ class AppsApiClient:
             raise
         return data["flashAppByName"]
 
-    async def create_app(self, name: str) -> Dict[str, Any]:
+    async def create_app(self, name: str) -> dict[str, Any]:
         mutation = app_mutations.MUTATION_CREATE_FLASH_APP
         data = await self._execute(mutation, {"input": {"name": name}})
         return data["createFlashApp"]
 
-    async def create_environment(self, app_id: str, name: str) -> Dict[str, Any]:
+    async def create_environment(self, app_id: str, name: str) -> dict[str, Any]:
         mutation = app_mutations.MUTATION_CREATE_FLASH_ENVIRONMENT
         data = await self._execute(
             mutation, {"input": {"flashAppId": app_id, "name": name}}
@@ -450,7 +450,7 @@ class AppsApiClient:
         data_center_id: str,
         gpu_count: int = 1,
         pods: bool = False,
-    ) -> Optional[str]:
+    ) -> str | None:
         """secure-cloud stock scoped to GPU count and pod/serverless product."""
         data = _require_rest_response(
             await run_rest_request_async(
@@ -471,7 +471,7 @@ class AppsApiClient:
 
     async def cpu_stock_status(
         self, instance_id: str, data_center_id: str, *, pods: bool = False
-    ) -> Optional[str]:
+    ) -> str | None:
         """stock scoped to CPU flavor, vCPU count, and pod/serverless product."""
         cpu = _cpu_config(instance_id)
         # rest stock filters require a power-of-two count of at least two.
@@ -508,7 +508,7 @@ class AppsApiClient:
         )
         return _stock_in_datacenter(data, data_center_id)
 
-    async def network_volume_datacenters(self) -> Set[str]:
+    async def network_volume_datacenters(self) -> set[str]:
         """datacenters supporting any network volume tier chosen by the backend."""
         data = await run_rest_request_async(
             "GET",
@@ -536,7 +536,7 @@ class AppsApiClient:
                 supported.add(dc["id"])
         return supported
 
-    async def list_global_volumes(self) -> List[Dict[str, Any]]:
+    async def list_global_volumes(self) -> list[dict[str, Any]]:
         """list every rest page, retrying transient read failures with backoff."""
         return await run_rest_paginated_request_async(
             "/v2/global-volumes",
@@ -545,7 +545,7 @@ class AppsApiClient:
             api_key=self._api_key,
         )
 
-    async def create_global_volume(self, name: str) -> Dict[str, Any]:
+    async def create_global_volume(self, name: str) -> dict[str, Any]:
         """create once via rest and require a usable volume id in the response."""
         data = await run_rest_request_async(
             "POST",
@@ -576,7 +576,7 @@ class AppsApiClient:
         )
         return True
 
-    async def list_network_volumes(self) -> List[Dict[str, Any]]:
+    async def list_network_volumes(self) -> list[dict[str, Any]]:
         """list every rest page, retrying transient read failures with backoff."""
         return await run_rest_paginated_request_async(
             "/v2/network-volumes",
@@ -587,7 +587,7 @@ class AppsApiClient:
 
     async def create_network_volume(
         self, name: str, size: int, data_center_id: str
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         return _require_rest_response(
             await run_rest_request_async(
                 "POST",
@@ -609,7 +609,7 @@ class AppsApiClient:
         )
         return True
 
-    async def list_registry_auths(self) -> List[Dict[str, Any]]:
+    async def list_registry_auths(self) -> list[dict[str, Any]]:
         data = _require_rest_response(
             await run_rest_request_async(
                 "GET",
@@ -623,7 +623,7 @@ class AppsApiClient:
 
     async def create_registry_auth(
         self, name: str, username: str, password: str
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         return _require_rest_response(
             await run_rest_request_async(
                 "POST",
@@ -644,14 +644,14 @@ class AppsApiClient:
         )
         return True
 
-    async def list_secrets(self) -> List[Dict[str, Any]]:
+    async def list_secrets(self) -> list[dict[str, Any]]:
         query = app_queries.QUERY_SECRETS
         data = await self._execute(query, retry=True)
         return data["myself"].get("secrets") or []
 
     async def create_secret(
         self, name: str, value: str, description: str = ""
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         mutation = app_mutations.MUTATION_CREATE_SECRET
         data = await self._execute(
             mutation,
@@ -670,7 +670,7 @@ class AppsApiClient:
         data = await self._execute(mutation, {"id": secret_id})
         return bool(data.get("secretDelete"))
 
-    async def list_apps(self) -> List[Dict[str, Any]]:
+    async def list_apps(self) -> list[dict[str, Any]]:
         """all flash apps with their environments and builds."""
         query = app_queries.QUERY_FLASH_APPS
         data = await self._execute(query, retry=True)
@@ -678,7 +678,7 @@ class AppsApiClient:
 
     async def get_environment_by_name(
         self, app_name: str, env_name: str
-    ) -> Optional[Dict[str, Any]]:
+    ) -> dict[str, Any] | None:
         """an environment with its attached endpoints and volumes."""
         app = await self.get_app_by_name(app_name)
         if app is None:
@@ -708,7 +708,7 @@ class AppsApiClient:
 
     async def prepare_artifact_upload(
         self, app_id: str, tarball_size: int
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         mutation = app_mutations.MUTATION_PREPARE_ARTIFACT_UPLOAD
         data = await self._execute(
             mutation, {"input": {"flashAppId": app_id, "tarballSize": tarball_size}}
@@ -716,8 +716,8 @@ class AppsApiClient:
         return data["prepareFlashArtifactUpload"]
 
     async def finalize_artifact_upload(
-        self, app_id: str, object_key: str, manifest: Dict[str, Any]
-    ) -> Dict[str, Any]:
+        self, app_id: str, object_key: str, manifest: dict[str, Any]
+    ) -> dict[str, Any]:
         mutation = app_mutations.MUTATION_FINALIZE_ARTIFACT_UPLOAD
         if any(r.get("kind") == "task" for r in manifest.get("resources", [])):
             mutation = app_mutations.MUTATION_FINALIZE_TASK_ARTIFACT_UPLOAD
@@ -733,7 +733,7 @@ class AppsApiClient:
         )
         return data["finalizeFlashArtifactUpload"]
 
-    async def deploy_build(self, environment_id: str, build_id: str) -> Dict[str, Any]:
+    async def deploy_build(self, environment_id: str, build_id: str) -> dict[str, Any]:
         mutation = app_mutations.MUTATION_DEPLOY_BUILD
         data = await self._execute(
             mutation,
@@ -750,7 +750,7 @@ class AppsApiClient:
         self,
         upload_url: str,
         tar_path: str,
-        progress: Optional[Any] = None,
+        progress: Any | None = None,
     ) -> None:
         """put the build tarball to the presigned url.
 

@@ -5,7 +5,7 @@ Called to convert a container into a worker pod for the runpod serverless platfo
 
 import asyncio
 import os
-from typing import Any, Dict
+from typing import Any
 
 from runpod.serverless.modules import rp_capture, rp_local, rp_logger, rp_ping, rp_scale
 from runpod.serverless.modules.rp_fitness import run_fitness_checks
@@ -27,7 +27,7 @@ def _is_local(config) -> bool:
 
 
 # ------------------------- Main Worker Running Loop ------------------------- #
-def run_worker(config: Dict[str, Any]) -> None:
+def run_worker(config: dict[str, Any]) -> None:
     """
     Starts the worker loop for multi-processing.
 
@@ -58,7 +58,7 @@ def run_worker(config: Dict[str, Any]) -> None:
     job_scaler.start()
 
 
-def main(config: Dict[str, Any]) -> None:
+def main(config: dict[str, Any]) -> None:
     """
     Checks if the worker is running locally or on Runpod.
     If running locally, the test job is run and the worker exits.

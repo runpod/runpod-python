@@ -2,6 +2,7 @@
 
 import json
 import threading
+from datetime import UTC
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -81,12 +82,12 @@ class TestBackgroundCheckCache:
     def test_fresh_cache_skips_fetch(self, tmp_path, monkeypatch):
         cache = tmp_path / "update_check.json"
         monkeypatch.setattr(upd, "CACHE_PATH", cache)
-        from datetime import datetime, timezone
+        from datetime import datetime
 
         cache.write_text(
             json.dumps(
                 {
-                    "last_checked_utc": datetime.now(timezone.utc).isoformat(),
+                    "last_checked_utc": datetime.now(UTC).isoformat(),
                     "latest_version": "99.0.0",
                 }
             )

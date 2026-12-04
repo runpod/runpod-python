@@ -3,7 +3,7 @@ Runpod | Python | Endpoint Runner
 """
 
 import time
-from typing import Any, Dict, Optional
+from typing import Any
 
 import requests
 from requests.adapters import HTTPAdapter, Retry
@@ -19,7 +19,6 @@ from runpod.endpoint.helpers import (
     raise_for_redirect,
 )
 
-
 POLL_INTERVAL_SECONDS = 1
 # Per-request cap on a status poll; the caller's remaining budget can be lower.
 STATUS_REQUEST_TIMEOUT_SECONDS = 10
@@ -31,7 +30,7 @@ STATUS_REQUEST_TIMEOUT_SECONDS = 10
 class RunPodClient:
     """A client for running endpoint calls."""
 
-    def __init__(self, api_key: Optional[str] = None):
+    def __init__(self, api_key: str | None = None):
         """
         Initialize a RunPodClient instance.
 
@@ -79,7 +78,7 @@ class RunPodClient:
         self,
         method: str,
         endpoint: str,
-        data: Optional[dict] = None,
+        data: dict | None = None,
         timeout: float = 10,
     ):
         """
@@ -109,7 +108,7 @@ class RunPodClient:
             response.raise_for_status()
             return response.json()
 
-    def post(self, endpoint: str, data: Optional[dict], timeout: float = 10):
+    def post(self, endpoint: str, data: dict | None, timeout: float = 10):
         """Post to the endpoint."""
         return self._request("POST", endpoint, data, timeout)
 
@@ -137,13 +136,13 @@ class Job:
         self.job_id = job_id
         self.rp_client = client
 
-        self.job_status: Optional[str] = None
+        self.job_status: str | None = None
         self.job_output: object = None
-        self.job_error: Optional[str] = None
+        self.job_error: str | None = None
 
     def _fetch_job(
         self, source: str = "status", timeout: float = STATUS_REQUEST_TIMEOUT_SECONDS
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Returns the raw json of the status, raises an exception if invalid"""
         status_url = Route(
             "GET",
@@ -258,7 +257,7 @@ class Job:
 class Endpoint:
     """Manages an endpoint to run jobs on the Runpod service."""
 
-    def __init__(self, endpoint_id: str, api_key: Optional[str] = None):
+    def __init__(self, endpoint_id: str, api_key: str | None = None):
         """
         Initialize an Endpoint instance with the given endpoint ID.
 
@@ -285,7 +284,7 @@ class Endpoint:
         """Close the endpoint's connection pool after its jobs finish."""
         self.rp_client.close()
 
-    def run(self, request_input: Dict[str, Any]) -> Job:
+    def run(self, request_input: dict[str, Any]) -> Job:
         """
         Run the endpoint with the given input.
 
@@ -305,8 +304,8 @@ class Endpoint:
         return Job(self.endpoint_id, job_request["id"], self.rp_client)
 
     def run_sync(
-        self, request_input: Dict[str, Any], timeout: int = 86400
-    ) -> Dict[str, Any]:
+        self, request_input: dict[str, Any], timeout: int = 86400
+    ) -> dict[str, Any]:
         """
         Run the endpoint with the given input synchronously.
 
@@ -347,7 +346,7 @@ class Endpoint:
             self.endpoint_id, job_request["id"], self.rp_client
         ).output(timeout=remaining)
 
-    def health(self, timeout: int = 3) -> Dict[str, Any]:
+    def health(self, timeout: int = 3) -> dict[str, Any]:
         """
         Check the health of the endpoint (number/state of workers, number/state of requests).
 
@@ -359,7 +358,7 @@ class Endpoint:
             timeout=timeout
         )
 
-    def purge_queue(self, timeout: int = 3) -> Dict[str, Any]:
+    def purge_queue(self, timeout: int = 3) -> dict[str, Any]:
         """
         Purges the endpoint's job queue and returns the result of the purge request.
 

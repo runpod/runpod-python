@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from click.testing import CliRunner
 
-from runpod.auth.login import LoginError
 from runpod.auth import credentials as functions
+from runpod.auth.login import LoginError
 from runpod.cli.main import cli
 
 

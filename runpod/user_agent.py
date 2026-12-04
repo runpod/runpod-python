@@ -3,13 +3,12 @@
 import os
 import platform
 import re
-from typing import Optional
 
 from runpod import agent
 from runpod.version import __version__ as runpod_version
 
 
-def construct_user_agent(integration: Optional[str] = None):
+def construct_user_agent(integration: str | None = None):
     """Constructs the User-Agent string for the RunPod-Python-SDK
 
     Example:

@@ -3,23 +3,19 @@ import fnmatch
 import json
 import sys
 import time
-from typing import Any, Iterator, Optional
+from collections.abc import Iterator
+from typing import Any
 from urllib.parse import quote
 
 import click
 import requests
-
 from rich.markup import escape
 
 from runpod._hosts import endpoint_domain
 from runpod.api.rest import run_rest_request
 from runpod.apps.utils.network import api_key
-from runpod.endpoint import runner
-from runpod.endpoint.helpers import is_completed
-from runpod.error import QueryError
 from runpod.cli import compute, console as ui, endpoint_config as config
 from runpod.cli.api import api_errors, list_all
-from runpod.cli.volume import _choices as volume_choices
 from runpod.cli.output import (
     completer,
     confirm,
@@ -31,6 +27,10 @@ from runpod.cli.output import (
     print_table,
     table,
 )
+from runpod.cli.volume import _choices as volume_choices
+from runpod.endpoint import runner
+from runpod.endpoint.helpers import is_completed
+from runpod.error import QueryError
 
 TYPES = {"queue": "QUEUE", "load-balancer": "LOAD_BALANCER"}
 
@@ -82,7 +82,7 @@ def endpoint_argument(required: bool = True):
     )
 
 
-def _pick_endpoint(endpoint_id: Optional[str]) -> str:
+def _pick_endpoint(endpoint_id: str | None) -> str:
     if endpoint_id:
         return endpoint_id
     if not interactive():
@@ -99,19 +99,19 @@ def _pick_endpoint(endpoint_id: Optional[str]) -> str:
     )
 
 
-def _type(endpoint: dict) -> Optional[str]:
+def _type(endpoint: dict) -> str | None:
     names = {value: key for key, value in TYPES.items()}
     kind = endpoint.get("type")
     return names.get(kind, kind) if kind is not None else None
 
 
-def _flashboot(endpoint: dict) -> Optional[str]:
+def _flashboot(endpoint: dict) -> str | None:
     names = {value: key for key, value in config.FLASHBOOT.items()}
     mode = endpoint.get("flashboot")
     return names.get(mode, mode) if mode is not None else None
 
 
-def _compute(endpoint: dict, compact: bool = False) -> Optional[str]:
+def _compute(endpoint: dict, compact: bool = False) -> str | None:
     gpu = endpoint.get("gpu")
     if gpu:
         text = f"{', '.join(gpu.get('pools') or [])} x{gpu.get('count') or 1}"
@@ -123,7 +123,7 @@ def _compute(endpoint: dict, compact: bool = False) -> Optional[str]:
     return ", ".join(f"{cpu['id']} {cpu.get('vcpuCount')} vcpu" for cpu in cpus) or None
 
 
-def _cuda(endpoint: dict) -> Optional[str]:
+def _cuda(endpoint: dict) -> str | None:
     gpu = endpoint.get("gpu")
     if not gpu:
         return None
@@ -132,7 +132,7 @@ def _cuda(endpoint: dict) -> Optional[str]:
     return ", ".join(gpu.get("allowedCudaVersions") or []) or "any"
 
 
-def _scaling(endpoint: dict, compact: bool = False) -> Optional[str]:
+def _scaling(endpoint: dict, compact: bool = False) -> str | None:
     scaling = endpoint.get("scaling") or {}
     if scaling.get("type") == "QUEUE_DELAY":
         delay = f"{scaling.get('queueDelay'):g}s"
@@ -143,14 +143,14 @@ def _scaling(endpoint: dict, compact: bool = False) -> Optional[str]:
     return None
 
 
-def _workers(endpoint: dict) -> Optional[str]:
+def _workers(endpoint: dict) -> str | None:
     workers = endpoint.get("workers") or {}
     if "min" not in workers and "max" not in workers:
         return None
     return f"{workers.get('min', 0)}-{workers.get('max', 0)}"
 
 
-def _seconds(value: Optional[float]) -> Optional[str]:
+def _seconds(value: float | None) -> str | None:
     return f"{value:g}s" if value else None
 
 
@@ -163,7 +163,7 @@ def _volumes(endpoint: dict) -> list[str]:
     ]
 
 
-def _url(endpoint: dict) -> Optional[str]:
+def _url(endpoint: dict) -> str | None:
     urls = endpoint.get("requestUrls") or {}
     return urls.get("base") or urls.get("run")
 
@@ -350,7 +350,7 @@ def _rollout_line(state: dict) -> str:
 
 def _follow_rollout(
     endpoint_id: str,
-    previous_version: Optional[int],
+    previous_version: int | None,
     timeout: float,
     interval: float = 2.0,
 ) -> None:
@@ -438,7 +438,7 @@ def _apply(
             _follow_rollout(endpoint_id, before, timeout)
 
 
-def _edit_document(before: dict) -> Optional[dict]:
+def _edit_document(before: dict) -> dict | None:
     text = json.dumps(before, indent=2) + "\n"
     while True:
         edited = click.edit(text, extension=".json")
@@ -453,7 +453,7 @@ def _edit_document(before: dict) -> Optional[dict]:
             text = edited
 
 
-def _uptime(seconds: Optional[int]) -> Optional[str]:
+def _uptime(seconds: int | None) -> str | None:
     if not seconds:
         return None
     hours, rest = divmod(int(seconds), 3600)
@@ -463,7 +463,7 @@ def _uptime(seconds: Optional[int]) -> Optional[str]:
     return f"{minutes}m{secs:02d}s" if minutes else f"{secs}s"
 
 
-def _worker_version(worker: dict) -> Optional[str]:
+def _worker_version(worker: dict) -> str | None:
     stale = " (stale)" if worker.get("isStale") else ""
     if worker.get("version") is None:
         return stale.strip(" ()") or None
@@ -518,7 +518,7 @@ def _data_plane_errors() -> Iterator[None]:
         raise click.ClickException(str(exc)) from exc
 
 
-def _job_path(endpoint_id: str, action: str, job_id: Optional[str] = None) -> str:
+def _job_path(endpoint_id: str, action: str, job_id: str | None = None) -> str:
     parts = [quote(endpoint_id, safe=""), action]
     if job_id:
         parts.append(quote(job_id, safe=""))
@@ -619,7 +619,7 @@ def _follow_job(client, endpoint_id, job_id, as_json, *, stream=False, timeout=N
     _print_job(job, as_json)
 
 
-def _request_body(input_file, data: Optional[str]) -> Optional[Any]:
+def _request_body(input_file, data: str | None) -> Any | None:
     if input_file and data:
         raise click.UsageError("use either --input or --data")
     text = input_file.read() if input_file else data
@@ -1138,7 +1138,7 @@ def _job_command(name: str):
     return decorate
 
 
-def _job_output(record: dict) -> Optional[str]:
+def _job_output(record: dict) -> str | None:
     output = record.get("output")
     if output is None or isinstance(output, str):
         return output

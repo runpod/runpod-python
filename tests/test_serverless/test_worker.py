@@ -5,16 +5,15 @@
 import argparse
 import os
 import sys
-from unittest import mock
-from unittest import TestCase
-from unittest.mock import patch, mock_open, Mock, MagicMock, AsyncMock
+from unittest import TestCase, mock
+from unittest.mock import AsyncMock, MagicMock, Mock, mock_open, patch
 
 import pytest
 
 import runpod
+from runpod.serverless import _signal_handler
 from runpod.serverless.modules.rp_logger import RunPodLogger
 from runpod.serverless.modules.rp_scale import _handle_uncaught_exception
-from runpod.serverless import _signal_handler
 
 
 class TestWorker(TestCase):

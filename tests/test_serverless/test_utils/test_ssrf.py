@@ -7,8 +7,7 @@ import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
-from requests import ConnectionError as RequestsConnectionError
-from requests import RequestException
+from requests import ConnectionError as RequestsConnectionError, RequestException
 
 from runpod.serverless.utils.rp_ssrf import (
     SSRFError,

@@ -7,8 +7,8 @@ import pytest
 from click.testing import CliRunner
 
 from runpod.apps.deploy import DeployResult
-from runpod.cli.main import cli
 from runpod.apps.utils.names import dev_endpoint_name
+from runpod.cli.main import cli
 
 
 @pytest.fixture(autouse=True)

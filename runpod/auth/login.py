@@ -1,6 +1,5 @@
 """browser-approval and email-verification login flows."""
 
-import asyncio
 import base64
 import datetime as dt
 import hashlib
@@ -8,8 +7,9 @@ import json
 import os
 import secrets
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any
 from uuid import uuid4
 
 import aiohttp
@@ -77,7 +77,7 @@ async def _post_authentication_attempt(
                     )
                 raise LoginError(f"email sign-in failed (HTTP {response.status})")
             payload = await response.json()
-    except (aiohttp.ClientError, asyncio.TimeoutError):
+    except (TimeoutError, aiohttp.ClientError):
         raise LoginError(
             "could not complete email sign-in; check your connection"
         ) from None
@@ -194,7 +194,7 @@ async def agent_login(email: str, *, read_code: Callable[[], str]) -> str:
             continue
 
 
-def _parse_expires_at(value: Optional[str]) -> Optional[dt.datetime]:
+def _parse_expires_at(value: str | None) -> dt.datetime | None:
     if not value:
         return None
     try:
@@ -207,11 +207,11 @@ def auth_url(request_id: str) -> str:
     return f"{console_url()}/flash/login?request={request_id}"
 
 
-async def _closed_reason(client: AuthApiClient, request_id: str) -> Optional[str]:
+async def _closed_reason(client: AuthApiClient, request_id: str) -> str | None:
     """why the request can no longer produce a key, or None to keep prompting."""
     try:
         request = await client.get_auth_request_status(request_id)
-    except (QueryError, aiohttp.ClientError, OSError, asyncio.TimeoutError):
+    except (TimeoutError, QueryError, aiohttp.ClientError, OSError):
         return None
     status = request.get("status")
     return _CLOSED_REASONS.get(status) if status is not None else None
@@ -220,9 +220,9 @@ async def _closed_reason(client: AuthApiClient, request_id: str) -> Optional[str
 async def browser_login(
     *,
     prompt_key: Callable[[], str],
-    on_url: Optional[Callable[[str], None]] = None,
-    on_rejected: Optional[Callable[[str], None]] = None,
-    api: Optional[AuthApiClient] = None,
+    on_url: Callable[[str], None] | None = None,
+    on_rejected: Callable[[str], None] | None = None,
+    api: AuthApiClient | None = None,
     max_attempts: int = MAX_KEY_ATTEMPTS,
 ) -> str:
     """run the browser-approval flow and return the pasted api key.
@@ -233,7 +233,7 @@ async def browser_login(
     on_rejected is called with a reason before each re-prompt.
     """
     client = api or AuthApiClient()
-    request: Dict[str, Any] = await client.create_auth_request()
+    request: dict[str, Any] = await client.create_auth_request()
     request_id = request.get("id")
 
     if not request_id:

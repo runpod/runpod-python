@@ -17,8 +17,8 @@ _refuse_if_proxied.
 import ipaddress
 import os
 import socket
+from collections.abc import Iterator
 from contextlib import suppress
-from typing import Iterator, List, Optional
 from urllib.parse import urljoin, urlparse
 
 from requests import ConnectionError as RequestsConnectionError
@@ -99,7 +99,7 @@ def is_safe_address(ip: str) -> bool:
     return address.is_global
 
 
-def resolve_and_validate(host: str, port: int) -> List[str]:
+def resolve_and_validate(host: str, port: int) -> list[str]:
     """
     Resolve `host` and return its IPs, failing closed on any unsafe address.
 
@@ -113,7 +113,7 @@ def resolve_and_validate(host: str, port: int) -> List[str]:
     except socket.gaierror as err:
         raise SSRFError(f"could not resolve host {host!r}: {err}") from err
 
-    ips: List[str] = []
+    ips: list[str] = []
     for info in infos:
         ip = info[4][0]
         if not isinstance(ip, str):
@@ -274,7 +274,7 @@ def _bind_session_to_response(response, session: SyncClientSession) -> None:
     response.close = close_both
 
 
-def _enforce_content_length(response, max_bytes: Optional[int]) -> None:
+def _enforce_content_length(response, max_bytes: int | None) -> None:
     if max_bytes is None:
         return
     declared = response.headers.get("Content-Length")
@@ -289,7 +289,7 @@ def _enforce_content_length(response, max_bytes: Optional[int]) -> None:
         raise SSRFError(f"download exceeds size cap: {size} > {max_bytes} bytes")
 
 
-def iter_content_capped(response, chunk_size: int, max_bytes: Optional[int]) -> Iterator[bytes]:
+def iter_content_capped(response, chunk_size: int, max_bytes: int | None) -> Iterator[bytes]:
     """
     Yield the response body in chunks, aborting with SSRFError if the running
     total exceeds `max_bytes`. Guards against a lying/absent Content-Length.
@@ -350,8 +350,8 @@ def safe_get(
     *,
     stream: bool = True,
     timeout: int = 30,
-    headers: Optional[dict] = None,
-    max_bytes: Optional[int] = None,
+    headers: dict | None = None,
+    max_bytes: int | None = None,
     max_redirects: int = _DEFAULT_MAX_REDIRECTS,
 ):
     """

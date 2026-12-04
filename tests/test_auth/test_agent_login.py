@@ -14,8 +14,8 @@ import aiohttp
 import pytest
 
 import runpod
-from runpod.auth.login import LoginError, _post_authentication_attempt, agent_login
 from runpod.api.routes import Route
+from runpod.auth.login import LoginError, _post_authentication_attempt, agent_login
 from runpod.user_agent import APPS_USER_AGENT
 
 
@@ -314,8 +314,8 @@ def test_two_step_login_across_processes(signup_server, tmp_path):
 def test_two_step_rejected_code_can_be_retried(signup_server, monkeypatch, tmp_path):
     from click.testing import CliRunner
 
-    from runpod.auth.login import load_agent_login, pending_agent_login_path
     from runpod.auth import credentials as functions
+    from runpod.auth.login import load_agent_login, pending_agent_login_path
     from runpod.cli.main import cli
 
     monkeypatch.setattr(functions, "CREDENTIAL_FILE", str(tmp_path / "config.toml"))

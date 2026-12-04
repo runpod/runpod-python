@@ -8,10 +8,9 @@ import requests
 from click.testing import CliRunner
 
 from runpod import error
-from runpod.endpoint import runner
-from runpod.cli import compute, endpoint_config as config, output
-from runpod.cli import endpoint as ep
+from runpod.cli import compute, endpoint as ep, endpoint_config as config, output
 from runpod.cli.main import cli
+from runpod.endpoint import runner
 
 PAGE = {"hasNextPage": False, "nextCursor": None}
 

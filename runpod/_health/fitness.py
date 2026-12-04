@@ -21,6 +21,7 @@ from collections.abc import Callable
 from typing import Literal, TypedDict
 
 from runpod._logger import RunPodLogger
+
 from . import is_early_check_eligible
 
 log = RunPodLogger()
@@ -229,6 +230,7 @@ def _report_unhealthy(check: str, reason: str) -> None:
     try:
         # Deferred imports: keep module import light and avoid import cycles.
         from requests import Session
+
         from runpod.version import __version__ as runpod_version
 
         worker_id = os.environ.get("RUNPOD_POD_ID")

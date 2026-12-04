@@ -6,7 +6,8 @@ import inspect
 import json
 import os
 import traceback
-from typing import Any, AsyncGenerator, Awaitable, Callable, Dict, Optional, Union, List
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from typing import Any
 
 import aiohttp
 
@@ -20,7 +21,7 @@ from .rp_capture import capture, handler_capture_enabled
 from .rp_handler import is_generator
 from .rp_http import send_result, stream_result
 from .rp_tips import check_return_size
-from .worker_state import WORKER_ID, REF_COUNT_ZERO, JobsProgress
+from .worker_state import REF_COUNT_ZERO, WORKER_ID, JobsProgress
 
 JOB_GET_URL = str(os.environ.get("RUNPOD_WEBHOOK_GET_JOB")).replace("$ID", WORKER_ID)
 
@@ -28,7 +29,7 @@ log = RunPodLogger()
 job_progress = JobsProgress()
 
 
-def _job_stop_url() -> Optional[str]:
+def _job_stop_url() -> str | None:
     """
     Prepare the URL for the worker's dedicated stop channel.
 
@@ -41,7 +42,7 @@ def _job_stop_url() -> Optional[str]:
     return JOB_GET_URL.replace("/job-take/", "/job-stop/")
 
 
-async def get_stop_signals(session: ClientSession) -> List[str]:
+async def get_stop_signals(session: ClientSession) -> list[str]:
     """
     Long-poll the dedicated stop channel for request ids the worker should stop.
 
@@ -61,13 +62,11 @@ async def get_stop_signals(session: ClientSession) -> List[str]:
             return []
 
         if response.status == 429:
-            reason = response.reason
-            assert reason is not None
             raise TooManyRequests(
                 response.request_info,
                 response.history,
                 status=response.status,
-                message=reason,
+                message=response.reason or "",
             )
 
         response.raise_for_status()
@@ -131,7 +130,7 @@ def _job_get_url(batch_size: int = 1):
 
 async def get_job(
     session: ClientSession, num_jobs: int = 1
-) -> Optional[List[Dict[str, Any]]]:
+) -> list[dict[str, Any]] | None:
     """
     Get a job from the job-take API.
 
@@ -155,13 +154,11 @@ async def get_job(
             return None
 
         if response.status == 429:
-            reason = response.reason
-            assert reason is not None
             raise TooManyRequests(
                 response.request_info,
                 response.history,
                 status=response.status,
-                message=reason,
+                message=response.reason or "",
             )
 
         # All other errors should raise an exception
@@ -215,11 +212,9 @@ def _with_default_input(job: Any) -> Any:
 
 async def handle_job(
     session: ClientSession,
-    config: Dict[str, Any],
+    config: dict[str, Any],
     job,
-    on_result_ready: Optional[
-        Callable[[Dict[str, Any]], Optional[Awaitable[None]]]
-    ] = None,
+    on_result_ready: Callable[[dict[str, Any]], Awaitable[None] | None] | None = None,
 ) -> dict:
     """Run a job and send its result.
 
@@ -233,7 +228,7 @@ async def handle_job(
         generator_output = run_job_generator(config["handler"], job)
         log.debug("Handler is a generator, streaming results.", job["id"])
 
-        job_result: Dict[str, Any] = {"output": []}
+        job_result: dict[str, Any] = {"output": []}
         async for stream_output in generator_output:
             log.debug(f"Stream output: {stream_output}", job["id"])
 
@@ -283,7 +278,7 @@ async def handle_job(
     return job_result
 
 
-async def run_job(handler: Callable, job: Dict[str, Any]) -> Dict[str, Any]:
+async def run_job(handler: Callable, job: dict[str, Any]) -> dict[str, Any]:
     """
     Run the job using the handler.
 
@@ -295,7 +290,7 @@ async def run_job(handler: Callable, job: Dict[str, Any]) -> Dict[str, Any]:
         Dict[str, Any]: The result of running the job.
     """
     log.info("Started.", job["id"])
-    run_result: Dict[str, object] = {}
+    run_result: dict[str, object] = {}
 
     with capture(enabled=handler_capture_enabled()) as cap:
         try:
@@ -357,8 +352,8 @@ async def run_job(handler: Callable, job: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def run_job_generator(
-    handler: Callable, job: Dict[str, Any]
-) -> AsyncGenerator[Dict[str, Union[str, Any]], None]:
+    handler: Callable, job: dict[str, Any]
+) -> AsyncGenerator[dict[str, str | Any], None]:
     """
     Run generator job used to stream output.
     Yields output partials from the generator.

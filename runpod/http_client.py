@@ -5,7 +5,7 @@ HTTP Client abstractions
 import os
 
 import requests
-from aiohttp import ClientSession, ClientTimeout, TCPConnector, ClientResponseError
+from aiohttp import ClientResponseError, ClientSession, ClientTimeout, TCPConnector
 
 from .auth.credentials import get_credentials
 from .user_agent import USER_AGENT

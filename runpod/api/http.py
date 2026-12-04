@@ -1,7 +1,7 @@
 """shared HTTP sessions, request lifetimes, and response decoding."""
 
+from collections.abc import Mapping
 from contextlib import asynccontextmanager, contextmanager
-from typing import Mapping
 
 import aiohttp
 import requests

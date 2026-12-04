@@ -16,7 +16,6 @@ from typing import NoReturn
 
 import click
 
-
 # commands whose output would be polluted by (or that manage) the
 # update notice
 _UPDATE_CHECK_EXCLUDED = frozenset({"completion", "flash", "update"})
@@ -343,8 +342,8 @@ def dev(target, once, entrypoint_selector):
     )
     from runpod.apps.utils.names import dev_endpoint_name
     from runpod.apps.watch import FileWatcher
-    from runpod.error import AuthenticationError, auth_hint
     from runpod.cli import console as ui
+    from runpod.error import AuthenticationError, auth_hint
 
     logging.getLogger("runpod.apps").setLevel(logging.WARNING)
 
@@ -400,7 +399,7 @@ def dev(target, once, entrypoint_selector):
     import queue as _queue
     import threading
 
-    stdin_lines: "_queue.Queue[str]" = _queue.Queue()
+    stdin_lines: _queue.Queue[str] = _queue.Queue()
 
     def _stdin_reader() -> None:
         for line in sys.stdin:
@@ -689,6 +688,7 @@ def login(no_open, api_key_opt, profile, agent, email, code):
     deleted after credentials are saved. Treat the code as a secret.
     Command arguments can appear in shell history and process listings.
     """
+    from runpod.auth.credentials import set_credentials
     from runpod.auth.login import (
         LoginError,
         browser_login,
@@ -698,7 +698,6 @@ def login(no_open, api_key_opt, profile, agent, email, code):
         start_agent_login,
         verify_agent_login,
     )
-    from runpod.auth.credentials import set_credentials
     from runpod.cli import console as ui
 
     if agent and api_key_opt is not None:
@@ -1228,10 +1227,10 @@ def undeploy(app_name, env_name, yes):
 
 
 def _mount_groups() -> None:
-    from runpod.cli.groups.ssh.commands import ssh_cli
     from runpod.cli.catalog import catalog
     from runpod.cli.datacenter import datacenter
     from runpod.cli.endpoint import endpoint
+    from runpod.cli.groups.ssh.commands import ssh_cli
     from runpod.cli.pod import pod
     from runpod.cli.template import template
     from runpod.cli.user import user

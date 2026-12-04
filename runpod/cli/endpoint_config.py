@@ -1,5 +1,5 @@
 import json
-from typing import Any, Optional
+from typing import Any
 
 import click
 
@@ -81,7 +81,7 @@ def _gpu(specs, count, cuda, updating: bool) -> dict:
     return gpu
 
 
-def _cpu(specs, vcpu_count, current: Optional[dict]) -> Optional[list]:
+def _cpu(specs, vcpu_count, current: dict | None) -> list | None:
     if not specs:
         if vcpu_count and current and current.get("cpu"):
             return [
@@ -139,7 +139,7 @@ def scale_patch(options: dict, current: dict) -> dict:
     return patch
 
 
-def config_body(options: dict, current: Optional[dict] = None) -> dict:
+def config_body(options: dict, current: dict | None = None) -> dict:
     updating = current is not None
     if current is None:
         current = {"type": options["endpoint_type"]}

@@ -5,7 +5,6 @@ A collection of functions to help with debugging.
 """
 
 import datetime
-from datetime import timezone
 import functools
 import platform
 import time
@@ -107,7 +106,7 @@ class Checkpoints:
         index = self.name_lookup[name]
         self.checkpoints[index]["start"] = time.perf_counter()
         self.checkpoints[index]["start_utc"] = (
-            datetime.datetime.now(timezone.utc).isoformat() + "Z"
+            datetime.datetime.now(datetime.UTC).isoformat() + "Z"
         )
 
     def stop(self, name):
@@ -124,7 +123,7 @@ class Checkpoints:
 
         self.checkpoints[index]["end"] = time.perf_counter()
         self.checkpoints[index]["stop_utc"] = (
-            datetime.datetime.now(timezone.utc).isoformat() + "Z"
+            datetime.datetime.now(datetime.UTC).isoformat() + "Z"
         )
 
     def get_checkpoints(self):
