@@ -3,6 +3,8 @@ This module defines the Heartbeat class.
 The heartbeat is responsible for sending periodic pings to the Runpod server.
 """
 
+import multiprocessing
+import multiprocessing.connection
 import os
 import time
 
@@ -92,9 +94,26 @@ class Heartbeat:
         """
         while True:
             self._send_ping()
-            time.sleep(self.PING_INTERVAL)
-            if test:
+            worker_alive = self._wait_for_next_ping()
+            if test or not worker_alive:
                 return
+
+    def _wait_for_next_ping(self) -> bool:
+        """
+        Waits one ping interval. Returns False if the worker process is gone.
+
+        The ping process is a daemon, which multiprocessing only terminates
+        from the worker's atexit hooks. A worker that is hard-killed (SIGKILL,
+        the OOM killer, an unhandled SIGTERM) never runs them, so the ping
+        process watches the worker's sentinel instead of sleeping and exits as
+        soon as the worker does. Run in-process (no parent), it just sleeps.
+        """
+        worker = multiprocessing.parent_process()
+        if worker is None:
+            time.sleep(self.PING_INTERVAL)
+            return True
+        ready = multiprocessing.connection.wait([worker.sentinel], self.PING_INTERVAL)
+        return not ready
 
     def _send_ping(self):
         """
