@@ -21,6 +21,7 @@ import textwrap
 import threading
 import time
 
+import psutil
 import pytest
 
 linux_only = pytest.mark.skipif(
@@ -48,6 +49,31 @@ HANDLER_SCRIPT = textwrap.dedent(
     time.sleep(float(os.environ["HOLD_SECONDS"]))
     """
 )
+
+
+# A worker that keeps running after starting its heartbeat, with a ping
+# interval far longer than the test, so the ping child is always mid-wait.
+KILLED_WORKER_SCRIPT = textwrap.dedent(
+    """
+    import multiprocessing
+    import os
+    import time
+
+    from runpod.serverless.modules.rp_ping import Heartbeat
+    from runpod.serverless.modules.worker_state import PingJobMirror
+
+    if __name__ == "__main__":
+        # keep a reference: a spawned child unpickles the mirror after start
+        mirror = PingJobMirror()
+        Heartbeat().start_ping(mirror)
+        (child,) = multiprocessing.active_children()
+        with open(os.environ["CHILD_PID_FILE"], "w", encoding="utf-8") as out:
+            out.write(str(child.pid))
+        time.sleep(float(os.environ["HOLD_SECONDS"]))
+    """
+)
+LONG_PING_INTERVAL_MS = "600000"
+CHILD_EXIT_WAIT_SECONDS = 5
 
 
 class _PingRecorder(http.server.BaseHTTPRequestHandler):
@@ -146,3 +172,53 @@ def test_ping_process_context_keeps_default_elsewhere(monkeypatch):
     monkeypatch.setattr(worker_state.sys, "platform", "darwin")
     expected = multiprocessing.get_context().get_start_method()
     assert worker_state.ping_process_context().get_start_method() == expected
+
+
+def _wait_for_exit(pid, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not psutil.pid_exists(pid):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_heartbeat_exits_when_worker_is_killed(tmp_path, ping_server):
+    """A hard-killed worker skips atexit, so nothing terminates its daemon
+    ping child. The child must notice on its own, or it keeps reporting a
+    dead worker as alive."""
+    worker = tmp_path / "worker.py"
+    worker.write_text(KILLED_WORKER_SCRIPT, encoding="utf-8")
+    child_pid_file = tmp_path / "child.pid"
+    port = ping_server.server_address[1]
+
+    env = {
+        **os.environ,
+        "CHILD_PID_FILE": str(child_pid_file),
+        "HOLD_SECONDS": str(PING_WAIT_SECONDS * 4),
+        "RUNPOD_AI_API_KEY": "test-key",
+        "RUNPOD_POD_ID": "test-pod",
+        "RUNPOD_PING_INTERVAL": LONG_PING_INTERVAL_MS,
+        "RUNPOD_WEBHOOK_PING": f"http://127.0.0.1:{port}/ping/$RUNPOD_POD_ID",
+    }
+    proc = subprocess.Popen(
+        [sys.executable, str(worker)],
+        cwd=tmp_path,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    child_pid = None
+    try:
+        assert _wait_for_ping(PING_WAIT_SECONDS), "heartbeat never pinged"
+        child_pid = int(child_pid_file.read_text(encoding="utf-8"))
+        proc.kill()
+        proc.wait(timeout=SHUTDOWN_WAIT_SECONDS)
+
+        assert _wait_for_exit(child_pid, CHILD_EXIT_WAIT_SECONDS), (
+            "ping process outlived the killed worker"
+        )
+    finally:
+        proc.kill()
+        if child_pid is not None and psutil.pid_exists(child_pid):
+            psutil.Process(child_pid).kill()
