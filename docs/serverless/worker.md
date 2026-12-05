@@ -22,6 +22,7 @@ The `config` parameter is a dictionary containing the following keys:
 |-------------------|------------|--------------------------------------------------------------------|
 | `handler`         | `function` | The handler function called with each job input.                   |
 | `prestart_timeout`| `number`   | Optional deadline in seconds for all registered prestart hooks.    |
+| `take_ahead`      | `int`      | Optional number of extra jobs to request after a full batch. Defaults to `RUNPOD_TAKE_AHEAD`, or `0` (off). |
 
 ### handler
 
@@ -63,6 +64,23 @@ Support depends on the runtime mode:
 
 If shutdown begins while a claimed request waits for prestart, that request
 fails with `prestart_cancelled`.
+
+## Take-ahead
+
+When a job take returns a full batch, a busy worker can request up to
+`take_ahead` extra jobs while its current jobs run. This overlaps the next
+job-take round trip with work. It is disabled by default:
+
+```python
+runpod.serverless.start({"handler": handler, "take_ahead": 8})
+```
+
+Set `RUNPOD_TAKE_AHEAD` instead to configure it through the endpoint
+environment. A worker keeps held jobs even if another worker becomes free,
+so enable take-ahead when throughput matters more than spreading a deep queue
+across workers. Stop signals still apply to held jobs. Take-ahead is disabled
+when `refresh_worker` is set; don't combine it with handlers that return
+`refresh_worker`.
 
 ## Failure logs
 
