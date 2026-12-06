@@ -68,21 +68,31 @@ def _validate_input_against_schema(schema, validated_input, error_list):
             except TypeError:
                 continue
 
-            # skip type check assuming rare case, default value sets value
-            if "default" in rules and isinstance(validated_input[key], type(rules["default"])):
-                continue
+            matches_default = "default" in rules and isinstance(
+                validated_input[key], type(rules["default"])
+            )
 
             # Check for the correct type.
             is_instance = isinstance(validated_input[key], rules["type"])
-            if not is_instance:
+            if not matches_default and not is_instance:
                 _add_error(
                     error_list,
                     f"{key} should be {rules['type']} type, not {type(validated_input[key])}.",
                 )
+                # Constraints are written for the declared type, so a value
+                # of another type is reported once and not passed to them.
+                continue
+            # Values accepted by matching the default's type are not passed to
+            # constraints.
+            if not is_instance:
+                continue
 
-        # Check lambda constraints.
-        if "constraints" in rules and not rules["constraints"](
-            validated_input.get(key)
+        # Check lambda constraints. A missing input has no value to check and
+        # was already reported as required or as a schema error.
+        if (
+            key in validated_input
+            and "constraints" in rules
+            and not rules["constraints"](validated_input[key])
         ):
             _add_error(error_list, CONSTRAINTS_ERROR.format(key))
 
