@@ -92,6 +92,72 @@ class TestValidator(unittest.TestCase):
             "x should be <class 'int'> type, not <class 'str'>.", result["errors"]
         )
 
+    def test_validate_missing_required_input_with_constraints(self):
+        """
+        A missing required input is reported without calling its constraints
+        """
+        schema = {
+            "steps": {"type": int, "required": True, "constraints": lambda x: x > 0}
+        }
+
+        result = rp_validator.validate({}, schema)
+
+        self.assertEqual(result, {"errors": ["steps is a required input."]})
+
+    def test_validate_missing_default_with_constraints(self):
+        """
+        An optional input with no default is reported without calling its constraints
+        """
+        schema = {
+            "steps": {"type": int, "required": False, "constraints": lambda x: x > 0}
+        }
+
+        result = rp_validator.validate({}, schema)
+
+        self.assertEqual(
+            result, {"errors": ["Schema error, missing default value for steps."]}
+        )
+
+    def test_validate_invalid_type_with_constraints(self):
+        """
+        A value of the wrong type is reported without calling the constraints
+        """
+        for value in ("20", None, [20]):
+            with self.subTest(value=value):
+                constraints = Mock(side_effect=lambda x: x > 0)
+                schema = {
+                    "steps": {"type": int, "required": True, "constraints": constraints}
+                }
+
+                result = rp_validator.validate({"steps": value}, schema)
+
+                self.assertEqual(
+                    result,
+                    {
+                        "errors": [
+                            f"steps should be <class 'int'> type, not {type(value)}."
+                        ]
+                    },
+                )
+                constraints.assert_not_called()
+
+    def test_validate_constraints_receive_valid_value(self):
+        """
+        Constraints still run on a value of the declared type
+        """
+        schema = {
+            "steps": {"type": int, "required": True, "constraints": lambda x: x > 0}
+        }
+
+        self.assertEqual(
+            rp_validator.validate({"steps": 20}, schema),
+            {"validated_input": {"steps": 20}},
+        )
+        self.assertEqual(
+            rp_validator.validate({"steps": 0}, schema),
+            {"errors": ["steps does not meet the constraints."]},
+        )
+
     def test_validate_rules_not_dict(self):
         """
         Tests validate with rules not dict
