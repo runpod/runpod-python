@@ -158,6 +158,55 @@ class TestValidator(unittest.TestCase):
             {"errors": ["steps does not meet the constraints."]},
         )
 
+    def test_validate_constraints_apply_when_default_is_set(self):
+        """
+        Constraints are enforced on an optional input that has a default
+        """
+        schema = {
+            "steps": {
+                "type": int,
+                "required": False,
+                "default": 10,
+                "constraints": lambda x: 0 < x <= 100,
+            }
+        }
+
+        self.assertEqual(
+            rp_validator.validate({"steps": 5000}, schema),
+            {"errors": ["steps does not meet the constraints."]},
+        )
+        self.assertEqual(
+            rp_validator.validate({"steps": 50}, schema),
+            {"validated_input": {"steps": 50}},
+        )
+        self.assertEqual(
+            rp_validator.validate({}, schema), {"validated_input": {"steps": 10}}
+        )
+
+    def test_validate_default_of_other_type_skips_constraints(self):
+        """
+        A None default is accepted and is not passed to the constraints
+        """
+        schema = {
+            "prompt": {
+                "type": str,
+                "required": False,
+                "default": None,
+                "constraints": lambda x: len(x) < 5,
+            }
+        }
+
+        for raw_input in ({}, {"prompt": None}):
+            with self.subTest(raw_input=raw_input):
+                self.assertEqual(
+                    rp_validator.validate(raw_input, schema),
+                    {"validated_input": {"prompt": None}},
+                )
+        self.assertEqual(
+            rp_validator.validate({"prompt": "too long"}, schema),
+            {"errors": ["prompt does not meet the constraints."]},
+        )
+
     def test_validate_rules_not_dict(self):
         """
         Tests validate with rules not dict
