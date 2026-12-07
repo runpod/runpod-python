@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 from packaging.markers import default_environment
 
-from runpod.apps import App
+from runpod.apps import App, Queue
 from runpod.apps.app import _clear_registry
 from runpod.apps.build import (
     SIZE_PROHIBITIVE_PACKAGES,
@@ -640,6 +640,20 @@ class TestBuildEnvironmentPrunes:
         with patch("runpod.apps.build.vendor"):
             result = build_environment(app, tmp_path, scratch_dir=tmp_path / "s")
         assert result.excluded == []
+
+    @pytest.mark.parametrize(
+        "compute", [{"gpu": "ADA_24"}, {"cpu": "cpu3c-1-2"}], ids=["gpu", "cpu"]
+    )
+    def test_image_queue_keeps_gpu_torch_exclusion(self, tmp_path, compute):
+        # a prebuilt worker image runs its own handler, never the artifact,
+        # so it must not change what the builtin gpu queue's artifact vendors
+        app = self._app(gpu="AMPERE_16")
+        Queue(app=app, name="mock", image="runpod/mock-worker:latest", **compute)
+
+        with patch("runpod.apps.build.vendor", side_effect=self._fake_vendor):
+            result = build_environment(app, tmp_path, scratch_dir=tmp_path / "s")
+        assert result.excluded == ["torch"]
+        assert _installed(result.env_dir) == ["peft"]
 
     def test_custom_image_keeps_transitive_torch(self, tmp_path):
         app = self._app(gpu="AMPERE_16", image="me/custom:1")

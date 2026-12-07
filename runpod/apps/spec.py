@@ -334,16 +334,16 @@ class ResourceSpec:
             if self.docker_args is not None:
                 raise InvalidResourceError(
                     f"resource '{self.name}': args are only supported on "
-                    f"worker image resources"
+                    f"image queues (Queue(image=...))"
                 )
             return
         if self.kind is not ResourceKind.QUEUE:
             raise InvalidResourceError(
-                f"resource '{self.name}': worker image resources are queue endpoints"
+                f"resource '{self.name}': image-only resources are queue endpoints"
             )
         if not isinstance(self.image, str) or not self.image.strip():
             raise InvalidResourceError(
-                f"resource '{self.name}': worker image resources need an image"
+                f"resource '{self.name}': Queue(image=...) needs a non-empty image"
             )
         if self.docker_args is not None and not isinstance(self.docker_args, str):
             raise InvalidResourceError(

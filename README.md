@@ -88,12 +88,14 @@ rp flash dev main.py    # live dev session: edit, re-run, logs stream back
 rp flash deploy         # deploy production endpoints
 ```
 
-To run a worker image you already built, declare it with `app.worker_image`.
-The image's own handler serves the jobs, and `args` replaces its start command
-(leave it out to keep the image's own). Keyword arguments become the job input:
+To run a worker image you already built, declare a `Queue` on your app with
+`image=`. The image's own handler serves the jobs, and `args` replaces its start
+command (leave it out to keep the image's own). The other settings match
+`app.queue`. Keyword arguments become the job input:
 
 ```python
-echo = app.worker_image(
+echo = runpod.Queue(
+    app=app,
     name="echo",
     image="runpod/mock-worker:latest",
     args="python3 -u /handler.py --generator",

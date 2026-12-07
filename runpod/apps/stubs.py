@@ -10,18 +10,40 @@ you the same invocation surface as a local handle:
     external_api.post("/generate", {"prompt": "hi"})
 
 queue and api stubs resolve through the sentinel; task stubs use the
-named task api. local clients use account credentials, subject to their
+named task api.
+
+a queue stub given image= instead declares a resource of your own app
+that runs a prebuilt worker image with its own handler:
+
+    app = runpod.App("inference")
+    worker = runpod.Queue(
+        app=app,
+        name="worker",
+        image="someone/worker:latest",
+        gpu="ADA_24",
+        workers=(0, 3),
+    )
+    worker.remote(prompt="hi") local clients use account credentials, subject to their
 permissions. deployed workers use runtime credentials and can target
 only their own app and environment, including when using stubs.
 """
 
+import copy
 import os
-from collections.abc import AsyncIterator
-from typing import Any
+from collections.abc import AsyncIterator, Mapping
+from typing import TYPE_CHECKING, Any
 
+from .discovery_state import DiscoveryInvocationError, in_discovery
+from .errors import InvalidResourceError
+from .gpu import GpuLike
 from .invoker import Invoker, StreamInvoker, close_iterator
 from .job import Job
+from .spec import ResourceKind, ResourceSpec
 from .targets import SentinelTarget
+from .volume import Volume
+
+if TYPE_CHECKING:
+    from .app import App
 
 DEFAULT_ENV = "default"
 
@@ -50,18 +72,111 @@ class _StubBase:
 
 
 class Queue(_StubBase):
-    """client for a queue resource deployed elsewhere."""
+    """client for a queue resource, deployed elsewhere or from an image.
+
+    without image= this is a client for a queue some other codebase
+    deployed. with image= it declares a queue endpoint on app (an App)
+    that runs the prebuilt worker image; the image's own handler serves
+    jobs and nothing from this project runs on the worker. args replaces
+    the image's start command (the container's docker args); omit it to
+    keep the image's own. the remaining settings match app.queue, and env
+    sets container variables, since the environment comes from the app.
+    calls send their keyword arguments as the job input either way.
+    """
 
     def __init__(
         self,
         *,
-        app: str,
+        app: "str | App",
         name: str | None = None,
         id: str | None = None,
-        env: str | None = None,
+        env: str | dict[str, Any] | None = None,
+        image: str | None = None,
+        args: str | None = None,
+        gpu: GpuLike | list[GpuLike] | None = None,
+        cpu: str | list[str] | None = None,
+        gpu_count: int | None = None,
+        workers: int | tuple[int, int] | None = None,
+        idle_timeout: int | None = None,
+        mounts: Mapping[str, Volume] | None = None,
+        datacenter: str | list[str] | None = None,
+        registry_auth: str | None = None,
+        max_concurrency: int | None = None,
+        execution_timeout_ms: int | None = None,
+        flashboot: bool | None = None,
+        scaler_type: str | None = None,
+        scaler_value: int | None = None,
+        min_cuda_version: str | None = None,
+        container_disk_gb: int | None = None,
     ) -> None:
-        super().__init__(app=app, name=name, id=id, env=env)
+        settings = {
+            "args": args,
+            "gpu": gpu,
+            "cpu": cpu,
+            "gpu_count": gpu_count,
+            "workers": workers,
+            "idle_timeout": idle_timeout,
+            "mounts": mounts,
+            "datacenter": datacenter,
+            "registry_auth": registry_auth,
+            "max_concurrency": max_concurrency,
+            "execution_timeout_ms": execution_timeout_ms,
+            "flashboot": flashboot,
+            "scaler_type": scaler_type,
+            "scaler_value": scaler_value,
+            "min_cuda_version": min_cuda_version,
+            "container_disk_gb": container_disk_gb,
+        }
+        given = {key: value for key, value in settings.items() if value is not None}
+        self._app: App | None = None
+        if image is None:
+            app_name, env_name = _plain_stub_args(app, env, given)
+            super().__init__(app=app_name, name=name, id=id, env=env_name)
+        else:
+            self._init_image(app, name, id, env, image, given)
         self._job_options: dict = {}
+        self._bind_invokers()
+
+    def _init_image(
+        self,
+        app: "str | App",
+        name: str | None,
+        id: str | None,
+        env: str | dict[str, Any] | None,
+        image: str,
+        settings: dict[str, Any],
+    ) -> None:
+        """declare an image-only queue resource on app and register it."""
+        if isinstance(app, str):
+            raise InvalidResourceError(
+                f"Queue(image=...) declares a resource of your own app; pass "
+                f"the App object, not the name {app!r}"
+            )
+        if name is None or id is not None:
+            raise InvalidResourceError(
+                "Queue(image=...) needs name= (and no id=) for the new resource"
+            )
+        if isinstance(env, str):
+            raise InvalidResourceError(
+                f"resource '{name}': the environment comes from the App "
+                f"(App(env=...)); env= on Queue(image=...) sets container "
+                f"variables"
+            )
+        super().__init__(app=app.name, name=name, env=app.env)
+        self._app = app
+        resource_settings = {k: v for k, v in settings.items() if k != "args"}
+        self.spec = ResourceSpec(
+            kind=ResourceKind.QUEUE,
+            name=name,
+            env=env,
+            image=image,
+            image_only=True,
+            docker_args=settings.get("args"),
+            **resource_settings,
+        )
+        app._register(name, self)
+
+    def _bind_invokers(self) -> None:
         self.remote = Invoker(self._remote_async)
         self.stream = StreamInvoker(self._stream_async)
         self.spawn = Invoker(self._spawn_async)
@@ -91,15 +206,18 @@ class Queue(_StubBase):
         return clone
 
     def _clone(self) -> "Queue":
-        return Queue(
-            app=self.app_name,
-            name=self.resource_name,
-            id=self.resource_id,
-            env=self.env,
-        )
+        # a shallow copy shares the app and spec, so an image queue's
+        # clone resolves the same resource without registering again
+        clone = copy.copy(self)
+        clone._bind_invokers()
+        return clone
 
     async def _resolve_target(self):
-        return self._target()
+        if self._app is None:
+            return self._target()
+        if in_discovery():
+            raise DiscoveryInvocationError(self.spec.name)
+        return await self._app._resolve(self.spec)
 
     def _payload(self, kwargs: dict) -> dict:
         payload = {"input": kwargs or {"__empty": True}}
@@ -133,8 +251,31 @@ class Queue(_StubBase):
         )
 
     def __repr__(self) -> str:
+        if self._app is not None:
+            return f"<Queue {self.app_name}/{self.resource_name} image={self.spec.image!r}>"
         ref = self.resource_name or self.resource_id
         return f"<Queue stub {self.app_name}/{ref}>"
+
+
+def _plain_stub_args(
+    app: "str | App", env: str | dict[str, Any] | None, settings: dict[str, Any]
+) -> tuple[str, str | None]:
+    """the app and environment names of a stub that declares no resource.
+
+    raises when resource settings are given without image=.
+    """
+    if not isinstance(app, str):
+        raise InvalidResourceError(
+            f"Queue(app=<App {app.name!r}>) declares a resource and needs "
+            f"image=; to call a queue of another app, pass its name"
+        )
+    if isinstance(env, dict) or settings:
+        names = sorted(settings) + (["env"] if isinstance(env, dict) else [])
+        raise InvalidResourceError(
+            f"{', '.join(names)} only apply to Queue(image=...); a stub "
+            f"calls a resource that is already deployed"
+        )
+    return app, None if isinstance(env, dict) else env
 
 
 class Task(_StubBase):
