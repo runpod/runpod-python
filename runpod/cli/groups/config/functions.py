@@ -7,9 +7,9 @@ Configurations are TOML files located under ~/.runpod/
 
 import os
 import tempfile
+import tomllib
 from pathlib import Path
 
-import tomllib
 import tomlkit
 
 CREDENTIAL_FILE = os.path.expanduser("~/.runpod/config.toml")

@@ -247,9 +247,8 @@ def test_two_step_login_across_processes(signup_server, tmp_path):
     import stat
     import subprocess
     import sys
-    from pathlib import Path
-
     import tomllib
+    from pathlib import Path
 
     home = tmp_path / "home"
     home.mkdir()
