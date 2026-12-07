@@ -17,9 +17,8 @@ import sys
 import time
 from typing import Any
 
-from .._lazy import LazyModule
-
 from .._hosts import proxy_url
+from .._lazy import LazyModule
 from ..user_agent import APPS_USER_AGENT
 from .api import AppsApiClient, is_capacity_error
 from .context import CLEANUP_TIMEOUT

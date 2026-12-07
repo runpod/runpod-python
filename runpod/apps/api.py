@@ -9,7 +9,6 @@ from copy import deepcopy
 from typing import Any
 
 from .._lazy import LazyModule
-
 from ..api.ctl_commands import _cpu_config, _path_segment, _split_values
 from ..api.graphql import run_graphql_query_async
 from ..api.mutations import apps as app_mutations

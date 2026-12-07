@@ -5,8 +5,8 @@ import html
 import json
 from urllib.parse import quote, quote_plus
 
-from ..errors import AppHTTPError, JobStatusError, sanitize_url
 from ..._lazy import LazyModule
+from ..errors import AppHTTPError, JobStatusError, sanitize_url
 
 # deferred: aiohttp is only needed once a request is made
 aiohttp = LazyModule("aiohttp")

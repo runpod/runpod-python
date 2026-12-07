@@ -4,7 +4,6 @@ import os
 from typing import Any
 
 from ..._lazy import LazyModule
-
 from ...error import NOT_LOGGED_IN
 from ...user_agent import APPS_USER_AGENT
 from .http import raise_for_status

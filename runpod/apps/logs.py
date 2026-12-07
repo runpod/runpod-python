@@ -11,7 +11,6 @@ from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from .._lazy import LazyModule
-
 from ..api.ctl_commands import _path_segment
 from ..api.rest import _build_url
 from ..user_agent import APPS_USER_AGENT

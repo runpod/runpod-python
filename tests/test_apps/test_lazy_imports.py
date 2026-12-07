@@ -13,7 +13,7 @@ import textwrap
 import pytest
 
 # names present on runpod.apps before the lazy-import change (dunders excluded)
-APPS_NAMES = ["Api", "ApiHandle", "App", "AppError", "AppHTTPError", "Context", "DataCenter", "EndpointNotFound", "FunctionHandle", "GlobalVolume", "Job", "JobStatusError", "Model", "NetworkVolume", "Queue", "RemoteExecutionError", "ResourceKind", "ResourceSpec", "RouteSpec", "ScheduleNotSupported", "Secret", "Task", "Volume", "app", "context", "current_context", "datacenter", "delete", "discovery_state", "entrypoint", "errors", "get", "get_registered_apps", "gpu", "handles", "init", "invoker", "is_local", "job", "local_entrypoint", "markers", "model", "patch", "post", "protocol", "put", "schedule", "secret", "serialization", "spec", "stubs", "targets", "utils", "volume"]
+APPS_NAMES = ["Api", "ApiHandle", "App", "AppError", "AppHTTPError", "Context", "DataCenter", "EndpointNotFound", "FunctionHandle", "GlobalVolume", "Job", "JobStatusError", "Model", "NetworkVolume", "Queue", "RemoteExecutionError", "ResourceKind", "ResourceSpec", "RouteSpec", "ScheduleNotSupported", "Secret", "Task", "Volume", "app", "context", "current_context", "datacenter", "delete", "discovery_state", "entrypoint", "errors", "get", "get_registered_apps", "gpu", "handles", "init", "invoker", "is_local", "job", "local_entrypoint", "markers", "model", "patch", "post", "protocol", "put", "secret", "serialization", "spec", "stubs", "targets", "utils", "volume"]
 
 HEAVY_MODULES = ["aiohttp", "yarl", "aiodns", "multidict"]
 

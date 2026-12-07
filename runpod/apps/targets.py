@@ -13,9 +13,8 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-from .._lazy import LazyModule
-
 from .._hosts import endpoint_domain
+from .._lazy import LazyModule
 from ..user_agent import APPS_USER_AGENT
 from .errors import (
     AppHTTPError,
