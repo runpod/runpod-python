@@ -6,9 +6,9 @@ from unittest.mock import call, patch
 import pytest
 from click.testing import CliRunner
 
-from runpod.rp_cli.datacenter import datacenter
-from runpod.rp_cli.template import template
-from runpod.rp_cli.user import user
+from runpod.cli.datacenter import datacenter
+from runpod.cli.template import template
+from runpod.cli.user import user
 from runpod.user_agent import USER_AGENT
 
 
@@ -145,7 +145,7 @@ def test_catalog_pagination_keeps_source_and_page_specific_cursor():
 @pytest.mark.parametrize("term, matches", [("tpl", True), ("missing", False)])
 def test_template_search_handles_nullable_fields(fields, term, matches):
     record = {"id": "tpl1", **fields}
-    with patch("runpod.rp_cli.template.list_all", return_value=[record]):
+    with patch("runpod.cli.template.list_all", return_value=[record]):
         result = CliRunner().invoke(template, ["list", "--search", term, "--json"])
     assert result.exit_code == 0, result.output
     assert json.loads(result.output) == ([record] if matches else [])
@@ -162,7 +162,7 @@ def test_template_search_handles_nullable_fields(fields, term, matches):
     ],
 )
 def test_template_requires_response_record(record, as_json, args):
-    with patch("runpod.rp_cli.template.run_rest_request", return_value=record):
+    with patch("runpod.cli.template.run_rest_request", return_value=record):
         result = CliRunner().invoke(template, args + (["--json"] if as_json else []))
     assert result.exit_code == 1
     assert "Error: template information is unavailable" in result.output
@@ -173,7 +173,7 @@ def test_template_requires_response_record(record, as_json, args):
 def test_template_rejects_partial_response(missing, as_json):
     record = {"id": "tpl1", "name": "worker", "image": "image", "disk": 20}
     del record[missing]
-    with patch("runpod.rp_cli.template.run_rest_request", return_value=record):
+    with patch("runpod.cli.template.run_rest_request", return_value=record):
         result = CliRunner().invoke(
             template, ["get", "tpl1"] + (["--json"] if as_json else [])
         )
@@ -183,7 +183,7 @@ def test_template_rejects_partial_response(missing, as_json):
 
 @pytest.mark.parametrize("record", ["invalid", ["invalid"]])
 def test_template_rejects_nonobject_response(record):
-    with patch("runpod.rp_cli.template.run_rest_request", return_value=record):
+    with patch("runpod.cli.template.run_rest_request", return_value=record):
         result = CliRunner().invoke(template, ["get", "tpl1"])
     assert result.exit_code == 1
     assert "Error: template information is unavailable" in result.output
@@ -195,10 +195,10 @@ def test_template_rejects_nonobject_response(record):
 def test_template_list_and_picker_require_ids(args):
     with (
         patch(
-            "runpod.rp_cli.template.list_all",
+            "runpod.cli.template.list_all",
             return_value=[{"name": "worker", "image": "image"}],
         ),
-        patch("runpod.rp_cli.template.pick") as pick,
+        patch("runpod.cli.template.pick") as pick,
     ):
         result = CliRunner().invoke(template, args)
     assert result.exit_code == 1
@@ -208,9 +208,7 @@ def test_template_list_and_picker_require_ids(args):
 
 @pytest.mark.parametrize("fields", [{}, {"name": None, "image": None}])
 def test_template_list_renders_missing_labels(fields):
-    with patch(
-        "runpod.rp_cli.template.list_all", return_value=[{"id": "tpl1", **fields}]
-    ):
+    with patch("runpod.cli.template.list_all", return_value=[{"id": "tpl1", **fields}]):
         result = CliRunner().invoke(template, ["list"])
     assert result.exit_code == 0, result.output
     assert "tpl1" in result.output
@@ -220,12 +218,10 @@ def test_template_list_renders_missing_labels(fields):
 @pytest.mark.parametrize("fields", [{}, {"name": None}])
 def test_template_picker_uses_id_for_missing_name(fields):
     with (
+        patch("runpod.cli.template.list_all", return_value=[{"id": "tpl1", **fields}]),
+        patch("runpod.cli.template.pick", return_value="tpl1") as pick,
         patch(
-            "runpod.rp_cli.template.list_all", return_value=[{"id": "tpl1", **fields}]
-        ),
-        patch("runpod.rp_cli.template.pick", return_value="tpl1") as pick,
-        patch(
-            "runpod.rp_cli.template.run_rest_request",
+            "runpod.cli.template.run_rest_request",
             return_value={"id": "tpl1", "name": "worker", "image": "image", "disk": 20},
         ),
     ):
@@ -235,7 +231,7 @@ def test_template_picker_uses_id_for_missing_name(fields):
 
 
 def test_template_update_requires_current_record_before_merging():
-    with patch("runpod.rp_cli.template.run_rest_request", return_value=None) as request:
+    with patch("runpod.cli.template.run_rest_request", return_value=None) as request:
         result = CliRunner().invoke(
             template, ["update", "tpl1", "--env", "MODEL=large"]
         )
@@ -249,7 +245,7 @@ def test_template_update_requires_current_record_before_merging():
 )
 @pytest.mark.parametrize("args", [[], ["info", "--json"], ["balance"]])
 def test_user_requires_account_envelope(response, args):
-    with patch("runpod.rp_cli.user.run_graphql_query", return_value=response):
+    with patch("runpod.cli.user.run_graphql_query", return_value=response):
         result = CliRunner().invoke(user, args)
     assert result.exit_code == 1
     assert "Error: account information is unavailable" in result.output
@@ -259,7 +255,7 @@ def test_user_requires_account_envelope(response, args):
 @pytest.mark.parametrize("key", ["clientBalance", "currentSpendPerHr", "spendLimit"])
 def test_user_rejects_nonnumeric_money(value, key):
     with patch(
-        "runpod.rp_cli.user.run_graphql_query",
+        "runpod.cli.user.run_graphql_query",
         return_value={"data": {"myself": {"id": "user", key: value}}},
     ):
         result = CliRunner().invoke(user, ["balance"])
@@ -274,7 +270,7 @@ def test_user_rejects_nonnumeric_money(value, key):
 )
 @pytest.mark.parametrize("as_json", [False, True])
 def test_datacenter_requires_response_envelope(response, as_json):
-    with patch("runpod.rp_cli.datacenter.run_graphql_query", return_value=response):
+    with patch("runpod.cli.datacenter.run_graphql_query", return_value=response):
         result = CliRunner().invoke(
             datacenter, ["list"] + (["--json"] if as_json else [])
         )

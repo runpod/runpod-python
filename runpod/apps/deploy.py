@@ -32,8 +32,9 @@ from .errors import (
 )
 from .shim import runtime_launcher
 from .source import iter_source_files
-from .spec import ResourceKind
+from .spec import ResourceKind, normalize_gpu
 from .utils.events import emit
+from .volume import GlobalVolume, NetworkVolume
 
 log = logging.getLogger(__name__)
 
@@ -171,7 +172,7 @@ def build_manifest(
                     raise InvalidResourceError(
                         f"task '{spec.name}' env contains reserved runtime field {key!r}"
                     )
-            for path in spec.mounts:
+            for path in spec.mounts or {}:
                 mount_path = PurePosixPath(path)
                 for reserved in (
                     "/root/.runpod",
@@ -193,10 +194,11 @@ def build_manifest(
             entry["imageName"] = image_for_spec(spec, python_version=python_version)
             entry["customImage"] = bool(spec.image)
             for mount, volume in zip(
-                entry.get("mounts", []), spec.mounts.values(), strict=True
+                entry.get("mounts", []), (spec.mounts or {}).values(), strict=True
             ):
+                assert isinstance(volume, (GlobalVolume, NetworkVolume))
                 mount["create"] = volume.create
-                if volume.kind == "network":
+                if isinstance(volume, NetworkVolume):
                     mount["size"] = volume.size
                     if volume.datacenter is not None:
                         mount["datacenter"] = volume.datacenter
@@ -294,8 +296,8 @@ def package_project(
                         or path == output_resolved
                     ):
                         continue
-                    rel = path.relative_to(env_resolved).as_posix()
-                    tar.add(path, arcname=f"{ENV_DIR_NAME}/{rel}", recursive=False)
+                    env_rel = path.relative_to(env_resolved).as_posix()
+                    tar.add(path, arcname=f"{ENV_DIR_NAME}/{env_rel}", recursive=False)
 
         manifest_bytes = json.dumps(_without_env(manifest), indent=2).encode()
         info = tarfile.TarInfo(name="runpod_manifest.json")
@@ -479,7 +481,7 @@ async def reconcile_endpoints(
 
     endpoints: dict[str, str] = {}
     snapshots = {}
-    undo = []
+    undo: list[tuple[str, str, dict[str, Any] | None]] = []
     activation_attempted = False
     creating = False
     action = "prepare deployment"
@@ -500,7 +502,7 @@ async def reconcile_endpoints(
             action = f"prepare '{name}'"
             creating = False
             members = None
-            if needs_gpu_catalog(handle.spec.gpu):
+            if needs_gpu_catalog(normalize_gpu(handle.spec.gpu)):
                 members = await client.gpu_pool_members()
             if name in existing:
                 template_name = existing_templates.get(name)
@@ -854,8 +856,10 @@ async def deploy_app(
     await client.upload_tarball(
         upload["uploadUrl"], str(tar_path), progress=upload_progress
     )
-    build = await client.finalize_artifact_upload(app_id, upload["objectKey"], manifest)
-    definitions = build.get("resourceSpec")
+    remote_build = await client.finalize_artifact_upload(
+        app_id, upload["objectKey"], manifest
+    )
+    definitions = remote_build.get("resourceSpec")
     tasks = {r["name"] for r in manifest["resources"] if r["kind"] == "task"}
     if tasks and (
         not isinstance(definitions, dict)
@@ -869,7 +873,7 @@ async def deploy_app(
         raise RuntimeError(
             "backend did not acknowledge the registered task definitions"
         )
-    log.info("uploaded build %s", build["id"])
+    log.info("uploaded build %s", remote_build["id"])
 
     current = await client.get_environment_by_name(app.name, env_name)
     if (
@@ -894,7 +898,7 @@ async def deploy_app(
         client,
         app,
         environment,
-        build["id"],
+        remote_build["id"],
         python_version,
         resolver=resolver,
         activate_build=True,
@@ -908,7 +912,7 @@ async def deploy_app(
 
     return DeployResult(
         app_name=app.name,
-        build_id=build["id"],
+        build_id=remote_build["id"],
         environment_id=environment["id"],
         resources=[r["name"] for r in manifest["resources"]],
         endpoints=endpoints,

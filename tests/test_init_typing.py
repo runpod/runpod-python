@@ -1,9 +1,8 @@
-"""Type checkers must see the real definitions behind runpod's lazy root names.
+"""type checkers see the real definitions behind runpod's lazy root names.
 
 runpod resolves its public names through a PEP 562 __getattr__, which a type
 checker reads as untyped. The package ships py.typed, so consumers annotating
-with root names (runpod.Endpoint, runpod.AsyncioJob) need explicit imports
-under TYPE_CHECKING that mirror the lazy table.
+with root names (runpod.Endpoint, runpod.AsyncioJob) use the package stub.
 """
 
 import ast
@@ -15,9 +14,9 @@ from mypy import api as mypy_api
 import runpod
 
 INIT_PATH = Path(runpod.__file__)
+STUB_PATH = INIT_PATH.with_suffix(".pyi")
 
-CONSUMER = textwrap.dedent(
-    """
+CONSUMER = textwrap.dedent("""
     import runpod
 
     async def poll(job: runpod.AsyncioJob) -> str:
@@ -28,31 +27,25 @@ CONSUMER = textwrap.dedent(
 
     reveal_type(runpod.Endpoint)
     reveal_type(runpod.create_pod)
-    """
-)
+    """)
 
 
-def _type_checking_imports() -> dict[str, str]:
-    """Map each name imported under `if TYPE_CHECKING:` to its module."""
-    tree = ast.parse(INIT_PATH.read_text())
+def _stub_imports() -> dict[str, str]:
+    """map lazy names to their declared modules in the package stub."""
+    tree = ast.parse(STUB_PATH.read_text())
     imports: dict[str, str] = {}
     for node in tree.body:
-        is_type_checking = (
-            isinstance(node, ast.If)
-            and isinstance(node.test, ast.Name)
-            and node.test.id == "TYPE_CHECKING"
-        )
-        if not is_type_checking:
+        if not isinstance(node, ast.ImportFrom):
             continue
-        for stmt in node.body:
-            assert isinstance(stmt, ast.ImportFrom), ast.dump(stmt)
-            for alias in stmt.names:
-                imports[alias.asname or alias.name] = stmt.module or ""
+        for alias in node.names:
+            name = alias.asname or alias.name
+            if name in runpod._LAZY_ATTRS:
+                imports[name] = node.module or ""
     return imports
 
 
 def _lazy_imports() -> dict[str, str]:
-    """The lazy table as TYPE_CHECKING imports: submodules import from the parent."""
+    """the lazy table as stub imports, with submodules imported from the parent."""
     imports = {}
     for name, module in runpod._LAZY_ATTRS.items():
         if module == f"runpod.{name}":
@@ -62,7 +55,7 @@ def _lazy_imports() -> dict[str, str]:
 
 
 def test_every_lazy_name_has_a_typed_import():
-    assert _type_checking_imports() == _lazy_imports()
+    assert _stub_imports() == _lazy_imports()
 
 
 def test_consumer_sees_root_definitions():

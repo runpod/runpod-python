@@ -9,7 +9,7 @@ from click.testing import CliRunner
 from requests import ConnectionError
 
 from runpod import error
-from runpod.rp_cli.main import cli
+from runpod.cli.main import cli
 from runpod.user_agent import USER_AGENT
 
 TEMPLATE = {
@@ -34,15 +34,13 @@ def invoke(*args, **kwargs):
 
 @pytest.fixture
 def rest():
-    with patch(
-        "runpod.rp_cli.template.run_rest_request", return_value=TEMPLATE
-    ) as mock:
+    with patch("runpod.cli.template.run_rest_request", return_value=TEMPLATE) as mock:
         yield mock
 
 
 @pytest.fixture
 def listing():
-    with patch("runpod.rp_cli.template.list_all", return_value=[TEMPLATE]) as mock:
+    with patch("runpod.cli.template.list_all", return_value=[TEMPLATE]) as mock:
         yield mock
 
 
@@ -145,7 +143,7 @@ def test_get_json_and_human_output(rest):
 
 
 def test_get_picker(rest, listing):
-    with patch("runpod.rp_cli.template.pick", return_value="tpl1") as pick:
+    with patch("runpod.cli.template.pick", return_value="tpl1") as pick:
         result = invoke("get")
     assert result.exit_code == 0, result.output
     pick.assert_called_once_with("template", [("tpl1", "Worker")], "pass TEMPLATE_ID")
@@ -326,7 +324,7 @@ def test_clear_ports_and_commands(rest):
 
 def test_registry_resolves_name(rest):
     with patch(
-        "runpod.rp_cli.options.list_all",
+        "runpod.cli.options.list_all",
         return_value=[{"id": "reg1", "name": "private"}],
     ):
         result = invoke("update", "tpl1", "--registry", "private")
@@ -335,7 +333,7 @@ def test_registry_resolves_name(rest):
 
 
 def test_unknown_registry_does_not_mutate(rest):
-    with patch("runpod.rp_cli.options.list_all", return_value=[]):
+    with patch("runpod.cli.options.list_all", return_value=[]):
         result = invoke("update", "tpl1", "--registry", "missing")
     assert result.exit_code == 1
     assert "Error: unknown registry credential 'missing'" in result.output
@@ -371,7 +369,7 @@ def test_delete_yes(rest):
 
 
 def test_delete_declined(rest):
-    with patch("runpod.rp_cli.output.interactive", return_value=True):
+    with patch("runpod.cli.output.interactive", return_value=True):
         result = invoke("delete", "tpl1", input="n\n")
     assert result.exit_code == 1
     rest.assert_not_called()

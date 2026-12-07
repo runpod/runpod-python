@@ -11,6 +11,7 @@ import asyncio
 import logging
 from collections.abc import Iterable
 
+from ._stock import StockKey as StockKey, StockSource
 from .datacenter import DEFAULT_DATACENTERS, DataCenter, datacenter_id
 from .errors import AppError
 from .gpu import GpuGroup
@@ -20,7 +21,6 @@ log = logging.getLogger(__name__)
 
 # stock signal ranking; unknown/none scores zero
 _STOCK_SCORE = {"HIGH": 3, "MEDIUM": 2, "LOW": 1}
-StockKey = tuple[str, str, int]
 
 
 class PlacementError(AppError):
@@ -143,7 +143,9 @@ class StockMap:
         return self._cpu.get((hw, dc, kind == "cpu-pod"), 0)
 
 
-def candidates(spec, stock: StockMap, *, volume_dc: str | None = None) -> set[str]:
+def candidates(
+    spec, stock: StockSource, *, volume_dc: str | None = None
+) -> set[str]:
     """datacenters where a resource is schedulable.
 
     hardware needs stock in the DC (any of the resource's acceptable
@@ -170,7 +172,7 @@ def candidates(spec, stock: StockMap, *, volume_dc: str | None = None) -> set[st
     return viable | unlisted
 
 
-def _resource_best_score(spec, stock: StockMap, dc: str) -> int:
+def _resource_best_score(spec, stock: StockSource, dc: str) -> int:
     keys = _hardware_keys(spec)
     if not keys:
         return 1
@@ -179,7 +181,7 @@ def _resource_best_score(spec, stock: StockMap, dc: str) -> int:
 
 def solve_placement(
     specs: list,
-    stock: StockMap,
+    stock: StockSource,
     *,
     volume_name: str,
     volume_datacenters: set[str],

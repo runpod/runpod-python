@@ -8,12 +8,15 @@ from typing import Any
 import requests
 from requests.adapters import HTTPAdapter, Retry
 
+from runpod.api.http import SyncHTTPClient
+from runpod.api.routes import Route, endpoint_base_url
 from runpod.endpoint.helpers import (
     API_KEY_NOT_SET_MSG,
     FINAL_STATES,
     UNAUTHORIZED_MSG,
     is_completed,
     raise_for_job_state,
+    raise_for_redirect,
 )
 
 POLL_INTERVAL_SECONDS = 1
@@ -40,13 +43,10 @@ class RunPodClient:
         from runpod import (  # pylint: disable=import-outside-toplevel, cyclic-import
             api_key as global_api_key,
         )
-        from runpod import (
-            endpoint_url_base,
-        )
-        
+
         # Use provided api_key or fall back to global
         self.api_key = api_key or global_api_key
-        
+
         if self.api_key is None:
             raise RuntimeError(API_KEY_NOT_SET_MSG)
 
@@ -62,11 +62,24 @@ class RunPodClient:
             "Authorization": f"Bearer {self.api_key}",
         }
 
-        self.endpoint_url_base = endpoint_url_base
+        self.endpoint_url_base = endpoint_base_url()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+    def close(self):
+        """Close the client's connection pool."""
+        self.rp_session.close()
 
     def _request(
-        self, method: str, endpoint: str, data: dict | None = None, 
-        timeout: int = 10
+        self,
+        method: str,
+        endpoint: str,
+        data: dict | None = None,
+        timeout: float = 10,
     ):
         """
         Make a request to the specified endpoint using the given HTTP method.
@@ -84,22 +97,22 @@ class RunPodClient:
             RuntimeError: If the response returns a 401 Unauthorized status.
             requests.HTTPError: If the response contains an unsuccessful status code.
         """
-        url = f"{self.endpoint_url_base}/{endpoint}"
-        response = self.rp_session.request(
-            method, url, headers=self.headers, json=data, timeout=timeout
-        )
+        client = SyncHTTPClient(self.endpoint_url_base, session=self.rp_session)
+        with client.stream(
+            Route(method, endpoint), headers=self.headers, json=data, timeout=timeout
+        ) as response:
+            raise_for_redirect(response.status_code)
+            if response.status_code == 401:
+                raise RuntimeError(UNAUTHORIZED_MSG)
 
-        if response.status_code == 401:
-            raise RuntimeError(UNAUTHORIZED_MSG)
+            response.raise_for_status()
+            return response.json()
 
-        response.raise_for_status()
-        return response.json()
-
-    def post(self, endpoint: str, data: dict, timeout: int = 10):
+    def post(self, endpoint: str, data: dict | None, timeout: float = 10):
         """Post to the endpoint."""
         return self._request("POST", endpoint, data, timeout)
 
-    def get(self, endpoint: str, timeout: int = 10):
+    def get(self, endpoint: str, timeout: float = 10):
         """Get from the endpoint."""
         return self._request("GET", endpoint, timeout=timeout)
 
@@ -123,15 +136,21 @@ class Job:
         self.job_id = job_id
         self.rp_client = client
 
-        self.job_status = None
-        self.job_output = None
-        self.job_error = None
+        self.job_status: str | None = None
+        self.job_output: object = None
+        self.job_error: str | None = None
 
     def _fetch_job(
         self, source: str = "status", timeout: float = STATUS_REQUEST_TIMEOUT_SECONDS
     ) -> dict[str, Any]:
         """Returns the raw json of the status, raises an exception if invalid"""
-        status_url = f"{self.endpoint_id}/{source}/{self.job_id}"
+        status_url = Route(
+            "GET",
+            "{endpoint_id}/{source}/{job_id}",
+            endpoint_id=self.endpoint_id,
+            source=source,
+            job_id=self.job_id,
+        ).resolved_path
         job_state = self.rp_client.get(endpoint=status_url, timeout=timeout)
 
         if is_completed(job_state["status"]):
@@ -148,7 +167,7 @@ class Job:
 
         return self._fetch_job()["status"]
 
-    def output(self, timeout: int = 0) -> Any:
+    def output(self, timeout: float = 0) -> Any:
         """
         Returns the output of the job request.
 
@@ -183,6 +202,7 @@ class Job:
             # output; fetch it from /status before returning the result
             self._fetch_job()
 
+        assert self.job_status is not None
         raise_for_job_state(self.job_id, self.job_status, self.job_error)
         return self.job_output
 
@@ -220,7 +240,12 @@ class Job:
             timeout: The number of seconds to wait for the server to respond before giving up.
         """
         return self.rp_client.post(
-            f"{self.endpoint_id}/cancel/{self.job_id}", 
+            Route(
+                "POST",
+                "{endpoint_id}/cancel/{job_id}",
+                endpoint_id=self.endpoint_id,
+                job_id=self.job_id,
+            ).resolved_path,
             data=None, 
             timeout=timeout
         )
@@ -249,6 +274,16 @@ class Endpoint:
         self.endpoint_id = endpoint_id
         self.rp_client = RunPodClient(api_key=api_key)
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+    def close(self):
+        """Close the endpoint's connection pool after its jobs finish."""
+        self.rp_client.close()
+
     def run(self, request_input: dict[str, Any]) -> Job:
         """
         Run the endpoint with the given input.
@@ -263,7 +298,7 @@ class Endpoint:
             request_input = {"input": request_input}
 
         job_request = self.rp_client.post(
-            f"{self.endpoint_id}/run", 
+            Route("POST", "{endpoint_id}/run", endpoint_id=self.endpoint_id).resolved_path,
             request_input
         )
         return Job(self.endpoint_id, job_request["id"], self.rp_client)
@@ -288,7 +323,9 @@ class Endpoint:
             request_input = {"input": request_input}
 
         job_request = self.rp_client.post(
-            f"{self.endpoint_id}/runsync", 
+            Route(
+                "POST", "{endpoint_id}/runsync", endpoint_id=self.endpoint_id
+            ).resolved_path,
             request_input, 
             timeout=timeout
         )
@@ -317,7 +354,7 @@ class Endpoint:
             timeout: The number of seconds to wait for the server to respond before giving up.
         """
         return self.rp_client.get(
-            f"{self.endpoint_id}/health", 
+            Route("GET", "{endpoint_id}/health", endpoint_id=self.endpoint_id).resolved_path,
             timeout=timeout
         )
 
@@ -329,7 +366,9 @@ class Endpoint:
             timeout: The number of seconds to wait for the server to respond before giving up.
         """
         return self.rp_client.post(
-            f"{self.endpoint_id}/purge-queue", 
+            Route(
+                "POST", "{endpoint_id}/purge-queue", endpoint_id=self.endpoint_id
+            ).resolved_path,
             data=None, 
             timeout=timeout
         )

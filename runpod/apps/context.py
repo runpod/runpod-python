@@ -46,16 +46,17 @@ def deployed_identity() -> tuple[str, str, str] | None:
         or os.getenv("FLASH_RESOURCE_NAME")
     ):
         return None
-    fields = tuple(
-        os.getenv(key)
-        for key in ("FLASH_APP_NAME", "FLASH_ENVIRONMENT", "FLASH_RESOURCE_NAME")
-    )
+    app = os.getenv("FLASH_APP_NAME")
+    environment = os.getenv("FLASH_ENVIRONMENT")
+    resource = os.getenv("FLASH_RESOURCE_NAME")
+    fields = (app, environment, resource)
     build = os.getenv("RUNPOD_BUILD_ID")
     if any(not value or value != value.strip() for value in (*fields, build)):
         raise RuntimeError(
             "deployed flash requires app, environment, resource and build identity"
         )
-    return fields
+    assert app is not None and environment is not None and resource is not None
+    return app, environment, resource
 
 
 def is_local() -> bool:

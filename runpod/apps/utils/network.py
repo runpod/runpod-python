@@ -3,8 +3,8 @@
 import os
 from typing import Any
 
-import aiohttp
-
+from ...api.http import HTTPClient
+from ...api.routes import Route, endpoint_base_url
 from ...error import NOT_LOGGED_IN
 from ...user_agent import APPS_USER_AGENT
 from .http import raise_for_status
@@ -19,20 +19,21 @@ def runtime_headers() -> dict[str, str] | None:
     pod = os.getenv("RUNPOD_POD_ID")
     if os.getenv("RUNPOD_RUNTIME_KIND") == "task":
         endpoint = None
-    if not endpoint and not pod:
+    source = endpoint or pod
+    if not source:
         raise RuntimeError("production flash runtime source identity is missing")
     key = os.getenv("RUNPOD_AI_API_KEY" if endpoint else "RUNPOD_API_KEY")
     if not key or key != key.strip():
         raise RuntimeError("production flash runtime credential is missing")
-    if (endpoint or pod) != (endpoint or pod).strip():
+    if source != source.strip():
         raise RuntimeError("production flash runtime source identity is malformed")
     return {
         "Authorization": f"Bearer {key}",
-        "X-RunPod-Endpoint-Id" if endpoint else "X-RunPod-Pod-Id": endpoint or pod,
+        "X-RunPod-Endpoint-Id" if endpoint else "X-RunPod-Pod-Id": source,
     }
 
 
-def validate_runtime_target(app_name: str, env_name: str) -> None:
+def validate_runtime_target(app_name: object, env_name: object) -> None:
     from ..context import deployed_identity
 
     identity = deployed_identity()
@@ -54,16 +55,14 @@ def api_key() -> str:
 
 
 def endpoint_url_base() -> str:
-    import runpod
-
-    return runpod.endpoint_url_base.rstrip("/")
+    return endpoint_base_url()
 
 
 async def get_json(url: str, headers: dict[str, str], timeout: float) -> dict[str, Any]:
-    client_timeout = aiohttp.ClientTimeout(total=timeout)
-    async with aiohttp.ClientSession(timeout=client_timeout) as session:
-        async with session.get(
-            url, headers={**headers, "User-Agent": APPS_USER_AGENT}
-        ) as response:
-            await raise_for_status(response)
-            return await response.json()
+    async with HTTPClient(base_url=url).stream(
+        Route("GET", ""),
+        headers={**headers, "User-Agent": APPS_USER_AGENT},
+        timeout=timeout,
+    ) as response:
+        await raise_for_status(response)
+        return await response.json()

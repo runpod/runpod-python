@@ -16,8 +16,10 @@ from ..version import __version__ as runpod_version
 from . import worker
 from .modules.rp_fitness import register_fitness_check
 from .modules.rp_logger import RunPodLogger
-from .modules.rp_prestart import has_prestart_hooks as _has_prestart_hooks
-from .modules.rp_prestart import register_prestart_hook
+from .modules.rp_prestart import (
+    has_prestart_hooks as _has_prestart_hooks,
+    register_prestart_hook,
+)
 from .modules.rp_progress import progress_update
 from .utils.rp_volume_cache import VolumeCache
 

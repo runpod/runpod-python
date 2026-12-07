@@ -13,8 +13,10 @@ from runpod.apps.api import AppsApiClient
 from runpod.apps.app import _clear_registry
 from runpod.apps.deploy import reconcile_endpoints
 from runpod.apps.dev import DevSession
-from runpod.apps.gpu import live_pool_members as _real_live_pool_members
-from runpod.apps.gpu import live_pool_members_async as _real_live_pool_members_async
+from runpod.apps.gpu import (
+    live_pool_members as _real_live_pool_members,
+    live_pool_members_async as _real_live_pool_members_async,
+)
 from runpod.user_agent import APPS_USER_AGENT
 
 MIG = "NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 1g.24gb"

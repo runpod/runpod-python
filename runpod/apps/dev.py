@@ -17,10 +17,17 @@ from .errors import AppError
 from .gpu import needs_gpu_catalog
 from .handles import ApiHandle, FunctionHandle
 from .shim import runtime_launcher
-from .spec import ResourceKind, ResourceSpec
+from .spec import (
+    ResourceKind,
+    ResourceSpec,
+    normalize_cpu,
+    normalize_gpu,
+    normalize_workers,
+)
 from .targets import LiveTarget
 from .utils.events import emit
 from .utils.names import dev_endpoint_name
+from .volume import VolumeResolver
 
 log = logging.getLogger(__name__)
 
@@ -124,6 +131,7 @@ def _endpoint_input(
     """
 
     spec.validate()
+    workers = normalize_workers(spec.workers)
     resource_env = _render_env(spec.env)
     resource_env["RUNPOD_DEV_RESOURCE"] = spec.name
     if spec.kind is ResourceKind.API:
@@ -132,8 +140,8 @@ def _endpoint_input(
 
     payload: dict = {
         "name": dev_endpoint_name(app.name, spec.name),
-        "workersMin": spec.workers[0],
-        "workersMax": spec.workers[1],
+        "workersMin": workers[0],
+        "workersMax": workers[1],
         "idleTimeout": spec.idle_timeout,
         "scalerType": spec.effective_scaler_type,
         "scalerValue": spec.scaler_value,
@@ -190,11 +198,13 @@ def _endpoint_input(
     if spec.is_cpu:
         payload["instanceIds"] = spec.cpu
         if not spec.datacenter:
-            payload["locations"] = _cpu_locations(spec.cpu or [])
+            payload["locations"] = _cpu_locations(normalize_cpu(spec.cpu) or [])
     else:
         from .gpu import gpu_ids_value
 
-        payload["gpuIds"] = gpu_ids_value(spec.gpu, pool_members=pool_members)
+        payload["gpuIds"] = gpu_ids_value(
+            normalize_gpu(spec.gpu), pool_members=pool_members
+        )
         payload["gpuCount"] = spec.gpu_count
         payload["minCudaVersion"] = spec.effective_min_cuda_version
     return payload
@@ -228,7 +238,7 @@ class DevSession:
         # endpoint name -> comparable payload, for refresh diffing
         self._payloads: dict[str, dict] = {}
         # volumes resolve once per session (placement is stable)
-        self._volume_resolver = None
+        self._volume_resolver: VolumeResolver | None = None
         # template names are unique per owner, and a deleted endpoint keeps
         # its template for a while, so a fixed name collides when the same
         # app starts again soon after. endpoint names stay fixed for adoption.
@@ -245,7 +255,7 @@ class DevSession:
         """resolve the resource's volumes and registry auth onto a
         dev endpoint payload."""
         from .registry import resolve_registry_auth
-        from .volume import VolumeResolver, attach_endpoint_volumes
+        from .volume import attach_endpoint_volumes
 
         if spec.registry_auth:
             auth_id = await resolve_registry_auth(spec.registry_auth, api=self.api)
@@ -283,8 +293,6 @@ class DevSession:
             for name in secret_names(handle.spec.env)
         ]
         await validate_secrets(referenced, api=self.api)
-        from .volume import VolumeResolver
-
         self._volume_resolver = VolumeResolver(self.api, events=self.events)
         await self._volume_resolver.preflight(
             [handle.spec for app in self.apps for handle in app.resources.values()]
@@ -304,7 +312,7 @@ class DevSession:
                     self._resource_names[name] = spec.name
                 spec.validate()
                 members = None
-                if needs_gpu_catalog(spec.gpu):
+                if needs_gpu_catalog(normalize_gpu(spec.gpu)):
                     members = await self.api.gpu_pool_members()
                 payload = _endpoint_input(
                     app,
@@ -315,7 +323,9 @@ class DevSession:
                 )
                 await self._attach_volumes(payload, spec, app)
 
-                hardware = ",".join(spec.cpu or spec.gpu or ["any"])
+                hardware = ",".join(
+                    normalize_cpu(spec.cpu) or normalize_gpu(spec.gpu) or ["any"]
+                )
                 if found:
                     # adopt: reconcile the leftover endpoint to the
                     # current spec instead of creating a duplicate
@@ -351,8 +361,6 @@ class DevSession:
         property, so the platform recreates all workers and subsequent
         requests execute in fresh processes. added resources are
         provisioned, removed ones deleted."""
-
-        from .volume import VolumeResolver
 
         if self._volume_resolver is None:
             self._volume_resolver = VolumeResolver(self.api, events=self.events)
@@ -431,7 +439,9 @@ class DevSession:
             )
 
             spec = handle.spec
-            hardware = ",".join(spec.cpu or spec.gpu or ["any"])
+            hardware = ",".join(
+                normalize_cpu(spec.cpu) or normalize_gpu(spec.gpu) or ["any"]
+            )
 
             if previous is None:
                 self._emit("resource_added", spec.name, spec.kind.value, hardware)
