@@ -14,7 +14,6 @@ and reopen connections under modest concurrency.
 import os
 import threading
 from http.cookiejar import DefaultCookiePolicy
-from typing import Optional
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -22,7 +21,7 @@ from requests.adapters import HTTPAdapter
 POOL_MAXSIZE = 64
 
 _lock = threading.Lock()
-_session: Optional[requests.Session] = None
+_session: requests.Session | None = None
 
 
 def shared_requests_session() -> requests.Session:

@@ -43,7 +43,8 @@ import atexit
 import os
 import threading
 import weakref
-from typing import TYPE_CHECKING, AsyncIterator, List
+from collections.abc import AsyncIterator
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import aiohttp
@@ -60,12 +61,12 @@ class _LoopSession:
 
 
 _lock = threading.Lock()
-_sessions: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopSession]" = (
+_sessions: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopSession] = (
     weakref.WeakKeyDictionary()
 )
 # Parent-owned sessions inherited through fork. Kept referenced so garbage
 # collection in the child never closes sockets the parent still uses.
-_inherited: List[_LoopSession] = []
+_inherited: list[_LoopSession] = []
 
 
 async def _close_on_loop_shutdown(
