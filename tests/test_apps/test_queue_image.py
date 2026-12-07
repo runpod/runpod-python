@@ -1,8 +1,9 @@
-"""worker image resources: an existing worker image runs its own handler.
+"""queue stubs with image=: an app runs a prebuilt worker image.
 
-app.worker_image deploys a prebuilt worker image as a queue endpoint
-without a decorated function. the image's own start command (or the one
-given in args) runs; jobs carry plain input the image's handler reads.
+Queue(app=<App>, name=..., image=...) declares a queue endpoint on that
+app without a decorated function. the image's own start command (or the
+one given in args) runs; jobs carry plain input the image's handler reads.
+without image= a Queue stays a client for a resource deployed elsewhere.
 """
 
 from pathlib import Path
@@ -10,13 +11,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from runpod.apps import App
+from runpod.apps import App, Queue
 from runpod.apps.app import _clear_registry
 from runpod.apps.deploy import _deployed_endpoint_input, build_manifest
 from runpod.apps.dev import DevSession, _endpoint_input
+from runpod.apps.discovery_state import DISCOVERY_ENV, DiscoveryInvocationError
 from runpod.apps.errors import InvalidResourceError
 from runpod.apps.spec import ResourceKind, ResourceSpec
-from runpod.apps.targets import LiveTarget
+from runpod.apps.targets import LiveTarget, SentinelTarget
+from runpod.apps.utils.names import dev_endpoint_name
 
 IMAGE = "runpod/mock-worker:latest"
 START_COMMAND = "python3 -u /handler.py --generator"
@@ -53,7 +56,7 @@ class TestRegistration:
     def test_registers_queue_resource_for_the_image(self):
         app = App("e2e")
 
-        worker = app.worker_image(name="mock", image=IMAGE, gpu="ADA_24")
+        worker = Queue(app=app, name="mock", image=IMAGE, gpu="ADA_24")
 
         assert app.resources["mock"] is worker
         assert worker.spec.kind is ResourceKind.QUEUE
@@ -64,26 +67,74 @@ class TestRegistration:
     def test_keeps_start_command(self):
         app = App("e2e")
 
-        worker = app.worker_image(name="mock", image=IMAGE, args=START_COMMAND)
+        worker = Queue(app=app, name="mock", image=IMAGE, args=START_COMMAND)
 
         assert worker.spec.docker_args == START_COMMAND
 
     def test_passes_scaling_settings_through(self):
         app = App("e2e")
 
-        worker = app.worker_image(
-            name="mock", image=IMAGE, workers=(0, 3), idle_timeout=5
+        worker = Queue(
+            app=app, name="mock", image=IMAGE, workers=(0, 3), idle_timeout=5
         )
 
         assert worker.spec.workers == (0, 3)
         assert worker.spec.idle_timeout == 5
 
-    @pytest.mark.parametrize("image", [None, "", "   "])
-    def test_requires_an_image(self, image):
+    def test_takes_the_environment_from_the_app(self):
+        app = App("e2e", env="staging")
+
+        worker = Queue(app=app, name="mock", image=IMAGE)
+
+        assert worker.app_name == "e2e"
+        assert worker.env == "staging"
+
+    def test_env_sets_container_variables(self):
+        app = App("e2e")
+
+        worker = Queue(app=app, name="mock", image=IMAGE, env={"MODE": "fast"})
+
+        assert worker.spec.env == {"MODE": "fast"}
+
+    def test_rejects_an_environment_name(self):
+        app = App("e2e")
+
+        with pytest.raises(InvalidResourceError, match="App"):
+            Queue(app=app, name="mock", image=IMAGE, env="staging")
+
+    @pytest.mark.parametrize("image", ["", "   "])
+    def test_requires_a_non_empty_image(self, image):
         app = App("e2e")
 
         with pytest.raises(InvalidResourceError, match="image"):
-            app.worker_image(name="mock", image=image)
+            Queue(app=app, name="mock", image=image)
+
+    def test_image_needs_an_app_object(self):
+        with pytest.raises(InvalidResourceError, match="App"):
+            Queue(app="e2e", name="mock", image=IMAGE)
+
+    def test_image_needs_a_name(self):
+        app = App("e2e")
+
+        with pytest.raises(InvalidResourceError, match="name"):
+            Queue(app=app, id="ep-1", image=IMAGE)
+
+    def test_resource_settings_need_an_image(self):
+        with pytest.raises(InvalidResourceError, match="image="):
+            Queue(app="other-app", name="mock", gpu="ADA_24")
+
+    def test_app_object_needs_an_image(self):
+        app = App("e2e")
+
+        with pytest.raises(InvalidResourceError, match="image="):
+            Queue(app=app, name="mock")
+
+    def test_duplicate_name_is_rejected(self):
+        app = App("e2e")
+        Queue(app=app, name="mock", image=IMAGE)
+
+        with pytest.raises(InvalidResourceError, match="duplicate"):
+            Queue(app=app, name="mock", image=IMAGE)
 
     def test_start_command_needs_an_image_only_resource(self):
         with pytest.raises(InvalidResourceError, match="args"):
@@ -98,10 +149,31 @@ class TestRegistration:
             )
 
 
+class TestPlainStub:
+    """without image= a Queue still reaches a resource deployed elsewhere."""
+
+    def test_is_not_registered_anywhere(self):
+        app = App("e2e")
+
+        Queue(app="e2e", name="mock")
+
+        assert app.resources == {}
+
+    def test_resolves_through_the_sentinel(self):
+        stub = Queue(app="other-app", name="transcribe", env="prod")
+
+        target = stub._target()
+
+        assert isinstance(target, SentinelTarget)
+
+    def test_has_no_resource_spec(self):
+        assert not hasattr(Queue(app="other-app", name="transcribe"), "spec")
+
+
 class TestDeployPayload:
     def test_runs_the_start_command_instead_of_the_runtime(self):
         app = App("e2e")
-        worker = app.worker_image(name="mock", image=IMAGE, args=START_COMMAND)
+        worker = Queue(app=app, name="mock", image=IMAGE, args=START_COMMAND)
 
         payload = _deployed_endpoint_input(app, worker.spec, "env-1", "b-1", "3.12")
 
@@ -111,7 +183,7 @@ class TestDeployPayload:
 
     def test_without_args_keeps_the_image_command(self):
         app = App("e2e")
-        worker = app.worker_image(name="mock", image=IMAGE)
+        worker = Queue(app=app, name="mock", image=IMAGE)
 
         payload = _deployed_endpoint_input(app, worker.spec, "env-1", "b-1", "3.12")
 
@@ -119,7 +191,7 @@ class TestDeployPayload:
 
     def test_carries_user_env(self):
         app = App("e2e")
-        worker = app.worker_image(name="mock", image=IMAGE, env={"MODE": "fast"})
+        worker = Queue(app=app, name="mock", image=IMAGE, env={"MODE": "fast"})
 
         payload = _deployed_endpoint_input(app, worker.spec, "env-1", "b-1", "3.12")
 
@@ -127,7 +199,7 @@ class TestDeployPayload:
 
     def test_manifest_marks_the_resource_image_only(self, tmp_path: Path):
         app = App("e2e")
-        app.worker_image(name="mock", image=IMAGE, args=START_COMMAND)
+        Queue(app=app, name="mock", image=IMAGE, args=START_COMMAND)
 
         manifest = build_manifest(app, tmp_path)
 
@@ -140,7 +212,7 @@ class TestDeployPayload:
 class TestDevPayload:
     def test_runs_the_start_command_instead_of_the_runtime(self):
         app = App("e2e")
-        worker = app.worker_image(name="mock", image=IMAGE, args=START_COMMAND)
+        worker = Queue(app=app, name="mock", image=IMAGE, args=START_COMMAND)
 
         payload = _endpoint_input(app, worker.spec)
 
@@ -151,7 +223,7 @@ class TestDevPayload:
     def test_does_not_hand_the_account_key_to_the_image(self, monkeypatch):
         monkeypatch.setenv("RUNPOD_API_KEY", "secret-key")
         app = App("e2e")
-        worker = app.worker_image(name="mock", image=IMAGE)
+        worker = Queue(app=app, name="mock", image=IMAGE)
 
         payload = _endpoint_input(app, worker.spec)
 
@@ -159,7 +231,7 @@ class TestDevPayload:
 
     async def test_session_registers_a_raw_target(self):
         app = App("e2e")
-        app.worker_image(name="mock", image=IMAGE)
+        Queue(app=app, name="mock", image=IMAGE)
         api = AsyncMock()
         api.list_my_endpoints.return_value = []
         api.save_endpoint.return_value = {"id": "ep-new"}
@@ -178,11 +250,61 @@ class TestRawLiveTarget:
 
         assert target.unwrap({"status": "COMPLETED", "output": output}) == output
 
+    def test_keeps_a_single_item_list(self):
+        target = LiveTarget("ep-1", "mock", raw=True)
+        output = [{"value": 3}]
+
+        assert target.unwrap({"status": "COMPLETED", "output": output}) == output
+
+    async def test_streams_worker_chunks_unchanged(self):
+        target = LiveTarget("ep-1", "mock", raw=True)
+        chunks = [{"success": True, "value": 3}, {"value": 4}]
+
+        async def stream(job_id, *, timeout):
+            for chunk in chunks:
+                yield chunk
+
+        target._client.stream = stream
+
+        assert [c async for c in target.stream_job("job-1", timeout=5)] == chunks
+
+
+class TestDevSibling:
+    """a decorated dev worker reaches an image queue sibling by name."""
+
+    async def _sibling_target(self, monkeypatch, app, spec):
+        api = AsyncMock()
+        api.list_my_endpoints.return_value = [
+            {"id": "ep-sib", "name": dev_endpoint_name(app.name, spec.name)}
+        ]
+        monkeypatch.setattr("runpod.apps.api.AppsApiClient", lambda: api)
+        return await app._resolve_dev_sibling(spec)
+
+    async def test_image_sibling_is_raw(self, monkeypatch):
+        app = App("e2e")
+        worker = Queue(app=app, name="mock", image=IMAGE)
+
+        target = await self._sibling_target(monkeypatch, app, worker.spec)
+
+        assert target.endpoint_id == "ep-sib"
+        assert target.raw is True
+
+    async def test_function_sibling_decodes_envelopes(self, monkeypatch):
+        app = App("e2e")
+
+        @app.queue(name="fn", cpu="cpu3c-1-2")
+        def fn():
+            pass
+
+        target = await self._sibling_target(monkeypatch, app, fn.spec)
+
+        assert target.raw is False
+
 
 class TestInvocation:
     async def test_remote_sends_plain_input(self, monkeypatch):
         app = App("e2e")
-        worker = app.worker_image(name="mock", image=IMAGE)
+        worker = Queue(app=app, name="mock", image=IMAGE)
         target = FakeTarget(output={"echo": "hi"})
         monkeypatch.setattr(app, "_resolve", AsyncMock(return_value=target))
 
@@ -193,7 +315,7 @@ class TestInvocation:
 
     async def test_spawn_returns_a_job(self, monkeypatch):
         app = App("e2e")
-        worker = app.worker_image(name="mock", image=IMAGE)
+        worker = Queue(app=app, name="mock", image=IMAGE)
         target = FakeTarget()
         monkeypatch.setattr(app, "_resolve", AsyncMock(return_value=target))
 
@@ -204,7 +326,7 @@ class TestInvocation:
 
     async def test_options_ride_with_the_job(self, monkeypatch):
         app = App("e2e")
-        worker = app.worker_image(name="mock", image=IMAGE)
+        worker = Queue(app=app, name="mock", image=IMAGE)
         target = FakeTarget()
         monkeypatch.setattr(app, "_resolve", AsyncMock(return_value=target))
 
@@ -214,9 +336,18 @@ class TestInvocation:
             {"input": {"prompt": "hi"}, "policy": {"executionTimeout": 30}}
         ]
 
+    def test_options_do_not_register_another_resource(self):
+        app = App("e2e")
+        worker = Queue(app=app, name="mock", image=IMAGE)
+
+        clone = worker.with_options(execution_timeout=30)
+
+        assert app.resources == {"mock": worker}
+        assert clone.spec is worker.spec
+
     async def test_resolves_through_the_app(self, monkeypatch):
         app = App("e2e")
-        worker = app.worker_image(name="mock", image=IMAGE)
+        worker = Queue(app=app, name="mock", image=IMAGE)
         resolve = AsyncMock(return_value=FakeTarget())
         monkeypatch.setattr(app, "_resolve", resolve)
 
@@ -224,9 +355,17 @@ class TestInvocation:
 
         resolve.assert_awaited_once_with(worker.spec)
 
+    async def test_refuses_calls_during_a_discovery_scan(self, monkeypatch):
+        app = App("e2e")
+        worker = Queue(app=app, name="mock", image=IMAGE)
+        monkeypatch.setenv(DISCOVERY_ENV, "scan")
+
+        with pytest.raises(DiscoveryInvocationError):
+            await worker.remote.aio(prompt="hi")
+
     def test_remote_blocks_for_the_result_outside_async(self, monkeypatch):
         app = App("e2e")
-        worker = app.worker_image(name="mock", image=IMAGE)
+        worker = Queue(app=app, name="mock", image=IMAGE)
         target = FakeTarget(output="hello")
         monkeypatch.setattr(app, "_resolve", AsyncMock(return_value=target))
 

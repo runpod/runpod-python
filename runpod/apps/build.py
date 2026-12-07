@@ -239,10 +239,20 @@ def _pyproject_requirements(
     return requirements
 
 
+def _artifact_resources(app) -> list:
+    """resources whose workers load the shared artifact.
+
+    image queues run a prebuilt worker image's own handler and never load
+    the artifact, so they take no part in what it vendors or excludes.
+    """
+    return [h for h in app.resources.values() if not h.spec.image_only]
+
+
 def collect_requirements(project_root: Path, app) -> list[str]:
     """collect constraints and reject incompatible unconditional version pins."""
-    gpu_only = bool(app.resources) and all(
-        handle.spec.gpu and not handle.spec.image for handle in app.resources.values()
+    resources = _artifact_resources(app)
+    gpu_only = bool(resources) and all(
+        handle.spec.gpu and not handle.spec.image for handle in resources
     )
     requirements = [
         (req, "requirements.txt") for req in _requirements_txt(project_root)
@@ -908,7 +918,7 @@ def build_environment(
     # limit. it would still shadow the gpu image's torch, so an app with
     # any builtin gpu resource excludes them app-wide (the artifact is
     # shared), as runpod-flash did
-    resources = list(app.resources.values())
+    resources = _artifact_resources(app)
     auto_exclude = not any(h.spec.image for h in resources) and any(
         h.spec.gpu for h in resources
     )

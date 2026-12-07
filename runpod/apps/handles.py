@@ -40,7 +40,6 @@ from .invoker import Invoker, StreamInvoker, close_iterator
 from .job import Job
 from .markers import INIT_ATTR, is_init, route_of
 from .spec import ResourceKind, ResourceSpec, RouteSpec
-from .stubs import Queue
 
 if TYPE_CHECKING:
     from .app import App
@@ -469,30 +468,3 @@ class ApiHandle:
             f"app={self._app.name!r}>"
         )
 
-
-class WorkerImageHandle(Queue):
-    """handle for a prebuilt worker image deployed as a queue endpoint.
-
-    the image runs its own handler, so calls send plain job input the
-    way the queue client does, and resolve through the owning app so the
-    same handle reaches a dev session or a deployed environment.
-    """
-
-    def __init__(self, app: "App", spec: ResourceSpec):
-        super().__init__(app=app.name, name=spec.name, env=app.env)
-        self._app = app
-        self.spec = spec
-
-    def _clone(self) -> "WorkerImageHandle":
-        return WorkerImageHandle(self._app, self.spec)
-
-    async def _resolve_target(self):
-        if in_discovery():
-            raise DiscoveryInvocationError(self.spec.name)
-        return await self._app._resolve(self.spec)
-
-    def __repr__(self) -> str:
-        return (
-            f"<WorkerImageHandle {self._app.name}/{self.spec.name} "
-            f"image={self.spec.image!r}>"
-        )

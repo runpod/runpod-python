@@ -23,16 +23,18 @@ from typing import Any
 from .context import Context, current_context
 from .errors import EndpointNotFound, InvalidResourceError
 from .gpu import GpuLike
-from .handles import ApiHandle, FunctionHandle, WorkerImageHandle
+from .handles import ApiHandle, FunctionHandle
 from .spec import (
     DEFAULT_SCALER_VALUE,
     ResourceKind,
     ResourceSpec,
 )
+from .stubs import Queue
 from .targets import InvocationTarget, PodTarget, SentinelTarget
 from .volume import Volume
 
-Handle = FunctionHandle | ApiHandle | WorkerImageHandle
+# image queues register themselves: Queue(app=app, image=...)
+Handle = FunctionHandle | ApiHandle | Queue
 
 DEFAULT_ENV = "default"
 
@@ -142,72 +144,6 @@ class App:
             return handle
 
         return decorator
-
-    def worker_image(
-        self,
-        *,
-        name: str,
-        image: str,
-        args: str | None = None,
-        gpu: GpuLike | list[GpuLike] | None = None,
-        cpu: str | list[str] | None = None,
-        gpu_count: int = 1,
-        workers: int | tuple[int, int] | None = None,
-        idle_timeout: int = 60,
-        mounts: Mapping[str, Volume] | None = None,
-        env: dict[str, Any] | None = None,
-        datacenter: str | list[str] | None = None,
-        registry_auth: str | None = None,
-        max_concurrency: int = 1,
-        execution_timeout_ms: int = 0,
-        flashboot: bool = True,
-        scaler_type: str | None = None,
-        scaler_value: int = DEFAULT_SCALER_VALUE,
-        min_cuda_version: str | None = None,
-        container_disk_gb: int | None = None,
-    ) -> WorkerImageHandle:
-        """declare a queue endpoint that runs a prebuilt worker image.
-
-        the image's own handler serves jobs; nothing from this project
-        runs on the worker. args replaces the image's start command
-        (the container's docker args); omit it to keep the image's own.
-
-            mock = app.worker_image(
-                name="mock-worker",
-                image="runpod/mock-worker:latest",
-                args="python3 -u /handler.py --generator",
-                gpu="ADA_24",
-            )
-            mock.remote(mock_return="hello")
-
-        calls send their keyword arguments as the job input.
-        """
-        spec = ResourceSpec(
-            kind=ResourceKind.QUEUE,
-            name=name,
-            gpu=gpu,
-            cpu=cpu,
-            gpu_count=gpu_count,
-            workers=workers,
-            idle_timeout=idle_timeout,
-            mounts=mounts,
-            env=env,
-            datacenter=datacenter,
-            image=image,
-            registry_auth=registry_auth,
-            max_concurrency=max_concurrency,
-            execution_timeout_ms=execution_timeout_ms,
-            flashboot=flashboot,
-            scaler_type=scaler_type,
-            scaler_value=scaler_value,
-            min_cuda_version=min_cuda_version,
-            container_disk_gb=container_disk_gb,
-            image_only=True,
-            docker_args=args,
-        )
-        handle = WorkerImageHandle(self, spec)
-        self._register(spec.name, handle)
-        return handle
 
     def task(
         self,
@@ -398,7 +334,9 @@ class App:
         endpoints = await AppsApiClient().list_my_endpoints()
         for endpoint in endpoints:
             if endpoint["name"] == wanted:
-                target = LiveTarget(endpoint["id"], spec.name)
+                # image queues run their own handler, so their output is
+                # returned as the worker produced it
+                target = LiveTarget(endpoint["id"], spec.name, raw=spec.image_only)
                 self._dev_targets[spec.name] = target
                 return target
         raise EndpointNotFound(self.name, spec.name)

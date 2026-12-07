@@ -776,6 +776,8 @@ class LiveTarget(InvocationTarget):
 
     def _unwrap_response(self, output: Any) -> Any:
         require_json_value(output, "queue results must be JSON-serializable")
+        if self.raw:
+            return output
         if isinstance(output, dict) and "success" in output:
             from .serialization import unwrap_function_response
 
