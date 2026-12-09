@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import concurrent.futures
 import os
 import threading
 import weakref
@@ -148,19 +149,22 @@ def _close_remaining_sessions() -> None:
     """atexit: close sessions whose loop is still running in another thread.
 
     Sessions of loops already closed by hand are marked closed here too, since
-    no later get_session call will drop them.
+    no later get_session call will drop them. Every close is submitted before
+    any is awaited, so blocked loops share one timeout instead of adding up.
     """
     with _lock:
         _drop_closed_loops()
         entries = list(_sessions.items())
-    for loop, entry in entries:
-        if not loop.is_running() or entry.session.closed:
-            continue
-        future = asyncio.run_coroutine_threadsafe(entry.session.close(), loop)
-        try:
-            future.result(timeout=ATEXIT_CLOSE_TIMEOUT_SECONDS)
-        except Exception:  # pylint: disable=broad-except
-            future.cancel()
+    futures = [
+        asyncio.run_coroutine_threadsafe(entry.session.close(), loop)
+        for loop, entry in entries
+        if loop.is_running() and not entry.session.closed
+    ]
+    if not futures:
+        return
+    _, pending = concurrent.futures.wait(futures, timeout=ATEXIT_CLOSE_TIMEOUT_SECONDS)
+    for future in pending:
+        future.cancel()
 
 
 def _forget_sessions_in_child() -> None:

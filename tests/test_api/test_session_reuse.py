@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -14,7 +15,7 @@ import aiohttp
 import pytest
 
 import runpod
-from runpod.api._session import _discard_session_in_child, shared_requests_session
+from runpod.api._session import shared_requests_session
 from runpod.api.graphql import run_graphql_query, run_graphql_query_async
 from runpod.api.rest import run_rest_request, run_rest_request_async
 
@@ -165,12 +166,28 @@ def test_session_is_shared_across_threads(api_server):
     assert len({id(session) for session in sessions}) == 1
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 def test_forked_child_discards_the_parents_session():
-    parent = shared_requests_session()
+    """the fork hook, not a direct call, must give the child its own session."""
+    script = textwrap.dedent(
+        """
+        import os
+        from runpod.api._session import shared_requests_session
 
-    _discard_session_in_child()
+        parent = shared_requests_session()
+        pid = os.fork()
+        if pid == 0:
+            os._exit(0 if shared_requests_session() is not parent else 1)
 
-    assert shared_requests_session() is not parent
+        _, status = os.waitpid(pid, 0)
+        print(os.waitstatus_to_exitcode(status))
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "0", result.stderr
 
 
 def test_async_sessions_close_with_their_loop_without_warnings(api_server):

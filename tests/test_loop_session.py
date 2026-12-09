@@ -7,6 +7,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import time
 import warnings
 import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -255,3 +256,39 @@ def test_last_loop_closed_by_hand_does_not_log_unclosed_session_at_exit():
     )
     assert result.returncode == 0, result.stderr
     assert "Unclosed" not in result.stderr
+
+
+def _start_loop_thread():
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    asyncio.run_coroutine_threadsafe(loop_session.get_session(), loop).result(timeout=5)
+    return loop, thread
+
+
+def test_exit_hook_closes_blocked_loops_concurrently(monkeypatch):
+    """each blocked loop must not add its own full timeout to interpreter exit."""
+    timeout = 0.5
+    blocked_loops = 3
+    monkeypatch.setattr(loop_session, "ATEXIT_CLOSE_TIMEOUT_SECONDS", timeout)
+    release = threading.Event()
+    started = [_start_loop_thread() for _ in range(blocked_loops)]
+    for loop, _ in started:
+        loop.call_soon_threadsafe(release.wait)
+
+    try:
+        begin = time.monotonic()
+        loop_session._close_remaining_sessions()  # pylint: disable=protected-access
+        elapsed = time.monotonic() - begin
+    finally:
+        release.set()
+        for loop, thread in started:
+            session = asyncio.run_coroutine_threadsafe(
+                loop_session.get_session(), loop
+            ).result(timeout=5)
+            asyncio.run_coroutine_threadsafe(session.close(), loop).result(timeout=5)
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(timeout=5)
+            loop.close()
+
+    assert elapsed < timeout * 2
