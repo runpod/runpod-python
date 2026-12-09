@@ -379,6 +379,7 @@ class TestFastAPI(unittest.TestCase):
 # Packages that only the fastapi[all] / uvicorn[standard] extras install.
 EXTRAS_ONLY_MODULES = (
     "fastapi_cli",
+    "httpx",
     "uvloop",
     "httptools",
     "websockets",
@@ -394,29 +395,6 @@ EXTRAS_ONLY_MODULES = (
 )
 
 
-def test_worker_api_serves_without_fastapi_extras():
-    """The local API server needs only plain fastapi and uvicorn."""
-    import subprocess
-    import sys
-
-    blocked = ", ".join(repr(name) for name in EXTRAS_ONLY_MODULES)
-    script = (
-        "import sys\n"
-        f"for name in ({blocked},): sys.modules[name] = None\n"
-        "import asyncio, uvicorn\n"
-        "from runpod.serverless.modules.rp_fastapi import WorkerAPI\n"
-        "api = WorkerAPI({'handler': lambda job: job['input']})\n"
-        "config = uvicorn.Config(api.rp_app, host='127.0.0.1', port=0)\n"
-        "config.load()\n"
-        "print(config.loop, config.http_protocol_class.__name__)\n"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", script], capture_output=True, text=True, check=False
-    )
-    assert result.returncode == 0, result.stderr
-    assert "H11Protocol" in result.stdout
-
-
 # Hard bounds for the live-server smoke test, in seconds.
 SMOKE_STEP_TIMEOUT = 10
 SMOKE_PROCESS_TIMEOUT = 60
@@ -426,7 +404,8 @@ def test_worker_api_serves_runsync_without_fastapi_extras():
     """A real Uvicorn server runs the lifespan and answers /runsync on localhost.
 
     The server runs in a child process with the extras-only modules blocked,
-    listens on an ephemeral 127.0.0.1 port, and shuts down after one request.
+    so it needs only plain fastapi and uvicorn and serves HTTP with h11. It
+    listens on an ephemeral 127.0.0.1 port and shuts down after one request.
     Every wait is bounded so a hang fails the test instead of stalling CI.
     """
     import json
@@ -459,7 +438,9 @@ def test_worker_api_serves_runsync_without_fastapi_extras():
         "    body = json.dumps({'input': {'x': 1}})\n"
         "    conn.request('POST', '/runsync', body, {'Content-Type': 'application/json'})\n"
         "    resp = conn.getresponse()\n"
-        "    print(json.dumps({'status': resp.status, 'body': json.loads(resp.read())}))\n"
+        "    protocol = config.http_protocol_class.__name__\n"
+        "    payload = {'status': resp.status, 'body': json.loads(resp.read())}\n"
+        "    print(json.dumps({**payload, 'protocol': protocol}))\n"
         "    conn.close()\n"
         "finally:\n"
         "    server.should_exit = True\n"
@@ -477,6 +458,7 @@ def test_worker_api_serves_runsync_without_fastapi_extras():
     )
     assert result.returncode == 0, result.stderr
     response = json.loads(result.stdout.strip().splitlines()[-1])
+    assert response["protocol"] == "H11Protocol"
     assert response["status"] == 200
     assert response["body"]["status"] == "COMPLETED"
     assert response["body"]["output"] == {"echo": {"x": 1}}
