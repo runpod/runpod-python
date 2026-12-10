@@ -111,12 +111,7 @@ def run_rest_request(
 
     ``timeout`` applies to each HTTP attempt. ``max_rate_limit_wait`` bounds
     cumulative quota sleeps in seconds; ``max_retries`` counts 429 retries.
-    Network failures and other HTTP errors are not retried here, but aiohttp
-    itself resends a GET, HEAD or OPTIONS once when a reused pooled connection
-    turns out to be dropped. That transport replay happens inside one attempt
-    and is not counted by ``max_retries``, so the server can see the request
-    twice even with ``max_retries=0``. PUT and DELETE run with replay disabled;
-    aiohttp never replays POST or PATCH.
+    Network failures and other HTTP errors are not retried.
     """
     _validate_retry_options(max_retries, max_rate_limit_wait)
     key = _resolve_api_key(api_key)
@@ -188,11 +183,11 @@ async def run_rest_request_async(
     ``timeout`` applies to each HTTP attempt. ``max_rate_limit_wait`` bounds
     cumulative quota sleeps in seconds; ``max_retries`` counts 429 retries.
     Network failures and other HTTP errors are not retried here, but aiohttp
-    itself resends a GET, HEAD or OPTIONS once when a reused pooled connection
-    turns out to be dropped. That transport replay happens inside one attempt
-    and is not counted by ``max_retries``, so the server can see the request
-    twice even with ``max_retries=0``. PUT and DELETE run with replay disabled;
-    aiohttp never replays POST or PATCH.
+    itself resends a GET, HEAD, OPTIONS or TRACE once when a reused pooled
+    connection turns out to be dropped. That transport replay happens inside
+    one attempt and is not counted by ``max_retries``, so the server can see
+    the request twice even with ``max_retries=0``. PUT and DELETE run with
+    replay disabled; aiohttp never replays POST or PATCH.
     """
     _validate_retry_options(max_retries, max_rate_limit_wait)
     key = _resolve_api_key(api_key)

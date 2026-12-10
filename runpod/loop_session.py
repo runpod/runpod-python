@@ -177,8 +177,22 @@ class _PendingClose:
         )
 
     def abandon(self) -> None:
+        self._finalize_task()
         self.coroutine.close()
         _mark_closed(self.session)
+
+    def _finalize_task(self) -> None:
+        """silence the pending task the loop may have created for the close.
+
+        If the loop ran the scheduling callback but stopped before the task
+        first stepped, the task stays pending forever and asyncio logs
+        "Task was destroyed but it is pending" when it is collected. The task
+        cannot finish without its loop, so it is told not to log, as
+        ``BaseEventLoop.run_until_complete`` does for its own unfinished task.
+        """
+        for task in asyncio.all_tasks(self.loop):
+            if task.get_coro() is self.coroutine:
+                task._log_destroy_pending = False  # type: ignore[attr-defined]  # pylint: disable=protected-access
 
 
 def _submit_close(

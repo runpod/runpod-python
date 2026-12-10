@@ -356,3 +356,55 @@ def test_exit_hook_cleans_up_close_queued_on_a_loop_that_then_closes(monkeypatch
     assert session.connector is None or session.connector.closed
     assert not [w for w in caught if "was never awaited" in str(w.message)]
     assert elapsed < timeout
+
+
+def test_exit_hook_finalizes_close_task_created_on_a_loop_that_then_closes(
+    monkeypatch, caplog
+):
+    """a loop that creates the close task but stops before the task first
+    runs must not leave a pending task for asyncio to report as destroyed."""
+    timeout = 2.0
+    monkeypatch.setattr(loop_session, "ATEXIT_CLOSE_TIMEOUT_SECONDS", timeout)
+    loop = asyncio.new_event_loop()
+    session = loop.run_until_complete(loop_session.get_session())
+    blocking = threading.Event()
+    queued = threading.Event()
+
+    def block_then_stop_after_task_created():
+        # the queued close callback is already in the ready queue, so a stop
+        # queued now runs after it creates the task but before the task steps
+        blocking.set()
+        queued.wait(timeout=5)
+        loop.call_soon(loop.stop)
+
+    def run_then_close():
+        loop.call_soon(block_then_stop_after_task_created)
+        loop.run_forever()
+        loop.close()
+
+    thread = threading.Thread(target=run_then_close, daemon=True)
+    thread.start()
+    assert blocking.wait(timeout=5)
+
+    submit_close = loop_session._submit_close  # pylint: disable=protected-access
+
+    def submit_then_close_loop(*args):
+        future = submit_close(*args)
+        queued.set()
+        thread.join(timeout=5)
+        return future
+
+    monkeypatch.setattr(loop_session, "_submit_close", submit_then_close_loop)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        begin = time.monotonic()
+        loop_session._close_remaining_sessions()  # pylint: disable=protected-access
+        elapsed = time.monotonic() - begin
+        gc.collect()
+
+    assert loop.is_closed()
+    assert session.connector is None or session.connector.closed
+    assert not [w for w in caught if "was never awaited" in str(w.message)]
+    assert "Task was destroyed but it is pending" not in caplog.text
+    assert elapsed < timeout
