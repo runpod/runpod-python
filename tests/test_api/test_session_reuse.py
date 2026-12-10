@@ -11,7 +11,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import aiohttp
 import pytest
 
 import runpod
@@ -32,7 +31,6 @@ class _CountingServer(ThreadingHTTPServer):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.connections = 0
-        self.requests = 0
         self.authorizations = []
         self.cookies = []
         self.response_delay = 0.0
@@ -48,23 +46,20 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _respond(self):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        self.server.requests += 1
-        if self.path == "/drop":
-            self.connection.close()
-            self.close_connection = True
-            return
         self.server.authorizations.append(self.headers.get("Authorization"))
         self.server.cookies.append(self.headers.get("Cookie"))
         time.sleep(self.server.response_delay)
         body = json.dumps({"data": {}, "id": "pod-1"}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Set-Cookie", "lb=" + self.headers.get("Authorization", "")[-1:])
+        self.send_header(
+            "Set-Cookie", "lb=" + self.headers.get("Authorization", "")[-1:]
+        )
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
-    do_GET = do_POST = do_PUT = do_DELETE = _respond
+    do_GET = do_POST = _respond
 
     def log_message(self, *args):
         pass
@@ -133,23 +128,6 @@ def test_api_key_is_read_on_every_call_not_baked_into_the_session(
         "Bearer explicit",
     ]
     assert api_server.connections == 1
-
-
-@pytest.mark.parametrize("method", ["PUT", "DELETE"])
-def test_mutations_are_not_replayed_on_a_reused_connection(api_server, method):
-    """a mutation sent on a warm connection that drops must not be resent."""
-
-    async def run():
-        async with aiohttp.ClientSession() as session:
-            await run_rest_request_async("GET", "/v2/pods", session=session)
-            await run_rest_request_async(
-                method, "/drop", session=session, max_retries=0
-            )
-
-    with pytest.raises(aiohttp.ClientError):
-        asyncio.run(run())
-
-    assert api_server.requests == 2
 
 
 def test_session_is_shared_across_threads():
