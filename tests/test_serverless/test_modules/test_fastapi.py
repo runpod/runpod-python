@@ -401,7 +401,9 @@ EXTRAS_ONLY_MODULES = (
     "markupsafe",
     "multipart",
     "opentelemetry.exporter",
+    "opentelemetry.proto",
     "opentelemetry.sdk",
+    "opentelemetry.semconv",
     "orjson",
     "pydantic_extra_types",
     "pydantic_settings",
@@ -452,28 +454,67 @@ def _requirement_closure(root, extras=frozenset()):
     return {name for name, _ in seen}
 
 
+def _module_owners():
+    """Map every installed dotted module path to the distributions providing it.
+
+    Covers nested paths, so a namespace package shared by several
+    distributions (such as opentelemetry) is split into its subpackages.
+    """
+    from importlib import metadata
+
+    from packaging.utils import canonicalize_name
+
+    owners = {}
+    for dist in metadata.distributions():
+        name = canonicalize_name(dist.metadata["Name"])
+        for file in dist.files or []:
+            parts = file.parts
+            if not parts or parts[0] == ".." or parts[-1].endswith(".pth"):
+                continue
+            stem = parts[-1].split(".")[0]
+            dotted = [*parts[:-1], stem]
+            for depth in range(1, len(dotted) + 1):
+                if not all(part.isidentifier() for part in dotted[:depth]):
+                    break
+                owners.setdefault(".".join(dotted[:depth]), set()).add(name)
+    return owners
+
+
 def test_extras_only_modules_cover_installed_fastapi_extras():
     """Every installed module that only fastapi[all] supplies is blocked.
 
     The smoke test below proves the server runs without the extras, but only
     for modules it blocks. If the test environment installs a package that a
     clean `pip install runpod` would not, and the module list misses it, a
-    runtime import of that package would pass here and fail for users.
+    runtime import of that package would pass here and fail for users. A
+    module counts as blocked when it or one of its parent packages is listed.
     """
-    from importlib import metadata
-
-    from packaging.utils import canonicalize_name
-
     extras_only = _requirement_closure("fastapi", {"all"}) - _requirement_closure(
         "runpod"
     )
-    installed = {
+    owners = _module_owners()
+
+    def is_extras_only_root(module):
+        parent = module.rpartition(".")[0]
+        return owners[module] <= extras_only and not (
+            parent and owners[parent] <= extras_only
+        )
+
+    def is_blocked(module):
+        parts = module.split(".")
+        return any(
+            ".".join(parts[:depth]) in EXTRAS_ONLY_MODULES
+            for depth in range(1, len(parts) + 1)
+        )
+
+    unblocked = {
         module
-        for module, dists in metadata.packages_distributions().items()
-        if not module.startswith("_")
-        and {canonicalize_name(dist) for dist in dists} <= extras_only
+        for module in owners
+        if not module.split(".")[-1].startswith("_")
+        and is_extras_only_root(module)
+        and not is_blocked(module)
     }
-    assert installed - set(EXTRAS_ONLY_MODULES) == set()
+    assert unblocked == set()
 
 
 # Hard bounds for the live-server smoke test, in seconds.
