@@ -35,6 +35,9 @@ linux_only = pytest.mark.skipif(
     not sys.platform.startswith("linux"),
     reason="Serverless workers run on Linux; fork is only used there.",
 )
+posix_only = pytest.mark.skipif(
+    os.name != "posix", reason="needs POSIX reparenting of orphans"
+)
 
 PING_WAIT_SECONDS = 15
 SHUTDOWN_WAIT_SECONDS = 5
@@ -575,6 +578,37 @@ def test_a_clock_step_does_not_stop_pings_for_a_live_worker(monkeypatch, step_cl
         raise _StopPinging
 
     monkeypatch.setattr(rp_ping.Heartbeat, "_send_ping", ping)
+
+    with pytest.raises(_StopPinging):
+        rp_ping.Heartbeat.process_loop(worker_started=started)
+
+
+@posix_only
+@pytest.mark.parametrize(
+    "step_clock",
+    [
+        _step_create_time,
+        pytest.param(_step_linux_boot_time, marks=linux_only),
+    ],
+)
+def test_a_clock_step_before_the_startup_check_still_pings(monkeypatch, step_clock):
+    """The clock steps between start_ping() reading the worker's create_time()
+    and the ping process checking it. The worker, which is the ping process's
+    parent, still runs, so the heartbeat must ping."""
+    from runpod.serverless.modules import rp_ping
+
+    sentinel, _held_open = multiprocessing.Pipe(duplex=False)
+    parent = psutil.Process(os.getppid())
+    started = parent.create_time()
+    stand_in = type("Worker", (), {"pid": parent.pid, "sentinel": sentinel})()
+    monkeypatch.setattr(rp_ping.multiprocessing, "parent_process", lambda: stand_in)
+    monkeypatch.setenv("RUNPOD_PING_INTERVAL", "0")
+
+    def ping(_self):
+        raise _StopPinging
+
+    monkeypatch.setattr(rp_ping.Heartbeat, "_send_ping", ping)
+    step_clock(monkeypatch, started)
 
     with pytest.raises(_StopPinging):
         rp_ping.Heartbeat.process_loop(worker_started=started)

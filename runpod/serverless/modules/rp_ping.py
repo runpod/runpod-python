@@ -45,22 +45,36 @@ def _worker_exited(worker, timeout: float, proc: psutil.Process | None = None) -
     return not _process_running(proc)
 
 
+def _is_my_parent(pid: int) -> bool:
+    """
+    True if `pid` is this process's parent. On POSIX an orphan is reparented
+    as soon as its parent exits, so a match proves `pid` still names the
+    process that started this one. Windows does not reparent, so a match
+    there proves nothing.
+    """
+    return os.name == "posix" and os.getppid() == pid
+
+
 def _find_worker(pid: int, started: float | None = None) -> psutil.Process | None:
     """
     A psutil handle on the worker, or None if `pid` no longer runs or, given
     `started` (the worker's create_time()), belongs to a later process.
 
-    create_time() is wall-clock based: on Linux it adds boot_time(), which
-    moves when the system clock steps. It is compared once, when the ping
-    process starts. From then on the handle's is_running() matches the pid
-    against psutil's process identity, which uses the start time since boot
-    on Linux and macOS and so survives a clock step.
+    Under fork and spawn on POSIX the worker is the ping process's OS parent.
+    The handle is taken first; if `pid` is still the parent afterwards, the
+    handle is the worker, and no clock is read. Otherwise (Windows, or the
+    forkserver start method) create_time() is compared with `started`. It is
+    wall-clock based: on Linux it adds boot_time(), which moves when the
+    system clock steps, so a step in that window makes a live worker look
+    gone. From then on the handle's is_running() matches the pid against
+    psutil's process identity, which uses the start time since boot on Linux
+    and macOS and so survives a clock step.
     """
     try:
         proc = psutil.Process(pid)
     except psutil.NoSuchProcess:
         return None
-    if started is None:
+    if started is None or _is_my_parent(pid):
         return proc
     try:
         return proc if proc.create_time() == started else None
@@ -158,7 +172,8 @@ class Heartbeat:
             return
 
         if not Heartbeat._process_started:
-            # Taken before the ping process starts, while this worker surely runs.
+            # Taken before the ping process starts, while this worker surely
+            # runs. Only used when the worker is not the ping process's parent.
             worker_started = psutil.Process().create_time()
             process = ping_process_context().Process(
                 target=Heartbeat.process_loop, args=(mirror, test, worker_started)
