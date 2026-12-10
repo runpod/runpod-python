@@ -26,7 +26,7 @@ WORKER_CHECK_SECONDS = 1
 SEND_CHECK_SECONDS = 0.1
 
 
-def _worker_exited(worker, timeout: float) -> bool:
+def _worker_exited(worker, timeout: float, started: float | None = None) -> bool:
     """
     Waits up to `timeout` seconds on the worker's sentinel. True if it exited.
 
@@ -34,17 +34,25 @@ def _worker_exited(worker, timeout: float) -> bool:
     so the sentinel stays quiet while such a child lives on. Checking the
     worker's pid catches that case. The pid is checked directly rather than
     compared with os.getppid(): under forkserver the ping process's OS parent
-    is the forkserver, not the worker.
+    is the forkserver, not the worker. `started` is the worker's psutil
+    create_time(); with it, a later process that reuses the pid does not pass
+    for the worker.
     """
     if multiprocessing.connection.wait([worker.sentinel], timeout):
         return True
-    return not _pid_running(worker.pid)
+    return not _pid_running(worker.pid, started)
 
 
-def _pid_running(pid: int) -> bool:
-    """True while `pid` runs. A zombie has exited even if nobody reaped it."""
+def _pid_running(pid: int, started: float | None = None) -> bool:
+    """
+    True while `pid` runs and, if `started` is given, was created at
+    `started`. A zombie has exited even if nobody reaped it.
+    """
     try:
-        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+        proc = psutil.Process(pid)
+        if started is not None and proc.create_time() != started:
+            return False
+        return proc.status() != psutil.STATUS_ZOMBIE
     except psutil.NoSuchProcess:
         return False
     except psutil.AccessDenied:
@@ -66,6 +74,9 @@ class Heartbeat:
 
         # In-progress job-id snapshot, injected by the main process at start.
         self._mirror = None
+        # The worker's psutil create_time(), injected by the main process at
+        # start, so a process that reuses the worker's pid is not mistaken for it.
+        self._worker_started = None
 
         # Create a new HTTP session
         self._session = SyncClientSession()
@@ -89,13 +100,14 @@ class Heartbeat:
         self._session.mount("https://", adapter)
 
     @staticmethod
-    def process_loop(mirror=None, test=False):
+    def process_loop(mirror=None, test=False, worker_started=None):
         """
         Static helper to run the ping loop in a separate process.
         Creates a new Heartbeat instance to avoid pickling issues.
         """
         hb = Heartbeat()
         hb._mirror = mirror
+        hb._worker_started = worker_started
         hb.ping_loop(test)
 
     def start_ping(self, mirror=None, test=False):
@@ -115,8 +127,10 @@ class Heartbeat:
             return
 
         if not Heartbeat._process_started:
+            # Taken before the ping process starts, while this worker surely runs.
+            worker_started = psutil.Process().create_time()
             process = ping_process_context().Process(
-                target=Heartbeat.process_loop, args=(mirror, test)
+                target=Heartbeat.process_loop, args=(mirror, test, worker_started)
             )
             process.daemon = True
             process.start()
@@ -162,7 +176,7 @@ class Heartbeat:
         sender.start()
         while True:
             sender.join(SEND_CHECK_SECONDS)
-            if _worker_exited(worker, 0):
+            if _worker_exited(worker, 0, self._worker_started):
                 return False
             if sender.is_alive():
                 continue
@@ -194,7 +208,9 @@ class Heartbeat:
         deadline = time.monotonic() + self.PING_INTERVAL
         while True:
             remaining = max(0.0, deadline - time.monotonic())
-            if _worker_exited(worker, min(remaining, WORKER_CHECK_SECONDS)):
+            if _worker_exited(
+                worker, min(remaining, WORKER_CHECK_SECONDS), self._worker_started
+            ):
                 return False
             if remaining == 0:
                 return True

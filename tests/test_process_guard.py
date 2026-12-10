@@ -11,6 +11,7 @@ import uuid
 import psutil
 import pytest
 
+from tests import process_guard
 from tests.process_guard import SESSION_MARKER_ENV, leaked_processes, reap_leaks
 
 SLEEP_SECONDS = 30
@@ -260,3 +261,14 @@ def test_reap_ignores_multiprocessing_helpers_of_the_root(tmp_path, marker):
     )
 
     assert out.stdout.strip() == "[]", out.stderr
+
+
+def test_reap_omits_a_process_that_exits_before_the_kill(monkeypatch, marker):
+    """A process found by the last scan can exit before it is killed. It left
+    on its own, so it must not be reported as killed."""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone = psutil.Process(child.pid)
+    child.wait(timeout=KILL_WAIT_SECONDS)
+    monkeypatch.setattr(process_guard, "_running_leaks", lambda *_args: [gone])
+
+    assert reap_leaks(marker, psutil.Process(), grace_seconds=0) == []

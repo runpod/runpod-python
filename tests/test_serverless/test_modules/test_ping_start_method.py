@@ -1,5 +1,8 @@
 """
-Regression test: the heartbeat process must not re-import the user's handler.
+Regression tests for the heartbeat process's lifecycle.
+
+The heartbeat must not re-import the user's handler, and it must exit once its
+worker dies, however the worker dies and whatever the heartbeat is doing then.
 
 Python 3.14 changed the default multiprocessing start method on Linux from
 "fork" to "forkserver". Under forkserver (and spawn) the child re-imports the
@@ -8,8 +11,8 @@ runpod.serverless.start() at module level, so the ping child re-ran the user's
 module, tried to start another process during bootstrapping, crashed, and never
 sent a ping. The worker then looked dead to the platform.
 
-The test forces "forkserver" as the default start method so it reproduces the
-3.14 behavior on every supported Python version.
+The re-import test forces "forkserver" as the default start method so it
+reproduces the 3.14 behavior on every supported Python version.
 """
 
 import http.server
@@ -54,8 +57,9 @@ HANDLER_SCRIPT = textwrap.dedent(
 )
 
 
-# A worker that keeps running after starting its heartbeat, with a ping
-# interval far longer than the test, so the ping child is always mid-wait.
+# A worker that starts its heartbeat, writes the ping process's pid, and keeps
+# running so a test can kill it. What the ping process is doing when the worker
+# dies depends on the test's ping interval and ping server.
 KILLED_WORKER_SCRIPT = textwrap.dedent(
     """
     import multiprocessing
@@ -538,3 +542,45 @@ def test_ping_sender_errors_reach_the_ping_loop(monkeypatch):
 
     with pytest.raises(ValueError, match="bad timeout"):
         heartbeat._send_ping_while_worker_runs()
+
+
+def test_worker_pid_reads_as_running_while_the_worker_runs():
+    from runpod.serverless.modules.rp_ping import _pid_running
+
+    me = psutil.Process()
+
+    assert _pid_running(me.pid, me.create_time()) is True
+
+
+def test_a_reused_worker_pid_reads_as_exited():
+    """A process that took over the dead worker's pid started later than the
+    worker did, so it must not pass for the worker."""
+    from runpod.serverless.modules.rp_ping import _pid_running
+
+    me = psutil.Process()
+
+    assert _pid_running(me.pid, me.create_time() - 1) is False
+
+
+def test_heartbeat_exits_when_its_worker_pid_is_reused(monkeypatch):
+    """The sentinel stays quiet (a forked child holds it open) and the
+    worker's pid now belongs to another live process. The heartbeat must
+    still see that its own worker is gone."""
+    from runpod.serverless.modules import rp_ping
+
+    sentinel, _held_open = multiprocessing.Pipe(duplex=False)
+    me = psutil.Process()
+    stand_in = type("Worker", (), {"pid": me.pid, "sentinel": sentinel})()
+    monkeypatch.setattr(rp_ping.multiprocessing, "parent_process", lambda: stand_in)
+    monkeypatch.setattr(rp_ping.Heartbeat, "_send_ping", lambda _self: None)
+    monkeypatch.setenv("RUNPOD_PING_INTERVAL", LONG_PING_INTERVAL_MS)
+
+    loop = threading.Thread(
+        target=rp_ping.Heartbeat.process_loop,
+        kwargs={"worker_started": me.create_time() - 1},
+        daemon=True,
+    )
+    loop.start()
+    loop.join(CHILD_EXIT_WAIT_SECONDS)
+
+    assert not loop.is_alive(), "heartbeat kept pinging for a reused pid"
