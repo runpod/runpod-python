@@ -18,6 +18,9 @@ from runpod.version import __version__ as runpod_version
 
 log = RunPodLogger()
 
+# Longest the ping process goes without checking that its worker still runs.
+WORKER_CHECK_SECONDS = 1
+
 
 class Heartbeat:
     """Sends heartbeats to the Runpod server."""
@@ -83,7 +86,9 @@ class Heartbeat:
             return
 
         if not Heartbeat._process_started:
-            process = ping_process_context().Process(target=Heartbeat.process_loop, args=(mirror, test))
+            process = ping_process_context().Process(
+                target=Heartbeat.process_loop, args=(mirror, test)
+            )
             process.daemon = True
             process.start()
             Heartbeat._process_started = True
@@ -107,13 +112,27 @@ class Heartbeat:
         the OOM killer, an unhandled SIGTERM) never runs them, so the ping
         process watches the worker's sentinel instead of sleeping and exits as
         soon as the worker does. Run in-process (no parent), it just sleeps.
+
+        A child the worker forks inherits the worker's end of the sentinel
+        pipe, so the sentinel alone misses a worker that dies while such a
+        child lives on. The wait is split into slices of at most
+        WORKER_CHECK_SECONDS, and between slices the ping process checks
+        whether it has been reparented away from the worker.
         """
         worker = multiprocessing.parent_process()
         if worker is None:
             time.sleep(self.PING_INTERVAL)
             return True
-        ready = multiprocessing.connection.wait([worker.sentinel], self.PING_INTERVAL)
-        return not ready
+        deadline = time.monotonic() + self.PING_INTERVAL
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return True
+            timeout = min(remaining, WORKER_CHECK_SECONDS)
+            if multiprocessing.connection.wait([worker.sentinel], timeout):
+                return False
+            if os.getppid() != worker.pid:
+                return False
 
     def _send_ping(self):
         """

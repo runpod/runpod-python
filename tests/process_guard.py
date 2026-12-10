@@ -32,6 +32,16 @@ def leaked_processes(marker: str, root: psutil.Process) -> list[psutil.Process]:
     ]
 
 
+def is_alive(proc: psutil.Process) -> bool:
+    """True while `proc` runs. A zombie has exited even if nobody reaped it."""
+    try:
+        return proc.status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.AccessDenied:
+        return proc.is_running()
+
+
 def _describe(proc: psutil.Process) -> str:
     try:
         return f"pid {proc.pid}: {' '.join(proc.cmdline())}"
@@ -49,7 +59,7 @@ def reap_leaks(marker: str, root: psutil.Process, grace_seconds: float) -> list[
     leaked = leaked_processes(marker, root)
     while leaked and time.monotonic() < deadline:
         time.sleep(POLL_SECONDS)
-        leaked = [proc for proc in leaked if proc.is_running()]
+        leaked = [proc for proc in leaked if is_alive(proc)]
 
     reported = []
     for proc in leaked:
