@@ -97,6 +97,8 @@ def reap_leaks(marker: str, root: psutil.Process, grace_seconds: float) -> list[
             # exited on its own after the last scan: not a leak
             continue
         except psutil.Error:
+            # Kill failed (e.g. AccessDenied) but the process may still run,
+            # so it stays in the report instead of being dropped.
             pass
         reported.append(description)
     psutil.wait_procs(leaked, timeout=KILL_WAIT_SECONDS)
