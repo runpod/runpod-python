@@ -68,12 +68,16 @@ def is_alive(proc: psutil.Process) -> bool:
 def kill_if_running(proc: psutil.Process) -> bool:
     """SIGKILL `proc`; False if it had already exited.
 
-    Checking first and killing second races: an exited orphan is a zombie
-    until init reaps it, so a check can see it just before the reap and the
-    kill then finds no process. psutil also raises NoSuchProcess when the pid
-    now belongs to a newer process, so the kill never reaches a stranger.
-    Other errors (e.g. AccessDenied) propagate: the process may still run.
+    POSIX accepts a signal to a zombie, so a process that exited after the
+    caller last looked is checked again here, right before the kill. An
+    exited orphan is a zombie until init reaps it, so the check can also
+    pass just before the reap and the kill then finds no process; psutil
+    raises NoSuchProcess for that, and when the pid now belongs to a newer
+    process, so the kill never reaches a stranger. Other errors (e.g.
+    AccessDenied) propagate: the process may still run.
     """
+    if not is_alive(proc):
+        return False
     try:
         proc.kill()
     except psutil.NoSuchProcess:

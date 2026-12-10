@@ -283,6 +283,43 @@ def test_reap_omits_a_process_that_exits_before_the_kill(monkeypatch, marker):
     assert reap_leaks(marker, psutil.Process(), grace_seconds=0) == []
 
 
+def _exited_unreaped_child():
+    """A child that has exited but that this process has not reaped, so it
+    stays a zombie: an orphan between exiting and init reaping it."""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc = psutil.Process(child.pid)
+    deadline = time.monotonic() + KILL_WAIT_SECONDS
+    while proc.status() != psutil.STATUS_ZOMBIE:
+        assert time.monotonic() < deadline, "child never exited"
+        time.sleep(0.05)
+    return child, proc
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs POSIX zombies")
+def test_kill_if_running_treats_a_zombie_as_exited():
+    """POSIX lets a zombie be signalled, so the kill alone cannot tell that
+    it already exited."""
+    child, zombie = _exited_unreaped_child()
+    try:
+        assert kill_if_running(zombie) is False
+    finally:
+        child.wait(timeout=KILL_WAIT_SECONDS)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs POSIX zombies")
+def test_reap_omits_a_process_that_turns_zombie_after_the_last_scan(
+    monkeypatch, marker
+):
+    """The last scan found the process running; it exits before the kill
+    and nobody has reaped it yet. It left on its own: not a leak."""
+    child, zombie = _exited_unreaped_child()
+    monkeypatch.setattr(process_guard, "_running_leaks", lambda *_args: [zombie])
+    try:
+        assert reap_leaks(marker, psutil.Process(), grace_seconds=0) == []
+    finally:
+        child.wait(timeout=KILL_WAIT_SECONDS)
+
+
 def test_kill_if_running_kills_a_live_process():
     child = subprocess.Popen([sys.executable, "-c", SLEEPER, str(SLEEP_SECONDS)])
     try:
