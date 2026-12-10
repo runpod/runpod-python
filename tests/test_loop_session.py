@@ -53,7 +53,12 @@ def test_asyncio_run_frees_loop_and_session():
 
 
 def test_loop_closed_without_shutdown_is_dropped_on_next_use():
-    """loop.close() skips async generator finalization; the entry must not leak."""
+    """loop.close() skips async generator finalization; the entry must not leak.
+
+    Also guards the resolver choice: aiohttp's aiodns resolver registers the
+    loop in a process-wide cache when the session is built, before any lookup,
+    and would keep this loop alive.
+    """
     loop = asyncio.new_event_loop()
     loop.run_until_complete(loop_session.get_session())
     loop.close()
