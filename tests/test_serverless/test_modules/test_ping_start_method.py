@@ -284,17 +284,56 @@ def _wait_for_exit(proc, timeout):
     return False
 
 
+class _VanishedProcess:
+    """A process that exited before its pid could be looked up. Reads as
+    exited to is_alive() and kill_if_running(), as a reaped process does."""
+
+    def __init__(self, pid):
+        self.pid = pid
+
+    def status(self):
+        raise psutil.NoSuchProcess(self.pid)
+
+    def kill(self):
+        raise psutil.NoSuchProcess(self.pid)
+
+
+def _lookup(pid):
+    try:
+        return psutil.Process(pid)
+    except psutil.NoSuchProcess:
+        return _VanishedProcess(pid)
+
+
 def _read_processes(path, timeout):
     """The processes whose pids the worker wrote to `path`. Held as
-    psutil.Process objects so cleanup can never act on a reused pid."""
+    psutil.Process objects so cleanup can never act on a reused pid; a pid
+    that is gone by the lookup is held as already exited."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if path.exists():
             text = path.read_text(encoding="utf-8").split()
             if text:
-                return [psutil.Process(int(pid)) for pid in text]
+                return [_lookup(int(pid)) for pid in text]
         time.sleep(0.1)
     raise AssertionError(f"worker never wrote {path.name}")
+
+
+def test_read_processes_treats_a_vanished_pid_as_exited(tmp_path):
+    """A sub-second heartbeat can exit after its pid is written and before
+    the test looks it up. That is an exit, not a lookup failure; the
+    processes still running keep real handles."""
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait(timeout=SHUTDOWN_WAIT_SECONDS)
+    me = psutil.Process()
+    pid_file = tmp_path / "child.pid"
+    pid_file.write_text(f"{gone.pid} {me.pid}", encoding="utf-8")
+
+    vanished, survivor = _read_processes(pid_file, SHUTDOWN_WAIT_SECONDS)
+
+    assert _wait_for_exit(vanished, 0.1)
+    assert kill_if_running(vanished) is False
+    assert survivor == me
 
 
 def _stop(processes):
