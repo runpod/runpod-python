@@ -6,11 +6,13 @@ one given in args) runs; jobs carry plain input the image's handler reads.
 without image= a Queue stays a client for a resource deployed elsewhere.
 """
 
+import ast
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 
+import runpod.apps.stubs as stubs_module
 from runpod.apps import App, Queue
 from runpod.apps.app import _clear_registry
 from runpod.apps.deploy import _deployed_endpoint_input, build_manifest
@@ -370,3 +372,17 @@ class TestInvocation:
         monkeypatch.setattr(app, "_resolve", AsyncMock(return_value=target))
 
         assert worker.remote(mock_return="hello") == "hello"
+
+
+class TestImports:
+    def test_stubs_import_nothing_from_app(self):
+        # app imports stubs to register image queues, so any import of app
+        # from stubs, even under TYPE_CHECKING, is a cyclic import
+        tree = ast.parse(Path(stubs_module.__file__).read_text())
+        modules = {
+            node.module
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.level == 1
+        }
+
+        assert "app" not in modules

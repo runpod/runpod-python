@@ -31,7 +31,7 @@ only their own app and environment, including when using stubs.
 import copy
 import os
 from collections.abc import AsyncIterator, Mapping
-from typing import TYPE_CHECKING, Any
+from typing import Any, Protocol
 
 from .discovery_state import DiscoveryInvocationError, in_discovery
 from .errors import InvalidResourceError
@@ -42,10 +42,22 @@ from .spec import ResourceKind, ResourceSpec
 from .targets import SentinelTarget
 from .volume import Volume
 
-if TYPE_CHECKING:
-    from .app import App
-
 DEFAULT_ENV = "default"
+
+
+class DeclaringApp(Protocol):
+    """what Queue(image=...) needs from the App it declares a resource on.
+
+    a protocol rather than an import of App: app imports this module to
+    register image queues, so importing app here would be cyclic.
+    """
+
+    name: str
+    env: str
+
+    def _register(self, name: str, handle: Any) -> None: ...
+
+    async def _resolve(self, spec: ResourceSpec) -> Any: ...
 
 
 class _StubBase:
@@ -87,7 +99,7 @@ class Queue(_StubBase):
     def __init__(
         self,
         *,
-        app: "str | App",
+        app: str | DeclaringApp,
         name: str | None = None,
         id: str | None = None,
         env: str | dict[str, Any] | None = None,
@@ -128,7 +140,7 @@ class Queue(_StubBase):
             "container_disk_gb": container_disk_gb,
         }
         given = {key: value for key, value in settings.items() if value is not None}
-        self._app: App | None = None
+        self._app: DeclaringApp | None = None
         if image is None:
             app_name, env_name = _plain_stub_args(app, env, given)
             super().__init__(app=app_name, name=name, id=id, env=env_name)
@@ -139,7 +151,7 @@ class Queue(_StubBase):
 
     def _init_image(
         self,
-        app: "str | App",
+        app: str | DeclaringApp,
         name: str | None,
         id: str | None,
         env: str | dict[str, Any] | None,
@@ -258,7 +270,7 @@ class Queue(_StubBase):
 
 
 def _plain_stub_args(
-    app: "str | App", env: str | dict[str, Any] | None, settings: dict[str, Any]
+    app: str | DeclaringApp, env: str | dict[str, Any] | None, settings: dict[str, Any]
 ) -> tuple[str, str | None]:
     """the app and environment names of a stub that declares no resource.
 
