@@ -21,11 +21,7 @@ RUNS = 20
 
 def test_import_does_not_load_aiohttp():
     """importing the module stays cheap so lazy importers keep their gains."""
-    script = (
-        "import sys\n"
-        "import runpod.loop_session\n"
-        "print('aiohttp' in sys.modules)\n"
-    )
+    script = "import sys\nimport runpod.loop_session\nprint('aiohttp' in sys.modules)\n"
     result = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True, check=False
     )
@@ -292,3 +288,41 @@ def test_exit_hook_closes_blocked_loops_concurrently(monkeypatch):
             loop.close()
 
     assert elapsed < timeout * 2
+
+
+def test_exit_hook_survives_loop_closing_before_close_is_scheduled():
+    """a loop that closes between the running check and scheduling must not
+    abort cleanup of the other loops or leave a close coroutine un-awaited."""
+    closing_loop, closing_thread = _start_loop_thread()
+    closing_session = asyncio.run_coroutine_threadsafe(
+        loop_session.get_session(), closing_loop
+    ).result(timeout=5)
+    closing_loop.call_soon_threadsafe(closing_loop.stop)
+    closing_thread.join(timeout=5)
+
+    def is_running_then_close():
+        # the race: reported running, closed before the close is scheduled.
+        # close() checks is_running itself, so restore it first.
+        del closing_loop.is_running
+        closing_loop.close()
+        return True
+
+    closing_loop.is_running = is_running_then_close
+    other_loop, other_thread = _start_loop_thread()
+    other_session = asyncio.run_coroutine_threadsafe(
+        loop_session.get_session(), other_loop
+    ).result(timeout=5)
+
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            loop_session._close_remaining_sessions()  # pylint: disable=protected-access
+            gc.collect()
+    finally:
+        other_loop.call_soon_threadsafe(other_loop.stop)
+        other_thread.join(timeout=5)
+        other_loop.close()
+
+    assert closing_session.connector is None or closing_session.connector.closed
+    assert other_session.closed
+    assert not [w for w in caught if "was never awaited" in str(w.message)]

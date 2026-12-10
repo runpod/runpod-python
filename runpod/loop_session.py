@@ -145,6 +145,23 @@ async def get_session() -> aiohttp.ClientSession:
     return session
 
 
+def _submit_close(
+    loop: asyncio.AbstractEventLoop, session: aiohttp.ClientSession
+) -> concurrent.futures.Future[None] | None:
+    """schedule session.close() on its loop, or mark it closed if the loop is gone.
+
+    The loop can close between the caller's ``is_running`` check and this
+    call, so scheduling may fail; that must not abort cleanup of other loops.
+    """
+    close = session.close()
+    try:
+        return asyncio.run_coroutine_threadsafe(close, loop)
+    except RuntimeError:
+        close.close()
+        _mark_closed(session)
+        return None
+
+
 def _close_remaining_sessions() -> None:
     """atexit: close sessions whose loop is still running in another thread.
 
@@ -155,11 +172,13 @@ def _close_remaining_sessions() -> None:
     with _lock:
         _drop_closed_loops()
         entries = list(_sessions.items())
-    futures = [
-        asyncio.run_coroutine_threadsafe(entry.session.close(), loop)
-        for loop, entry in entries
-        if loop.is_running() and not entry.session.closed
-    ]
+    futures = []
+    for loop, entry in entries:
+        if not loop.is_running() or entry.session.closed:
+            continue
+        future = _submit_close(loop, entry.session)
+        if future is not None:
+            futures.append(future)
     if not futures:
         return
     _, pending = concurrent.futures.wait(futures, timeout=ATEXIT_CLOSE_TIMEOUT_SECONDS)

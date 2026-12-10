@@ -152,7 +152,7 @@ def test_mutations_are_not_replayed_on_a_reused_connection(api_server, method):
     assert api_server.requests == 2
 
 
-def test_session_is_shared_across_threads(api_server):
+def test_session_is_shared_across_threads():
     sessions = []
     threads = [
         threading.Thread(target=lambda: sessions.append(shared_requests_session()))

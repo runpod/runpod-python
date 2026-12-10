@@ -322,22 +322,22 @@ async def run_rest_paginated_request_async(
 ) -> list[dict[str, Any]]:
     """read all cursor pages over the shared session, four transport attempts per page."""
     pagination = _CursorPagination(path, collection)
-    async with nullcontext(await get_session()) as session:
-        while True:
-            for attempt in range(4):
-                try:
-                    data = await run_rest_request_async(
-                        "GET",
-                        path,
-                        api_key=api_key,
-                        params=pagination.params,
-                        session=session,
-                        user_agent=user_agent,
-                    )
-                    break
-                except (TimeoutError, aiohttp.ClientError, OSError):
-                    if attempt == 3:
-                        raise
-                    await asyncio.sleep(2**attempt)
-            if not pagination.add_page(data):
-                return pagination.records
+    session = await get_session()
+    while True:
+        for attempt in range(4):
+            try:
+                data = await run_rest_request_async(
+                    "GET",
+                    path,
+                    api_key=api_key,
+                    params=pagination.params,
+                    session=session,
+                    user_agent=user_agent,
+                )
+                break
+            except (TimeoutError, aiohttp.ClientError, OSError):
+                if attempt == 3:
+                    raise
+                await asyncio.sleep(2**attempt)
+        if not pagination.add_page(data):
+            return pagination.records
