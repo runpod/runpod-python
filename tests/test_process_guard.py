@@ -60,6 +60,32 @@ NON_REAPING_PARENT = textwrap.dedent(
     """
 )
 ZOMBIE_CHILD_SECONDS = 0.5
+# Waits, then orphans a sleeper by exiting: a worker that dies after the
+# reaper's first scan and leaves its ping process behind.
+DELAYED_ORPHAN_LAUNCHER = (
+    "import time, sys; time.sleep(float(sys.argv[2]))\n" + ORPHAN_LAUNCHER
+)
+LAUNCH_DELAY_SECONDS = 0.5
+KILL_WAIT_SECONDS = 5
+# A session root that has started multiprocessing's helper processes, which
+# exit on their own once the root does, then reaps its own leaks.
+HELPER_OWNING_ROOT = textwrap.dedent(
+    """
+    import multiprocessing
+    import sys
+    from multiprocessing import resource_tracker
+
+    import psutil
+
+    from tests.process_guard import reap_leaks
+
+    if __name__ == "__main__":
+        resource_tracker.ensure_running()
+        if sys.platform != "win32":
+            multiprocessing.get_context("forkserver").Process(target=int).start()
+        print(reap_leaks(sys.argv[1], psutil.Process(), grace_seconds=0.5))
+    """
+)
 
 
 @pytest.fixture(name="spawned")
@@ -109,17 +135,45 @@ def test_ignores_other_sessions(spawned, marker):
     assert leaked_processes(marker, psutil.Process()) == []
 
 
-def test_ignores_live_children_of_the_session(spawned, marker):
+def test_reap_kills_live_children_of_the_session(spawned, marker):
+    """A child pytest still holds at session end would outlive pytest."""
     env = {**os.environ, SESSION_MARKER_ENV: marker}
     child = subprocess.Popen(
         [sys.executable, "-c", f"import time; time.sleep({SLEEP_SECONDS})"], env=env
     )
     spawned.append(child.pid)
 
-    assert leaked_processes(marker, psutil.Process()) == []
+    reported = reap_leaks(marker, psutil.Process(), grace_seconds=0.5)
 
-    child.kill()
-    child.wait()
+    assert len(reported) == 1
+    assert str(child.pid) in reported[0]
+    assert child.wait(timeout=KILL_WAIT_SECONDS) is not None
+
+
+def test_reap_finds_orphans_left_during_grace(spawned, marker):
+    """A worker that exits during the grace period orphans its ping process
+    then; the reaper must still find it."""
+    env = {**os.environ, SESSION_MARKER_ENV: marker}
+    worker = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            DELAYED_ORPHAN_LAUNCHER,
+            str(SLEEP_SECONDS),
+            str(LAUNCH_DELAY_SECONDS),
+        ],
+        env=env,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    spawned.append(worker.pid)
+
+    reported = reap_leaks(marker, psutil.Process(), grace_seconds=3)
+
+    orphan_pid = int(worker.communicate(timeout=KILL_WAIT_SECONDS)[0].strip())
+    spawned.append(orphan_pid)
+    assert len(reported) == 1
+    assert str(orphan_pid) in reported[0]
 
 
 def test_reap_kills_and_reports_survivors(spawned, marker):
@@ -155,3 +209,23 @@ def test_reap_treats_an_unreaped_zombie_as_exited(spawned, marker):
 
     assert len(reported) == 1
     assert str(parent_pid) in reported[0]
+
+
+def test_reap_ignores_multiprocessing_helpers_of_the_root(tmp_path, marker):
+    """The resource tracker and forkserver live as long as the process that
+    started them and exit with it, so they are not leaks."""
+    script = tmp_path / "root.py"
+    script.write_text(HELPER_OWNING_ROOT, encoding="utf-8")
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {**os.environ, SESSION_MARKER_ENV: marker, "PYTHONPATH": repo_root}
+
+    out = subprocess.run(
+        [sys.executable, str(script), marker],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=KILL_WAIT_SECONDS * 2,
+    )
+
+    assert out.stdout.strip() == "[]", out.stderr

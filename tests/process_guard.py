@@ -1,9 +1,10 @@
 """Find processes a test session leaves running after it ends.
 
 Every process a test starts inherits SESSION_MARKER_ENV from the session.
-Anything still carrying this session's marker at the end that is no longer a
-descendant of the pytest process has been orphaned (its parent was killed or
-exited without cleaning up), and would otherwise run on after the suite.
+Anything other than the pytest process itself still carrying this session's
+marker when the session ends would otherwise run on after the suite: an
+orphan whose parent was killed or exited without cleaning up, or a child a
+test never stopped.
 """
 
 import time
@@ -13,6 +14,12 @@ import psutil
 SESSION_MARKER_ENV = "RUNPOD_TEST_SESSION"
 POLL_SECONDS = 0.1
 KILL_WAIT_SECONDS = 5
+# Helper processes multiprocessing starts for the process that uses it. Each
+# watches a pipe from its owner and exits once the owner does.
+MULTIPROCESSING_HELPERS = (
+    "from multiprocessing.resource_tracker import main",
+    "from multiprocessing.forkserver import main",
+)
 
 
 def _carries_marker(proc: psutil.Process, marker: str) -> bool:
@@ -22,14 +29,30 @@ def _carries_marker(proc: psutil.Process, marker: str) -> bool:
         return False
 
 
+def _is_helper_of(proc: psutil.Process, root: psutil.Process) -> bool:
+    try:
+        if proc.ppid() != root.pid:
+            return False
+        command = " ".join(proc.cmdline())
+    except psutil.Error:
+        return False
+    return any(helper in command for helper in MULTIPROCESSING_HELPERS)
+
+
 def leaked_processes(marker: str, root: psutil.Process) -> list[psutil.Process]:
-    """Processes carrying `marker` that are neither `root` nor its descendants."""
-    attached = {root.pid} | {child.pid for child in root.children(recursive=True)}
+    """Processes carrying `marker`, orphaned or not, other than `root` and the
+    multiprocessing helpers it owns (they exit with it)."""
     return [
         proc
         for proc in psutil.process_iter()
-        if proc.pid not in attached and _carries_marker(proc, marker)
+        if proc.pid != root.pid
+        and _carries_marker(proc, marker)
+        and not _is_helper_of(proc, root)
     ]
+
+
+def _running_leaks(marker: str, root: psutil.Process) -> list[psutil.Process]:
+    return [proc for proc in leaked_processes(marker, root) if is_alive(proc)]
 
 
 def is_alive(proc: psutil.Process) -> bool:
@@ -52,14 +75,18 @@ def _describe(proc: psutil.Process) -> str:
 def reap_leaks(marker: str, root: psutil.Process, grace_seconds: float) -> list[str]:
     """Kill leaked processes still alive after `grace_seconds`; describe them.
 
-    The grace period lets orphans that are already shutting down (a ping
-    process noticing its worker died) exit on their own.
+    The grace period lets processes that are already shutting down (a ping
+    process noticing its worker died) exit on their own. Every poll rescans,
+    so a process orphaned during the grace period (a worker exits and leaves
+    its ping process behind) is still found; the last scan runs at or after
+    the deadline. An empty scan ends the wait early: with no marked process
+    left, none can start another.
     """
     deadline = time.monotonic() + grace_seconds
-    leaked = leaked_processes(marker, root)
+    leaked = _running_leaks(marker, root)
     while leaked and time.monotonic() < deadline:
         time.sleep(POLL_SECONDS)
-        leaked = [proc for proc in leaked if is_alive(proc)]
+        leaked = _running_leaks(marker, root)
 
     reported = []
     for proc in leaked:
