@@ -41,16 +41,21 @@ from __future__ import annotations
 import asyncio
 import atexit
 import concurrent.futures
+import contextlib
+import inspect
 import os
 import threading
+import time
 import weakref
-from collections.abc import AsyncIterator
-from typing import TYPE_CHECKING
+from collections.abc import AsyncIterator, Coroutine
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import aiohttp
 
 ATEXIT_CLOSE_TIMEOUT_SECONDS = 5.0
+# how often the exit hook checks for loops that closed under a queued close
+ATEXIT_CLOSE_POLL_SECONDS = 0.05
 
 
 class _LoopSession:
@@ -145,45 +150,104 @@ async def get_session() -> aiohttp.ClientSession:
     return session
 
 
+class _PendingClose:
+    """a session close queued on another thread's loop.
+
+    The loop can close after the close is queued but before it starts, so the
+    coroutine is kept here to be closed by hand when that happens.
+    """
+
+    def __init__(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        session: aiohttp.ClientSession,
+        coroutine: Coroutine[Any, Any, None],
+        future: concurrent.futures.Future[None],
+    ):
+        self.loop = loop
+        self.session = session
+        self.coroutine = coroutine
+        self.future = future
+
+    def abandoned(self) -> bool:
+        """true once the loop has closed without ever starting the close."""
+        return (
+            self.loop.is_closed()
+            and inspect.getcoroutinestate(self.coroutine) == inspect.CORO_CREATED
+        )
+
+    def abandon(self) -> None:
+        self.coroutine.close()
+        _mark_closed(self.session)
+
+
 def _submit_close(
     loop: asyncio.AbstractEventLoop, session: aiohttp.ClientSession
-) -> concurrent.futures.Future[None] | None:
-    """schedule session.close() on its loop, or mark it closed if the loop is gone.
+) -> _PendingClose | None:
+    """queue session.close() on its loop, or mark it closed if the loop is gone.
 
     The loop can close between the caller's ``is_running`` check and this
-    call, so scheduling may fail; that must not abort cleanup of other loops.
+    call, so queueing may fail; that must not abort cleanup of other loops.
     """
     close = session.close()
     try:
-        return asyncio.run_coroutine_threadsafe(close, loop)
+        future = asyncio.run_coroutine_threadsafe(close, loop)
     except RuntimeError:
         close.close()
         _mark_closed(session)
         return None
+    return _PendingClose(loop, session, close, future)
+
+
+def _await_closes(closes: list[_PendingClose], timeout: float) -> None:
+    """wait for queued closes, cleaning up any whose loop closes before they start.
+
+    The wait runs in short slices so a loop that closes mid-wait is noticed
+    and its close abandoned instead of holding exit for the whole timeout.
+    """
+    deadline = time.monotonic() + timeout
+    while closes:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        concurrent.futures.wait(
+            [close.future for close in closes],
+            timeout=min(remaining, ATEXIT_CLOSE_POLL_SECONDS),
+            return_when=concurrent.futures.FIRST_COMPLETED,
+        )
+        still_pending = []
+        for close in closes:
+            if close.future.done():
+                continue
+            if close.abandoned():
+                close.abandon()
+                continue
+            still_pending.append(close)
+        closes = still_pending
+    for close in closes:
+        # cancelling wakes the loop, which raises if it closed meanwhile
+        with contextlib.suppress(RuntimeError):
+            close.future.cancel()
 
 
 def _close_remaining_sessions() -> None:
     """atexit: close sessions whose loop is still running in another thread.
 
     Sessions of loops already closed by hand are marked closed here too, since
-    no later get_session call will drop them. Every close is submitted before
+    no later get_session call will drop them. Every close is queued before
     any is awaited, so blocked loops share one timeout instead of adding up.
     """
     with _lock:
         _drop_closed_loops()
         entries = list(_sessions.items())
-    futures = []
+    closes = []
     for loop, entry in entries:
         if not loop.is_running() or entry.session.closed:
             continue
-        future = _submit_close(loop, entry.session)
-        if future is not None:
-            futures.append(future)
-    if not futures:
-        return
-    _, pending = concurrent.futures.wait(futures, timeout=ATEXIT_CLOSE_TIMEOUT_SECONDS)
-    for future in pending:
-        future.cancel()
+        close = _submit_close(loop, entry.session)
+        if close is not None:
+            closes.append(close)
+    _await_closes(closes, ATEXIT_CLOSE_TIMEOUT_SECONDS)
 
 
 def _forget_sessions_in_child() -> None:

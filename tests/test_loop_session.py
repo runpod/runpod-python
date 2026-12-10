@@ -171,10 +171,15 @@ def test_cookies_do_not_carry_between_callers(cookie_server):
     assert cookie_server.cookies_seen == [None, None]
 
 
-def test_loops_closed_by_hand_do_not_log_unclosed_sessions():
-    """a loop closed without finalization must not make aiohttp log a leak."""
+def _run_hand_closed_loops(hand_closed_loops: int, later_call: bool):
+    """run requests on loops closed by hand in a fresh interpreter.
+
+    With ``later_call``, one more request runs under ``asyncio.run`` afterwards,
+    which is what drops the hand-closed entries; without it only the exit hook
+    is left to clean them up. Prints the number of entries still held.
+    """
     script = textwrap.dedent(
-        """
+        f"""
         import asyncio, gc, threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         from runpod import loop_session
@@ -191,25 +196,32 @@ def test_loops_closed_by_hand_do_not_log_unclosed_sessions():
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        url = f"http://127.0.0.1:{server.server_address[1]}/"
+        url = f"http://127.0.0.1:{{server.server_address[1]}}/"
 
         async def call():
             session = await loop_session.get_session()
             async with session.get(url) as response:
                 await response.read()
 
-        for _ in range(3):
+        for _ in range({hand_closed_loops}):
             loop = asyncio.new_event_loop()
             loop.run_until_complete(call())
             loop.close()
-        asyncio.run(call())
+        if {later_call}:
+            asyncio.run(call())
         gc.collect()
         print(len(loop_session._sessions))
         """
     )
-    result = subprocess.run(
+    return subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True, check=False
     )
+
+
+def test_loops_closed_by_hand_do_not_log_unclosed_sessions():
+    """a loop closed without finalization must not make aiohttp log a leak."""
+    result = _run_hand_closed_loops(hand_closed_loops=3, later_call=True)
+
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "0"
     assert "Unclosed" not in result.stderr
@@ -217,39 +229,8 @@ def test_loops_closed_by_hand_do_not_log_unclosed_sessions():
 
 def test_last_loop_closed_by_hand_does_not_log_unclosed_session_at_exit():
     """with no later call to drop it, the exit hook must mark the session closed."""
-    script = textwrap.dedent(
-        """
-        import asyncio, threading
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-        from runpod import loop_session
+    result = _run_hand_closed_loops(hand_closed_loops=1, later_call=False)
 
-        class Handler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-            def do_GET(self):
-                self.send_response(200)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-            def log_message(self, *args):
-                pass
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        server.daemon_threads = True
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        url = f"http://127.0.0.1:{server.server_address[1]}/"
-
-        async def call():
-            session = await loop_session.get_session()
-            async with session.get(url) as response:
-                await response.read()
-
-        loop = asyncio.new_event_loop()
-        loop.run_until_complete(call())
-        loop.close()
-        """
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", script], capture_output=True, text=True, check=False
-    )
     assert result.returncode == 0, result.stderr
     assert "Unclosed" not in result.stderr
 
@@ -326,3 +307,52 @@ def test_exit_hook_survives_loop_closing_before_close_is_scheduled():
     assert closing_session.connector is None or closing_session.connector.closed
     assert other_session.closed
     assert not [w for w in caught if "was never awaited" in str(w.message)]
+
+
+def test_exit_hook_cleans_up_close_queued_on_a_loop_that_then_closes(monkeypatch):
+    """a loop that closes after the close is queued but before it starts must
+    not leave the session open or its close coroutine un-awaited."""
+    timeout = 2.0
+    monkeypatch.setattr(loop_session, "ATEXIT_CLOSE_TIMEOUT_SECONDS", timeout)
+    loop = asyncio.new_event_loop()
+    session = loop.run_until_complete(loop_session.get_session())
+    blocking = threading.Event()
+    queued = threading.Event()
+
+    def block_then_stop():
+        # the queued close lands behind this callback, so stopping here
+        # exits run_forever before the close ever starts
+        blocking.set()
+        queued.wait(timeout=5)
+        loop.stop()
+
+    def run_then_close():
+        loop.call_soon(block_then_stop)
+        loop.run_forever()
+        loop.close()
+
+    thread = threading.Thread(target=run_then_close, daemon=True)
+    thread.start()
+    assert blocking.wait(timeout=5)
+
+    submit_close = loop_session._submit_close  # pylint: disable=protected-access
+
+    def submit_then_close_loop(*args):
+        future = submit_close(*args)
+        queued.set()
+        thread.join(timeout=5)
+        return future
+
+    monkeypatch.setattr(loop_session, "_submit_close", submit_then_close_loop)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        begin = time.monotonic()
+        loop_session._close_remaining_sessions()  # pylint: disable=protected-access
+        elapsed = time.monotonic() - begin
+        gc.collect()
+
+    assert loop.is_closed()
+    assert session.connector is None or session.connector.closed
+    assert not [w for w in caught if "was never awaited" in str(w.message)]
+    assert elapsed < timeout
