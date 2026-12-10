@@ -24,7 +24,7 @@ def pytest_sessionfinish(session, exitstatus):
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     if reporter is not None:
         reporter.write_line(
-            "processes left running after the test session (killed):", red=True
+            "processes left running after the test session (kill attempted):", red=True
         )
         for leak in leaks:
             reporter.write_line(f"  {leak}", red=True)

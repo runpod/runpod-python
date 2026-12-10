@@ -15,6 +15,7 @@ The re-import test forces "forkserver" as the default start method so it
 reproduces the 3.14 behavior on every supported Python version.
 """
 
+import contextlib
 import http.server
 import multiprocessing
 import os
@@ -260,8 +261,6 @@ def test_ping_process_context_forks_on_linux(monkeypatch):
 
 
 def test_ping_process_context_keeps_default_elsewhere(monkeypatch):
-    import multiprocessing
-
     from runpod.serverless.modules import worker_state
 
     monkeypatch.setattr(worker_state.sys, "platform", "darwin")
@@ -298,45 +297,74 @@ def _stop(processes):
         kill_if_running(proc)
 
 
+def _ping_env(ping_server, interval_ms):
+    port = ping_server.server_address[1]
+    return {
+        "RUNPOD_AI_API_KEY": "test-key",
+        "RUNPOD_POD_ID": "test-pod",
+        "RUNPOD_PING_INTERVAL": interval_ms,
+        "RUNPOD_WEBHOOK_PING": f"http://127.0.0.1:{port}/ping/$RUNPOD_POD_ID",
+    }
+
+
+class _Worker:
+    """A running worker script and the child processes it reported."""
+
+    def __init__(self, proc, child_pid_file):
+        self.proc = proc
+        self.children = []
+        self._child_pid_file = child_pid_file
+
+    def read_children(self):
+        """Wait for the pids the worker writes; cleanup stops these processes."""
+        self.children = _read_processes(self._child_pid_file, PING_WAIT_SECONDS)
+        return self.children
+
+    def kill(self):
+        self.proc.kill()
+        self.proc.wait(timeout=SHUTDOWN_WAIT_SECONDS)
+
+
+@contextlib.contextmanager
+def _running_worker(tmp_path, script, env=None):
+    """Run `script` as a worker process; on exit, kill it and every child it
+    reported, whichever of them are still running."""
+    worker_file = tmp_path / "worker.py"
+    worker_file.write_text(script, encoding="utf-8")
+    child_pid_file = tmp_path / "child.pid"
+    proc = subprocess.Popen(
+        [sys.executable, str(worker_file)],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "CHILD_PID_FILE": str(child_pid_file),
+            "HOLD_SECONDS": str(PING_WAIT_SECONDS * 4),
+            **(env or {}),
+        },
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    worker = _Worker(proc, child_pid_file)
+    try:
+        yield worker
+    finally:
+        proc.kill()
+        _stop(worker.children)
+
+
 def test_heartbeat_exits_when_worker_is_killed(tmp_path, ping_server):
     """A hard-killed worker skips atexit, so nothing terminates its daemon
     ping child. The child must notice on its own, or it keeps reporting a
     dead worker as alive."""
-    worker = tmp_path / "worker.py"
-    worker.write_text(KILLED_WORKER_SCRIPT, encoding="utf-8")
-    child_pid_file = tmp_path / "child.pid"
-    port = ping_server.server_address[1]
-
-    env = {
-        **os.environ,
-        "CHILD_PID_FILE": str(child_pid_file),
-        "HOLD_SECONDS": str(PING_WAIT_SECONDS * 4),
-        "RUNPOD_AI_API_KEY": "test-key",
-        "RUNPOD_POD_ID": "test-pod",
-        "RUNPOD_PING_INTERVAL": LONG_PING_INTERVAL_MS,
-        "RUNPOD_WEBHOOK_PING": f"http://127.0.0.1:{port}/ping/$RUNPOD_POD_ID",
-    }
-    proc = subprocess.Popen(
-        [sys.executable, str(worker)],
-        cwd=tmp_path,
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    children = []
-    try:
+    env = _ping_env(ping_server, LONG_PING_INTERVAL_MS)
+    with _running_worker(tmp_path, KILLED_WORKER_SCRIPT, env) as worker:
         assert _wait_for_ping(PING_WAIT_SECONDS), "heartbeat never pinged"
-        children = _read_processes(child_pid_file, PING_WAIT_SECONDS)
-        (child,) = children
-        proc.kill()
-        proc.wait(timeout=SHUTDOWN_WAIT_SECONDS)
+        (child,) = worker.read_children()
+        worker.kill()
 
         assert _wait_for_exit(child, CHILD_EXIT_WAIT_SECONDS), (
             "ping process outlived the killed worker"
         )
-    finally:
-        proc.kill()
-        _stop(children)
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
@@ -344,41 +372,15 @@ def test_heartbeat_exits_when_worker_dies_with_a_forked_child(tmp_path, ping_ser
     """A child the worker forks inherits the worker's end of the heartbeat's
     sentinel pipe, so the sentinel never fires when only the worker dies. The
     heartbeat must still notice it has been orphaned."""
-    worker = tmp_path / "worker.py"
-    worker.write_text(FORKING_WORKER_SCRIPT, encoding="utf-8")
-    child_pid_file = tmp_path / "child.pid"
-    port = ping_server.server_address[1]
-
-    env = {
-        **os.environ,
-        "CHILD_PID_FILE": str(child_pid_file),
-        "HOLD_SECONDS": str(PING_WAIT_SECONDS * 4),
-        "RUNPOD_AI_API_KEY": "test-key",
-        "RUNPOD_POD_ID": "test-pod",
-        "RUNPOD_PING_INTERVAL": LONG_PING_INTERVAL_MS,
-        "RUNPOD_WEBHOOK_PING": f"http://127.0.0.1:{port}/ping/$RUNPOD_POD_ID",
-    }
-    proc = subprocess.Popen(
-        [sys.executable, str(worker)],
-        cwd=tmp_path,
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    children = []
-    try:
+    env = _ping_env(ping_server, LONG_PING_INTERVAL_MS)
+    with _running_worker(tmp_path, FORKING_WORKER_SCRIPT, env) as worker:
         assert _wait_for_ping(PING_WAIT_SECONDS), "heartbeat never pinged"
-        children = _read_processes(child_pid_file, PING_WAIT_SECONDS)
-        heartbeat = children[0]
-        proc.kill()
-        proc.wait(timeout=SHUTDOWN_WAIT_SECONDS)
+        heartbeat, _forked = worker.read_children()
+        worker.kill()
 
         assert _wait_for_exit(heartbeat, CHILD_EXIT_WAIT_SECONDS), (
             "ping process outlived the killed worker"
         )
-    finally:
-        proc.kill()
-        _stop(children)
 
 
 def test_heartbeat_exits_when_worker_is_killed_mid_ping(tmp_path, ping_server):
@@ -386,41 +388,15 @@ def test_heartbeat_exits_when_worker_is_killed_mid_ping(tmp_path, ping_server):
     heartbeat in the request for its timeout and every retry. The heartbeat
     must still exit as soon as its worker dies."""
     _PingRecorder.stall = True
-    worker = tmp_path / "worker.py"
-    worker.write_text(KILLED_WORKER_SCRIPT, encoding="utf-8")
-    child_pid_file = tmp_path / "child.pid"
-    port = ping_server.server_address[1]
-
-    env = {
-        **os.environ,
-        "CHILD_PID_FILE": str(child_pid_file),
-        "HOLD_SECONDS": str(PING_WAIT_SECONDS * 4),
-        "RUNPOD_AI_API_KEY": "test-key",
-        "RUNPOD_POD_ID": "test-pod",
-        "RUNPOD_PING_INTERVAL": LONG_PING_INTERVAL_MS,
-        "RUNPOD_WEBHOOK_PING": f"http://127.0.0.1:{port}/ping/$RUNPOD_POD_ID",
-    }
-    proc = subprocess.Popen(
-        [sys.executable, str(worker)],
-        cwd=tmp_path,
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    children = []
-    try:
+    env = _ping_env(ping_server, LONG_PING_INTERVAL_MS)
+    with _running_worker(tmp_path, KILLED_WORKER_SCRIPT, env) as worker:
         assert _wait_for_ping(PING_WAIT_SECONDS), "heartbeat never sent a ping"
-        children = _read_processes(child_pid_file, PING_WAIT_SECONDS)
-        (child,) = children
-        proc.kill()
-        proc.wait(timeout=SHUTDOWN_WAIT_SECONDS)
+        (child,) = worker.read_children()
+        worker.kill()
 
         assert _wait_for_exit(child, CHILD_EXIT_WAIT_SECONDS), (
             "ping process stayed in a stalled request after the worker died"
         )
-    finally:
-        proc.kill()
-        _stop(children)
 
 
 @needs_forkserver
@@ -444,35 +420,14 @@ def test_forkserver_child_sees_its_live_worker_as_alive(tmp_path):
 
 @needs_forkserver
 def test_forkserver_child_notices_its_worker_is_killed(tmp_path):
-    script = tmp_path / "worker.py"
-    script.write_text(FORKSERVER_WATCHER_SCRIPT, encoding="utf-8")
-    child_pid_file = tmp_path / "child.pid"
-    env = {
-        **os.environ,
-        "CHILD_PID_FILE": str(child_pid_file),
-        "HOLD_SECONDS": str(PING_WAIT_SECONDS * 4),
-    }
-    proc = subprocess.Popen(
-        [sys.executable, str(script)],
-        cwd=tmp_path,
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    children = []
-    try:
-        children = _read_processes(child_pid_file, PING_WAIT_SECONDS)
-        (child,) = children
+    with _running_worker(tmp_path, FORKSERVER_WATCHER_SCRIPT) as worker:
+        (child,) = worker.read_children()
         assert is_alive(child), "watcher exited early"
-        proc.kill()
-        proc.wait(timeout=SHUTDOWN_WAIT_SECONDS)
+        worker.kill()
 
         assert _wait_for_exit(child, CHILD_EXIT_WAIT_SECONDS), (
             "forkserver child outlived the killed worker"
         )
-    finally:
-        proc.kill()
-        _stop(children)
 
 
 def test_heartbeat_exits_when_worker_is_killed_with_sub_second_interval(
@@ -481,40 +436,14 @@ def test_heartbeat_exits_when_worker_is_killed_with_sub_second_interval(
     """A sub-second interval makes every ping request fail before it is sent
     and leaves a zero-length wait. The heartbeat must not spin past a dead
     worker."""
-    worker = tmp_path / "worker.py"
-    worker.write_text(KILLED_WORKER_SCRIPT, encoding="utf-8")
-    child_pid_file = tmp_path / "child.pid"
-    port = ping_server.server_address[1]
-
-    env = {
-        **os.environ,
-        "CHILD_PID_FILE": str(child_pid_file),
-        "HOLD_SECONDS": str(PING_WAIT_SECONDS * 4),
-        "RUNPOD_AI_API_KEY": "test-key",
-        "RUNPOD_POD_ID": "test-pod",
-        "RUNPOD_PING_INTERVAL": SUB_SECOND_PING_INTERVAL_MS,
-        "RUNPOD_WEBHOOK_PING": f"http://127.0.0.1:{port}/ping/$RUNPOD_POD_ID",
-    }
-    proc = subprocess.Popen(
-        [sys.executable, str(worker)],
-        cwd=tmp_path,
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    children = []
-    try:
-        children = _read_processes(child_pid_file, PING_WAIT_SECONDS)
-        (child,) = children
-        proc.kill()
-        proc.wait(timeout=SHUTDOWN_WAIT_SECONDS)
+    env = _ping_env(ping_server, SUB_SECOND_PING_INTERVAL_MS)
+    with _running_worker(tmp_path, KILLED_WORKER_SCRIPT, env) as worker:
+        (child,) = worker.read_children()
+        worker.kill()
 
         assert _wait_for_exit(child, CHILD_EXIT_WAIT_SECONDS), (
             "ping process outlived the killed worker"
         )
-    finally:
-        proc.kill()
-        _stop(children)
 
 
 def _heartbeat_with_worker(monkeypatch, interval, worker_exited):
