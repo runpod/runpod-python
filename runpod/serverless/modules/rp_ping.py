@@ -26,37 +26,64 @@ WORKER_CHECK_SECONDS = 1
 SEND_CHECK_SECONDS = 0.1
 
 
-def _worker_exited(worker, timeout: float, started: float | None = None) -> bool:
+def _worker_exited(worker, timeout: float, proc: psutil.Process | None = None) -> bool:
     """
     Waits up to `timeout` seconds on the worker's sentinel. True if it exited.
 
     A child the worker forks inherits the worker's end of the sentinel pipe,
     so the sentinel stays quiet while such a child lives on. Checking the
-    worker's pid catches that case. The pid is checked directly rather than
-    compared with os.getppid(): under forkserver the ping process's OS parent
-    is the forkserver, not the worker. `started` is the worker's psutil
-    create_time(); with it, a later process that reuses the pid does not pass
-    for the worker.
+    worker's process catches that case. The worker's pid is checked directly
+    rather than compared with os.getppid(): under forkserver the ping
+    process's OS parent is the forkserver, not the worker. `proc` is the
+    handle from _find_worker(); with it, a later process that reuses the pid
+    does not pass for the worker.
     """
     if multiprocessing.connection.wait([worker.sentinel], timeout):
         return True
-    return not _pid_running(worker.pid, started)
+    if proc is None:
+        proc = _find_worker(worker.pid)
+    return not _process_running(proc)
 
 
-def _pid_running(pid: int, started: float | None = None) -> bool:
+def _find_worker(pid: int, started: float | None = None) -> psutil.Process | None:
     """
-    True while `pid` runs and, if `started` is given, was created at
-    `started`. A zombie has exited even if nobody reaped it.
+    A psutil handle on the worker, or None if `pid` no longer runs or, given
+    `started` (the worker's create_time()), belongs to a later process.
+
+    create_time() is wall-clock based: on Linux it adds boot_time(), which
+    moves when the system clock steps. It is compared once, when the ping
+    process starts. From then on the handle's is_running() matches the pid
+    against psutil's process identity, which uses the start time since boot
+    on Linux and macOS and so survives a clock step.
     """
     try:
         proc = psutil.Process(pid)
-        if started is not None and proc.create_time() != started:
-            return False
-        return proc.status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return None
+    if started is None:
+        return proc
+    try:
+        return proc if proc.create_time() == started else None
+    except psutil.NoSuchProcess:
+        return None
+    except psutil.AccessDenied:
+        # The start time cannot be read, so the pid check alone has to do.
+        return proc
+
+
+def _process_running(proc: psutil.Process | None) -> bool:
+    """
+    True while `proc` runs and its pid was not reused. A zombie has exited
+    even if nobody reaped it.
+    """
+    if proc is None:
+        return False
+    try:
+        return proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE
     except psutil.NoSuchProcess:
         return False
     except psutil.AccessDenied:
-        return psutil.pid_exists(pid)
+        return psutil.pid_exists(proc.pid)
 
 
 class Heartbeat:
@@ -74,9 +101,9 @@ class Heartbeat:
 
         # In-progress job-id snapshot, injected by the main process at start.
         self._mirror = None
-        # The worker's psutil create_time(), injected by the main process at
-        # start, so a process that reuses the worker's pid is not mistaken for it.
-        self._worker_started = None
+        # psutil handle on the worker, found when the ping process starts, so
+        # a process that reuses the worker's pid is not mistaken for it.
+        self._worker_proc = None
 
         # Create a new HTTP session
         self._session = SyncClientSession()
@@ -107,7 +134,11 @@ class Heartbeat:
         """
         hb = Heartbeat()
         hb._mirror = mirror
-        hb._worker_started = worker_started
+        worker = multiprocessing.parent_process()
+        if worker is not None:
+            hb._worker_proc = _find_worker(worker.pid, worker_started)
+            if hb._worker_proc is None:
+                return  # the worker exited before the ping process started
         hb.ping_loop(test)
 
     def start_ping(self, mirror=None, test=False):
@@ -176,7 +207,7 @@ class Heartbeat:
         sender.start()
         while True:
             sender.join(SEND_CHECK_SECONDS)
-            if _worker_exited(worker, 0, self._worker_started):
+            if _worker_exited(worker, 0, self._worker_proc):
                 return False
             if sender.is_alive():
                 continue
@@ -209,7 +240,7 @@ class Heartbeat:
         while True:
             remaining = max(0.0, deadline - time.monotonic())
             if _worker_exited(
-                worker, min(remaining, WORKER_CHECK_SECONDS), self._worker_started
+                worker, min(remaining, WORKER_CHECK_SECONDS), self._worker_proc
             ):
                 return False
             if remaining == 0:

@@ -162,6 +162,8 @@ LONG_PING_INTERVAL_MS = "600000"
 # gets timeout=0, which requests rejects with ValueError.
 SUB_SECOND_PING_INTERVAL_MS = "500"
 CHILD_EXIT_WAIT_SECONDS = 5
+# How far the simulated system clock step moves wall-clock times.
+CLOCK_STEP_SECONDS = 3600
 
 
 class _PingRecorder(http.server.BaseHTTPRequestHandler):
@@ -475,21 +477,32 @@ def test_ping_sender_errors_reach_the_ping_loop(monkeypatch):
 
 
 def test_worker_pid_reads_as_running_while_the_worker_runs():
-    from runpod.serverless.modules.rp_ping import _pid_running
+    from runpod.serverless.modules.rp_ping import _find_worker, _process_running
 
     me = psutil.Process()
 
-    assert _pid_running(me.pid, me.create_time()) is True
+    assert _process_running(_find_worker(me.pid, me.create_time())) is True
 
 
 def test_a_reused_worker_pid_reads_as_exited():
     """A process that took over the dead worker's pid started later than the
     worker did, so it must not pass for the worker."""
-    from runpod.serverless.modules.rp_ping import _pid_running
+    from runpod.serverless.modules.rp_ping import _find_worker, _process_running
 
     me = psutil.Process()
 
-    assert _pid_running(me.pid, me.create_time() - 1) is False
+    assert _process_running(_find_worker(me.pid, me.create_time() - 1)) is False
+
+
+def test_an_exited_worker_reads_as_exited():
+    """The handle found while the worker ran reports its exit."""
+    from runpod.serverless.modules.rp_ping import _find_worker, _process_running
+
+    worker = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc = _find_worker(worker.pid)
+    worker.wait()
+
+    assert _process_running(proc) is False
 
 
 def test_heartbeat_exits_when_its_worker_pid_is_reused(monkeypatch):
@@ -514,3 +527,54 @@ def test_heartbeat_exits_when_its_worker_pid_is_reused(monkeypatch):
     loop.join(CHILD_EXIT_WAIT_SECONDS)
 
     assert not loop.is_alive(), "heartbeat kept pinging for a reused pid"
+
+
+class _StopPinging(Exception):
+    """Ends a ping loop that would otherwise keep pinging a live worker."""
+
+
+def _step_create_time(monkeypatch, started):
+    """psutil's wall-clock create_time() moves when the system clock steps."""
+    monkeypatch.setattr(
+        psutil.Process, "create_time", lambda _proc: started + CLOCK_STEP_SECONDS
+    )
+
+
+def _step_linux_boot_time(monkeypatch, _started):
+    """On Linux psutil adds boot_time() (/proc/stat btime) to the process's
+    starttime. The kernel moves btime when the system clock steps."""
+    stepped = psutil.boot_time() + CLOCK_STEP_SECONDS
+    monkeypatch.setattr(psutil._psplatform, "boot_time", lambda: stepped)
+
+
+@pytest.mark.parametrize(
+    "step_clock",
+    [
+        _step_create_time,
+        pytest.param(_step_linux_boot_time, marks=linux_only),
+    ],
+)
+def test_a_clock_step_does_not_stop_pings_for_a_live_worker(monkeypatch, step_clock):
+    """The system clock steps after the heartbeat started. The worker still
+    runs, so the heartbeat must keep pinging."""
+    from runpod.serverless.modules import rp_ping
+
+    sentinel, _held_open = multiprocessing.Pipe(duplex=False)
+    me = psutil.Process()
+    started = me.create_time()
+    stand_in = type("Worker", (), {"pid": me.pid, "sentinel": sentinel})()
+    monkeypatch.setattr(rp_ping.multiprocessing, "parent_process", lambda: stand_in)
+    monkeypatch.setenv("RUNPOD_PING_INTERVAL", "0")
+    pings = []
+
+    def ping(_self):
+        pings.append(None)
+        if len(pings) == 1:
+            step_clock(monkeypatch, started)
+            return
+        raise _StopPinging
+
+    monkeypatch.setattr(rp_ping.Heartbeat, "_send_ping", ping)
+
+    with pytest.raises(_StopPinging):
+        rp_ping.Heartbeat.process_loop(worker_started=started)
