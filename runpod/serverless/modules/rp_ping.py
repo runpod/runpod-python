@@ -9,6 +9,7 @@ import os
 import threading
 import time
 
+import psutil
 import requests
 from urllib3.util.retry import Retry
 
@@ -30,12 +31,24 @@ def _worker_exited(worker, timeout: float) -> bool:
     Waits up to `timeout` seconds on the worker's sentinel. True if it exited.
 
     A child the worker forks inherits the worker's end of the sentinel pipe,
-    so the sentinel stays quiet while such a child lives on. Being reparented
-    away from the worker catches that case.
+    so the sentinel stays quiet while such a child lives on. Checking the
+    worker's pid catches that case. The pid is checked directly rather than
+    compared with os.getppid(): under forkserver the ping process's OS parent
+    is the forkserver, not the worker.
     """
     if multiprocessing.connection.wait([worker.sentinel], timeout):
         return True
-    return os.getppid() != worker.pid
+    return not _pid_running(worker.pid)
+
+
+def _pid_running(pid: int) -> bool:
+    """True while `pid` runs. A zombie has exited even if nobody reaped it."""
+    try:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.AccessDenied:
+        return psutil.pid_exists(pid)
 
 
 class Heartbeat:
@@ -129,21 +142,33 @@ class Heartbeat:
         after the worker is gone. The request runs on a daemon thread while the
         ping process keeps watching the worker; if the worker exits first, the
         request is abandoned and dies with the process.
+
+        An error the request raises on that thread is re-raised here, so it
+        ends the ping process as it would without the thread.
         """
         worker = multiprocessing.parent_process()
         if worker is None:
             self._send_ping()
             return True
-        sender = threading.Thread(
-            target=self._send_ping, name="runpod-ping", daemon=True
-        )
+        errors = []
+
+        def send():
+            try:
+                self._send_ping()
+            except Exception as err:  # re-raised on the ping process below
+                errors.append(err)
+
+        sender = threading.Thread(target=send, name="runpod-ping", daemon=True)
         sender.start()
         while True:
             sender.join(SEND_CHECK_SECONDS)
-            if not sender.is_alive():
-                return True
             if _worker_exited(worker, 0):
                 return False
+            if sender.is_alive():
+                continue
+            if errors:
+                raise errors[0]
+            return True
 
     def _wait_for_next_ping(self) -> bool:
         """
@@ -158,8 +183,9 @@ class Heartbeat:
         A child the worker forks inherits the worker's end of the sentinel
         pipe, so the sentinel alone misses a worker that dies while such a
         child lives on. The wait is split into slices of at most
-        WORKER_CHECK_SECONDS, and between slices the ping process checks
-        whether it has been reparented away from the worker.
+        WORKER_CHECK_SECONDS, and after each slice the ping process checks
+        whether the worker's pid still runs. The worker is checked at least
+        once, even when the interval is zero.
         """
         worker = multiprocessing.parent_process()
         if worker is None:
@@ -167,11 +193,11 @@ class Heartbeat:
             return True
         deadline = time.monotonic() + self.PING_INTERVAL
         while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return True
+            remaining = max(0.0, deadline - time.monotonic())
             if _worker_exited(worker, min(remaining, WORKER_CHECK_SECONDS)):
                 return False
+            if remaining == 0:
+                return True
 
     def _send_ping(self):
         """

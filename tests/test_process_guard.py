@@ -4,6 +4,8 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
+import time
 import uuid
 
 import psutil
@@ -176,6 +178,34 @@ def test_reap_finds_orphans_left_during_grace(spawned, marker):
     assert str(orphan_pid) in reported[0]
 
 
+def test_reap_finds_children_started_after_an_empty_scan(spawned, marker):
+    """The first scan can find nothing while a session thread is about to
+    start a child; an empty scan must not end the grace period."""
+    env = {**os.environ, SESSION_MARKER_ENV: marker}
+    started = []
+
+    def start_child():
+        time.sleep(LAUNCH_DELAY_SECONDS)
+        child = subprocess.Popen(
+            [sys.executable, "-c", f"import time; time.sleep({SLEEP_SECONDS})"],
+            env=env,
+        )
+        started.append(child)
+        spawned.append(child.pid)
+
+    launcher = threading.Thread(target=start_child)
+    launcher.start()
+    try:
+        reported = reap_leaks(marker, psutil.Process(), grace_seconds=3)
+    finally:
+        launcher.join()
+
+    (child,) = started
+    assert len(reported) == 1
+    assert str(child.pid) in reported[0]
+    assert child.wait(timeout=KILL_WAIT_SECONDS) is not None
+
+
 def test_reap_kills_and_reports_survivors(spawned, marker):
     pid = _start_orphan(marker)
     spawned.append(pid)
@@ -196,6 +226,7 @@ def test_reap_allows_orphans_that_exit_within_grace(spawned, marker):
     assert reap_leaks(marker, psutil.Process(), grace_seconds=3) == []
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 def test_reap_treats_an_unreaped_zombie_as_exited(spawned, marker):
     parent_pid, zombie_pid = (
         int(pid)

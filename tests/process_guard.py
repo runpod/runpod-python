@@ -79,12 +79,12 @@ def reap_leaks(marker: str, root: psutil.Process, grace_seconds: float) -> list[
     process noticing its worker died) exit on their own. Every poll rescans,
     so a process orphaned during the grace period (a worker exits and leaves
     its ping process behind) is still found; the last scan runs at or after
-    the deadline. An empty scan ends the wait early: with no marked process
-    left, none can start another.
+    the deadline. An empty scan does not end the wait: a thread of `root`
+    can still start a marked process later in the grace period.
     """
     deadline = time.monotonic() + grace_seconds
     leaked = _running_leaks(marker, root)
-    while leaked and time.monotonic() < deadline:
+    while time.monotonic() < deadline:
         time.sleep(POLL_SECONDS)
         leaked = _running_leaks(marker, root)
 
