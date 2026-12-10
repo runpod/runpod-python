@@ -174,6 +174,12 @@ class Queue(_StubBase):
                 f"(App(env=...)); env= on Queue(image=...) sets container "
                 f"variables"
             )
+        if settings.get("max_concurrency", 1) != 1:
+            raise InvalidResourceError(
+                f"resource '{name}': max_concurrency does not reach a prebuilt "
+                f"image; set concurrency in the image's own handler (for a "
+                f"runpod worker, concurrency_modifier in serverless.start)"
+            )
         super().__init__(app=app.name, name=name, env=app.env)
         self._app = app
         resource_settings = {k: v for k, v in settings.items() if k != "args"}
@@ -330,9 +336,7 @@ class _StubRouteCaller:
         return block(self.aio(path, body, **kwargs))
 
     async def aio(self, path: str, body: Any = None, **kwargs: Any) -> Any:
-        return await self._stub._target().request(
-            self._method, path, body, **kwargs
-        )
+        return await self._stub._target().request(self._method, path, body, **kwargs)
 
 
 class Api(_StubBase):
