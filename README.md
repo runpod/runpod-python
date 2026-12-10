@@ -91,7 +91,9 @@ rp flash deploy         # deploy production endpoints
 To run a worker image you already built, declare a `Queue` on your app with
 `image=`. The image's own handler serves the jobs, and `args` replaces its start
 command (leave it out to keep the image's own). The other settings match
-`app.queue`. Keyword arguments become the job input:
+`app.queue`, except `max_concurrency`: the image sets its own concurrency (for
+a Runpod worker, `concurrency_modifier` in `runpod.serverless.start`). Keyword
+arguments become the job input:
 
 ```python
 echo = runpod.Queue(

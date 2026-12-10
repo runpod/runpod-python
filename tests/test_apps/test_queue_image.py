@@ -83,6 +83,23 @@ class TestRegistration:
         assert worker.spec.workers == (0, 3)
         assert worker.spec.idle_timeout == 5
 
+    def test_rejects_concurrency_the_image_cannot_see(self):
+        # a stock worker image reads concurrency from its own handler config,
+        # so a value here would be silently ignored
+        app = App("e2e")
+
+        with pytest.raises(InvalidResourceError, match="max_concurrency"):
+            Queue(app=app, name="mock", image=IMAGE, max_concurrency=4)
+
+        assert "mock" not in app.resources
+
+    def test_accepts_the_default_concurrency(self):
+        app = App("e2e")
+
+        worker = Queue(app=app, name="mock", image=IMAGE, max_concurrency=1)
+
+        assert worker.spec.max_concurrency == 1
+
     def test_takes_the_environment_from_the_app(self):
         app = App("e2e", env="staging")
 
