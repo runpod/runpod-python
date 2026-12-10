@@ -14,14 +14,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from runpod import loop_session
+from runpod import _loop_session as loop_session
 
 RUNS = 20
 
 
 def test_import_does_not_load_aiohttp():
     """importing the module stays cheap so lazy importers keep their gains."""
-    script = "import sys\nimport runpod.loop_session\nprint('aiohttp' in sys.modules)\n"
+    script = "import sys\nimport runpod._loop_session\nprint('aiohttp' in sys.modules)\n"
     result = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True, check=False
     )
@@ -101,7 +101,7 @@ def test_forked_child_does_not_close_parent_session():
     script = textwrap.dedent(
         """
         import asyncio, os, selectors
-        from runpod import loop_session
+        from runpod import _loop_session as loop_session
 
         # select() has no kernel object to lose across fork, unlike kqueue
         loop = asyncio.SelectorEventLoop(selectors.SelectSelector())
@@ -187,7 +187,7 @@ def _run_hand_closed_loops(hand_closed_loops: int, later_call: bool):
         f"""
         import asyncio, gc, threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-        from runpod import loop_session
+        from runpod import _loop_session as loop_session
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"

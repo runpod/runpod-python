@@ -103,7 +103,7 @@ async def run_graphql_query_async(
     """
     import aiohttp  # pylint: disable=import-outside-toplevel
 
-    from runpod.loop_session import get_session  # pylint: disable=import-outside-toplevel
+    from runpod._loop_session import get_session  # pylint: disable=import-outside-toplevel
 
     effective_api_key = None if anonymous else _resolve_api_key(api_key)
 

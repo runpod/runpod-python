@@ -12,7 +12,7 @@ from typing import Any
 import aiohttp
 
 from runpod import error
-from runpod.loop_session import get_session
+from runpod._loop_session import get_session
 from runpod.user_agent import USER_AGENT
 
 from ._rate_limit import _RetryBudget, _validate_retry_options, rate_limits
