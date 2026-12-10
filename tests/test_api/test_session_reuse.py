@@ -21,6 +21,8 @@ from runpod.api.rest import run_rest_request, run_rest_request_async
 CALLS = 5
 THREADS = 30
 SLOW_RESPONSE_SECONDS = 0.05
+# a fixed value is enough: any cookie the session keeps is sent back
+LB_COOKIE = "lb=1"
 
 
 class _CountingServer(ThreadingHTTPServer):
@@ -52,9 +54,7 @@ class _Handler(BaseHTTPRequestHandler):
         body = json.dumps({"data": {}, "id": "pod-1"}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
-        self.send_header(
-            "Set-Cookie", "lb=" + self.headers.get("Authorization", "")[-1:]
-        )
+        self.send_header("Set-Cookie", LB_COOKIE)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
