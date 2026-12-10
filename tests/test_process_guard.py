@@ -12,9 +12,15 @@ import psutil
 import pytest
 
 from tests import process_guard
-from tests.process_guard import SESSION_MARKER_ENV, leaked_processes, reap_leaks
+from tests.process_guard import (
+    SESSION_MARKER_ENV,
+    kill_if_running,
+    leaked_processes,
+    reap_leaks,
+)
 
 SLEEP_SECONDS = 30
+SLEEPER = "import time, sys; time.sleep(float(sys.argv[1]))"
 # Starts a sleeper and exits at once, so the sleeper is orphaned the way a
 # worker's ping process is when a test kills the worker.
 ORPHAN_LAUNCHER = textwrap.dedent(
@@ -97,8 +103,11 @@ def fixture_spawned():
     pids = []
     yield pids
     for pid in pids:
-        if psutil.pid_exists(pid):
-            psutil.Process(pid).kill()
+        try:
+            proc = psutil.Process(pid)
+        except psutil.NoSuchProcess:
+            continue  # exited and reaped: nothing to stop
+        kill_if_running(proc)
 
 
 @pytest.fixture(name="marker")
@@ -272,3 +281,23 @@ def test_reap_omits_a_process_that_exits_before_the_kill(monkeypatch, marker):
     monkeypatch.setattr(process_guard, "_running_leaks", lambda *_args: [gone])
 
     assert reap_leaks(marker, psutil.Process(), grace_seconds=0) == []
+
+
+def test_kill_if_running_kills_a_live_process():
+    child = subprocess.Popen([sys.executable, "-c", SLEEPER, str(SLEEP_SECONDS)])
+    try:
+        assert kill_if_running(psutil.Process(child.pid)) is True
+        assert child.wait(timeout=KILL_WAIT_SECONDS) != 0
+    finally:
+        child.kill()
+
+
+def test_kill_if_running_treats_a_reaped_process_as_gone():
+    """An orphan that exited is a zombie until init reaps it, so a pid check
+    can pass just before the reap and the kill then finds no process. That
+    is the process having exited, not a cleanup failure."""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone = psutil.Process(child.pid)
+    child.wait(timeout=KILL_WAIT_SECONDS)
+
+    assert kill_if_running(gone) is False

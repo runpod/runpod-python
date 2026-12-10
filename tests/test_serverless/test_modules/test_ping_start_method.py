@@ -28,7 +28,7 @@ import time
 import psutil
 import pytest
 
-from tests.process_guard import is_alive
+from tests.process_guard import is_alive, kill_if_running
 
 linux_only = pytest.mark.skipif(
     not sys.platform.startswith("linux"),
@@ -269,13 +269,9 @@ def test_ping_process_context_keeps_default_elsewhere(monkeypatch):
     assert worker_state.ping_process_context().get_start_method() == expected
 
 
-def _wait_for_exit(pid, timeout):
-    """True once `pid` has exited. An unreaped zombie counts as exited: in a
+def _wait_for_exit(proc, timeout):
+    """True once `proc` has exited. An unreaped zombie counts as exited: in a
     container whose PID 1 does not reap orphans, it never disappears."""
-    try:
-        proc = psutil.Process(pid)
-    except psutil.NoSuchProcess:
-        return True
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if not is_alive(proc):
@@ -284,15 +280,22 @@ def _wait_for_exit(pid, timeout):
     return False
 
 
-def _read_pids(path, timeout):
+def _read_processes(path, timeout):
+    """The processes whose pids the worker wrote to `path`. Held as
+    psutil.Process objects so cleanup can never act on a reused pid."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if path.exists():
             text = path.read_text(encoding="utf-8").split()
             if text:
-                return [int(pid) for pid in text]
+                return [psutil.Process(int(pid)) for pid in text]
         time.sleep(0.1)
     raise AssertionError(f"worker never wrote {path.name}")
+
+
+def _stop(processes):
+    for proc in processes:
+        kill_if_running(proc)
 
 
 def test_heartbeat_exits_when_worker_is_killed(tmp_path, ping_server):
@@ -320,20 +323,20 @@ def test_heartbeat_exits_when_worker_is_killed(tmp_path, ping_server):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    child_pid = None
+    children = []
     try:
         assert _wait_for_ping(PING_WAIT_SECONDS), "heartbeat never pinged"
-        (child_pid,) = _read_pids(child_pid_file, PING_WAIT_SECONDS)
+        children = _read_processes(child_pid_file, PING_WAIT_SECONDS)
+        (child,) = children
         proc.kill()
         proc.wait(timeout=SHUTDOWN_WAIT_SECONDS)
 
-        assert _wait_for_exit(child_pid, CHILD_EXIT_WAIT_SECONDS), (
+        assert _wait_for_exit(child, CHILD_EXIT_WAIT_SECONDS), (
             "ping process outlived the killed worker"
         )
     finally:
         proc.kill()
-        if child_pid is not None and psutil.pid_exists(child_pid):
-            psutil.Process(child_pid).kill()
+        _stop(children)
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
@@ -362,22 +365,20 @@ def test_heartbeat_exits_when_worker_dies_with_a_forked_child(tmp_path, ping_ser
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    pids = []
+    children = []
     try:
         assert _wait_for_ping(PING_WAIT_SECONDS), "heartbeat never pinged"
-        pids = _read_pids(child_pid_file, PING_WAIT_SECONDS)
-        heartbeat_pid = pids[0]
+        children = _read_processes(child_pid_file, PING_WAIT_SECONDS)
+        heartbeat = children[0]
         proc.kill()
         proc.wait(timeout=SHUTDOWN_WAIT_SECONDS)
 
-        assert _wait_for_exit(heartbeat_pid, CHILD_EXIT_WAIT_SECONDS), (
+        assert _wait_for_exit(heartbeat, CHILD_EXIT_WAIT_SECONDS), (
             "ping process outlived the killed worker"
         )
     finally:
         proc.kill()
-        for pid in pids:
-            if psutil.pid_exists(pid):
-                psutil.Process(pid).kill()
+        _stop(children)
 
 
 def test_heartbeat_exits_when_worker_is_killed_mid_ping(tmp_path, ping_server):
@@ -406,20 +407,20 @@ def test_heartbeat_exits_when_worker_is_killed_mid_ping(tmp_path, ping_server):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    child_pid = None
+    children = []
     try:
         assert _wait_for_ping(PING_WAIT_SECONDS), "heartbeat never sent a ping"
-        (child_pid,) = _read_pids(child_pid_file, PING_WAIT_SECONDS)
+        children = _read_processes(child_pid_file, PING_WAIT_SECONDS)
+        (child,) = children
         proc.kill()
         proc.wait(timeout=SHUTDOWN_WAIT_SECONDS)
 
-        assert _wait_for_exit(child_pid, CHILD_EXIT_WAIT_SECONDS), (
+        assert _wait_for_exit(child, CHILD_EXIT_WAIT_SECONDS), (
             "ping process stayed in a stalled request after the worker died"
         )
     finally:
         proc.kill()
-        if child_pid is not None and psutil.pid_exists(child_pid):
-            psutil.Process(child_pid).kill()
+        _stop(children)
 
 
 @needs_forkserver
@@ -458,20 +459,20 @@ def test_forkserver_child_notices_its_worker_is_killed(tmp_path):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    child_pid = None
+    children = []
     try:
-        (child_pid,) = _read_pids(child_pid_file, PING_WAIT_SECONDS)
-        assert is_alive(psutil.Process(child_pid)), "watcher exited early"
+        children = _read_processes(child_pid_file, PING_WAIT_SECONDS)
+        (child,) = children
+        assert is_alive(child), "watcher exited early"
         proc.kill()
         proc.wait(timeout=SHUTDOWN_WAIT_SECONDS)
 
-        assert _wait_for_exit(child_pid, CHILD_EXIT_WAIT_SECONDS), (
+        assert _wait_for_exit(child, CHILD_EXIT_WAIT_SECONDS), (
             "forkserver child outlived the killed worker"
         )
     finally:
         proc.kill()
-        if child_pid is not None and psutil.pid_exists(child_pid):
-            psutil.Process(child_pid).kill()
+        _stop(children)
 
 
 def test_heartbeat_exits_when_worker_is_killed_with_sub_second_interval(
@@ -501,19 +502,19 @@ def test_heartbeat_exits_when_worker_is_killed_with_sub_second_interval(
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    child_pid = None
+    children = []
     try:
-        (child_pid,) = _read_pids(child_pid_file, PING_WAIT_SECONDS)
+        children = _read_processes(child_pid_file, PING_WAIT_SECONDS)
+        (child,) = children
         proc.kill()
         proc.wait(timeout=SHUTDOWN_WAIT_SECONDS)
 
-        assert _wait_for_exit(child_pid, CHILD_EXIT_WAIT_SECONDS), (
+        assert _wait_for_exit(child, CHILD_EXIT_WAIT_SECONDS), (
             "ping process outlived the killed worker"
         )
     finally:
         proc.kill()
-        if child_pid is not None and psutil.pid_exists(child_pid):
-            psutil.Process(child_pid).kill()
+        _stop(children)
 
 
 def _heartbeat_with_worker(monkeypatch, interval, worker_exited):

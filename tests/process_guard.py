@@ -65,6 +65,22 @@ def is_alive(proc: psutil.Process) -> bool:
         return proc.is_running()
 
 
+def kill_if_running(proc: psutil.Process) -> bool:
+    """SIGKILL `proc`; False if it had already exited.
+
+    Checking first and killing second races: an exited orphan is a zombie
+    until init reaps it, so a check can see it just before the reap and the
+    kill then finds no process. psutil also raises NoSuchProcess when the pid
+    now belongs to a newer process, so the kill never reaches a stranger.
+    Other errors (e.g. AccessDenied) propagate: the process may still run.
+    """
+    try:
+        proc.kill()
+    except psutil.NoSuchProcess:
+        return False
+    return True
+
+
 def _describe(proc: psutil.Process) -> str:
     try:
         return f"pid {proc.pid}: {' '.join(proc.cmdline())}"
@@ -92,10 +108,9 @@ def reap_leaks(marker: str, root: psutil.Process, grace_seconds: float) -> list[
     for proc in leaked:
         description = _describe(proc)
         try:
-            proc.kill()
-        except psutil.NoSuchProcess:
-            # exited on its own after the last scan: not a leak
-            continue
+            if not kill_if_running(proc):
+                # exited on its own after the last scan: not a leak
+                continue
         except psutil.Error:
             # Kill failed (e.g. AccessDenied) but the process may still run,
             # so it stays in the report instead of being dropped.
