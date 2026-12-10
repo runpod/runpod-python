@@ -31,12 +31,12 @@ class TestFastAPI(unittest.TestCase):
         """
         module_location = "runpod.serverless.modules.rp_fastapi"
         env = {"RUNPOD_REALTIME_PORT": "1111", "RUNPOD_REALTIME_CONCURRENCY": "2"}
-        with patch.dict(os.environ, env), patch(
-            f"{module_location}.Heartbeat.start_ping", Mock()
-        ), patch(f"{module_location}.uvicorn", Mock()) as mock_uvicorn, patch(
-            f"{module_location}.log"
-        ) as mock_log:
-
+        with (
+            patch.dict(os.environ, env),
+            patch(f"{module_location}.Heartbeat.start_ping", Mock()),
+            patch(f"{module_location}.uvicorn", Mock()) as mock_uvicorn,
+            patch(f"{module_location}.log") as mock_log,
+        ):
             runpod.serverless.start({"handler": self.handler})
 
         mock_uvicorn.run.assert_called_once()
@@ -47,10 +47,11 @@ class TestFastAPI(unittest.TestCase):
     def test_single_concurrency_does_not_warn(self):
         """A concurrency of 1 is the supported case and stays quiet."""
         module_location = "runpod.serverless.modules.rp_fastapi"
-        with patch(f"{module_location}.Heartbeat.start_ping", Mock()), patch(
-            f"{module_location}.uvicorn", Mock()
-        ) as mock_uvicorn, patch(f"{module_location}.log") as mock_log:
-
+        with (
+            patch(f"{module_location}.Heartbeat.start_ping", Mock()),
+            patch(f"{module_location}.uvicorn", Mock()) as mock_uvicorn,
+            patch(f"{module_location}.log") as mock_log,
+        ):
             rp_fastapi.WorkerAPI({"handler": self.handler}).start_uvicorn(
                 api_concurrency=1
             )
@@ -376,23 +377,103 @@ class TestFastAPI(unittest.TestCase):
             assert "error" in error_status_return
 
 
-# Packages that only the fastapi[all] / uvicorn[standard] extras install.
+# Import modules that only the fastapi[all] / uvicorn[standard] extras
+# install, including their transitive dependencies. The opentelemetry
+# namespace is shared with opentelemetry-api (a core fastapi dependency),
+# so only the extras-only subpackages are blocked.
 EXTRAS_ONLY_MODULES = (
-    "fastapi_cli",
-    "httpx",
-    "uvloop",
-    "httptools",
-    "websockets",
-    "watchfiles",
+    "agent_detector",
+    "detect_installer",
+    "dns",
     "dotenv",
     "email_validator",
-    "multipart",
+    "fastapi_cli",
+    "fastapi_cloud_cli",
+    "fastar",
+    "google",
+    "httpcore",
+    "httpcore2",
+    "httptools",
+    "httpx",
+    "httpx2",
+    "itsdangerous",
     "jinja2",
+    "markupsafe",
+    "multipart",
+    "opentelemetry.exporter",
+    "opentelemetry.sdk",
     "orjson",
-    "ujson",
-    "yaml",
+    "pydantic_extra_types",
+    "pydantic_settings",
+    "python_multipart",
+    "rich_toolkit",
+    "rignore",
     "sentry_sdk",
+    "shellingham",
+    "truststore",
+    "typer",
+    "ujson",
+    "uvloop",
+    "watchfiles",
+    "websockets",
+    "yaml",
 )
+
+
+def _requirement_closure(root, extras=frozenset()):
+    """Distribution names reachable from root[extras] via installed metadata.
+
+    Distributions that are not installed are kept in the result but not
+    expanded, since their own requirements cannot be read.
+    """
+    from importlib import metadata
+
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    seen = set()
+    pending = [(root, frozenset(extras))]
+    while pending:
+        name, wanted = pending.pop()
+        key = (canonicalize_name(name), wanted)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            requirements = metadata.requires(name) or []
+        except metadata.PackageNotFoundError:
+            continue
+        envs = [{"extra": extra} for extra in (wanted or {""})]
+        for raw in requirements:
+            req = Requirement(raw)
+            if req.marker and not any(req.marker.evaluate(env) for env in envs):
+                continue
+            pending.append((req.name, frozenset(req.extras)))
+    return {name for name, _ in seen}
+
+
+def test_extras_only_modules_cover_installed_fastapi_extras():
+    """Every installed module that only fastapi[all] supplies is blocked.
+
+    The smoke test below proves the server runs without the extras, but only
+    for modules it blocks. If the test environment installs a package that a
+    clean `pip install runpod` would not, and the module list misses it, a
+    runtime import of that package would pass here and fail for users.
+    """
+    from importlib import metadata
+
+    from packaging.utils import canonicalize_name
+
+    extras_only = _requirement_closure("fastapi", {"all"}) - _requirement_closure(
+        "runpod"
+    )
+    installed = {
+        module
+        for module, dists in metadata.packages_distributions().items()
+        if not module.startswith("_")
+        and {canonicalize_name(dist) for dist in dists} <= extras_only
+    }
+    assert installed - set(EXTRAS_ONLY_MODULES) == set()
 
 
 # Hard bounds for the live-server smoke test, in seconds.
