@@ -105,9 +105,14 @@ CHILD_EXIT_WAIT_SECONDS = 5
 
 class _PingRecorder(http.server.BaseHTTPRequestHandler):
     pings = []
+    # While set, requests are recorded but get no response until released.
+    stall = False
+    release = threading.Event()
 
     def do_GET(self):  # noqa: N802 - http.server API
         _PingRecorder.pings.append(self.path)
+        if _PingRecorder.stall:
+            _PingRecorder.release.wait()
         self.send_response(200)
         self.end_headers()
 
@@ -118,10 +123,13 @@ class _PingRecorder(http.server.BaseHTTPRequestHandler):
 @pytest.fixture(name="ping_server")
 def fixture_ping_server():
     _PingRecorder.pings = []
+    _PingRecorder.stall = False
+    _PingRecorder.release = threading.Event()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _PingRecorder)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield server
+    _PingRecorder.release.set()
     server.shutdown()
     server.server_close()
 
@@ -310,3 +318,45 @@ def test_heartbeat_exits_when_worker_dies_with_a_forked_child(tmp_path, ping_ser
         for pid in pids:
             if psutil.pid_exists(pid):
                 psutil.Process(pid).kill()
+
+
+def test_heartbeat_exits_when_worker_is_killed_mid_ping(tmp_path, ping_server):
+    """A ping endpoint that accepts the request but never answers holds the
+    heartbeat in the request for its timeout and every retry. The heartbeat
+    must still exit as soon as its worker dies."""
+    _PingRecorder.stall = True
+    worker = tmp_path / "worker.py"
+    worker.write_text(KILLED_WORKER_SCRIPT, encoding="utf-8")
+    child_pid_file = tmp_path / "child.pid"
+    port = ping_server.server_address[1]
+
+    env = {
+        **os.environ,
+        "CHILD_PID_FILE": str(child_pid_file),
+        "HOLD_SECONDS": str(PING_WAIT_SECONDS * 4),
+        "RUNPOD_AI_API_KEY": "test-key",
+        "RUNPOD_POD_ID": "test-pod",
+        "RUNPOD_PING_INTERVAL": LONG_PING_INTERVAL_MS,
+        "RUNPOD_WEBHOOK_PING": f"http://127.0.0.1:{port}/ping/$RUNPOD_POD_ID",
+    }
+    proc = subprocess.Popen(
+        [sys.executable, str(worker)],
+        cwd=tmp_path,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    child_pid = None
+    try:
+        assert _wait_for_ping(PING_WAIT_SECONDS), "heartbeat never sent a ping"
+        (child_pid,) = _read_pids(child_pid_file, PING_WAIT_SECONDS)
+        proc.kill()
+        proc.wait(timeout=SHUTDOWN_WAIT_SECONDS)
+
+        assert _wait_for_exit(child_pid, CHILD_EXIT_WAIT_SECONDS), (
+            "ping process stayed in a stalled request after the worker died"
+        )
+    finally:
+        proc.kill()
+        if child_pid is not None and psutil.pid_exists(child_pid):
+            psutil.Process(child_pid).kill()

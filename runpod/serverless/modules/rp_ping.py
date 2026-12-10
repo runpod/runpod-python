@@ -6,6 +6,7 @@ The heartbeat is responsible for sending periodic pings to the Runpod server.
 import multiprocessing
 import multiprocessing.connection
 import os
+import threading
 import time
 
 import requests
@@ -20,6 +21,21 @@ log = RunPodLogger()
 
 # Longest the ping process goes without checking that its worker still runs.
 WORKER_CHECK_SECONDS = 1
+# How often the ping process checks its worker while a ping request is open.
+SEND_CHECK_SECONDS = 0.1
+
+
+def _worker_exited(worker, timeout: float) -> bool:
+    """
+    Waits up to `timeout` seconds on the worker's sentinel. True if it exited.
+
+    A child the worker forks inherits the worker's end of the sentinel pipe,
+    so the sentinel stays quiet while such a child lives on. Being reparented
+    away from the worker catches that case.
+    """
+    if multiprocessing.connection.wait([worker.sentinel], timeout):
+        return True
+    return os.getppid() != worker.pid
 
 
 class Heartbeat:
@@ -98,10 +114,36 @@ class Heartbeat:
         Sends heartbeat pings to the Runpod server until interrupted.
         """
         while True:
-            self._send_ping()
-            worker_alive = self._wait_for_next_ping()
+            worker_alive = self._send_ping_while_worker_runs()
+            if worker_alive:
+                worker_alive = self._wait_for_next_ping()
             if test or not worker_alive:
                 return
+
+    def _send_ping_while_worker_runs(self) -> bool:
+        """
+        Sends one ping. Returns False if the worker exits before it finishes.
+
+        A ping endpoint that accepts the request but never answers would hold
+        the ping process in the request for its timeout and every retry, long
+        after the worker is gone. The request runs on a daemon thread while the
+        ping process keeps watching the worker; if the worker exits first, the
+        request is abandoned and dies with the process.
+        """
+        worker = multiprocessing.parent_process()
+        if worker is None:
+            self._send_ping()
+            return True
+        sender = threading.Thread(
+            target=self._send_ping, name="runpod-ping", daemon=True
+        )
+        sender.start()
+        while True:
+            sender.join(SEND_CHECK_SECONDS)
+            if not sender.is_alive():
+                return True
+            if _worker_exited(worker, 0):
+                return False
 
     def _wait_for_next_ping(self) -> bool:
         """
@@ -128,10 +170,7 @@ class Heartbeat:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return True
-            timeout = min(remaining, WORKER_CHECK_SECONDS)
-            if multiprocessing.connection.wait([worker.sentinel], timeout):
-                return False
-            if os.getppid() != worker.pid:
+            if _worker_exited(worker, min(remaining, WORKER_CHECK_SECONDS)):
                 return False
 
     def _send_ping(self):
