@@ -79,6 +79,7 @@ test = [
     "pytest-timeout",
     "pytest-watch",
     "pytest",
+    "pytest-xdist>=3.9.0",
 ]
 
 [build-system]
@@ -90,6 +91,11 @@ dependencies = { file = ["requirements.txt"] }
 
 # Used by pytest coverage
 [tool.coverage.run]
+# sys.monitoring tracing is much cheaper than sys.settrace on Python 3.12+.
+# Python 3.11 has no sys.monitoring and keeps the default core; silence that
+# fallback warning because pytest turns warnings into errors.
+core = "sysmon"
+disable_warnings = ["no-sysmon"]
 omit = [
     "runpod/_version.py",
     "runpod/serverless/binaries/*",
