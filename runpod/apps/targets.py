@@ -13,9 +13,8 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-import aiohttp
-
 from .._hosts import endpoint_domain
+from .._lazy import LazyModule
 from .._loop_session import get_session
 from ..user_agent import APPS_USER_AGENT
 from .errors import (
@@ -32,6 +31,9 @@ from .utils.events import emit
 from .utils.http import raise_for_status
 from .utils.network import api_key as _api_key
 from .utils.network import endpoint_url_base as _endpoint_url_base
+
+# deferred: aiohttp is only needed once a request is made
+aiohttp = LazyModule("aiohttp")
 
 # the sentinel pseudo-endpoint id; ai-api resolves the real endpoint from
 # the X-Flash-App / X-Flash-Environment / X-Flash-Endpoint headers.

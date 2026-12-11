@@ -8,8 +8,7 @@ absent from rest. management verbs for the wider sdk stay in runpod.api.ctl_comm
 from copy import deepcopy
 from typing import Any
 
-import aiohttp
-
+from .._lazy import LazyModule
 from ..api.ctl_commands import _cpu_config, _path_segment, _split_values
 from ..api.graphql import run_graphql_query_async
 from ..api.mutations import apps as app_mutations
@@ -20,6 +19,9 @@ from ..error import AuthenticationError, QueryError
 from ..user_agent import APPS_USER_AGENT
 from .errors import AppHTTPError
 from .utils.http import raise_for_status
+
+# deferred: aiohttp is only needed once a request is made
+aiohttp = LazyModule("aiohttp")
 
 _TRANSPORT_RETRIES = 4
 
