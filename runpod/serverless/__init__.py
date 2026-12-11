@@ -11,7 +11,7 @@ import os
 import signal
 import sys
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..version import __version__ as runpod_version
 from .modules.rp_fitness import register_fitness_check
@@ -37,6 +37,14 @@ _LAZY_ATTRS = {
     "utils": ("runpod.serverless.utils", None),
     "worker": ("runpod.serverless.worker", None),
 }
+
+# type checkers cannot see through __getattr__; mirror the lazy table so
+# consumers keep the real signatures (tests/test_init_typing.py keeps it in sync)
+if TYPE_CHECKING:
+    from . import utils as utils
+    from . import worker as worker
+    from .modules.rp_progress import progress_update as progress_update
+    from .utils.rp_volume_cache import VolumeCache as VolumeCache
 
 
 def __getattr__(name):

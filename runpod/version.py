@@ -11,10 +11,17 @@ without a generated module, such as a source checkout that was never installed.
 """
 
 import sys
+from typing import TYPE_CHECKING
 
 UNKNOWN_VERSION = "unknown"
 
 _METADATA_NAMES = ("PackageNotFoundError", "version")
+
+# type checkers cannot see through __getattr__; keep the real definitions
+# visible (tests/test_init_typing.py keeps this in sync with _METADATA_NAMES)
+if TYPE_CHECKING:
+    from importlib.metadata import PackageNotFoundError as PackageNotFoundError
+    from importlib.metadata import version as version
 
 
 def __getattr__(name):

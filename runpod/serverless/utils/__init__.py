@@ -1,6 +1,7 @@
-""" Allows for the import of all modules in the utils directory. """
+"""Allows for the import of all modules in the utils directory."""
 
 import importlib
+from typing import TYPE_CHECKING
 
 # resolved on first access (PEP 562): rp_download and rp_upload pull in
 # requests, tqdm and the ssrf guard, which workers that never download or
@@ -15,6 +16,17 @@ _LAZY_ATTRS = {
 # submodules that the former eager imports bound on this package; resolved
 # lazily and kept out of __all__
 _LAZY_SUBMODULES = ("rp_download", "rp_upload", "rp_volume_cache")
+
+# type checkers cannot see through __getattr__; mirror the lazy names so
+# consumers keep the real signatures (tests/test_init_typing.py keeps it in sync)
+if TYPE_CHECKING:
+    from . import rp_download as rp_download
+    from . import rp_upload as rp_upload
+    from . import rp_volume_cache as rp_volume_cache
+    from .rp_download import download_files_from_urls as download_files_from_urls
+    from .rp_upload import upload_file_to_bucket as upload_file_to_bucket
+    from .rp_upload import upload_in_memory_object as upload_in_memory_object
+    from .rp_volume_cache import VolumeCache as VolumeCache
 
 __all__ = list(_LAZY_ATTRS)
 
