@@ -5,12 +5,20 @@ cost for every serverless worker and for tools that only need ``runpod``), while
 every name that was importable before must still resolve.
 """
 
+import importlib.util
 import json
 import subprocess
 import sys
 import textwrap
 
 import pytest
+
+# built wheels ship the generated runpod/_version.py; a source checkout that was
+# never installed lacks it and reads the version from package metadata, so
+# runpod._version and importlib.metadata are only expected in the first layout
+HAS_GENERATED_VERSION = importlib.util.find_spec("runpod._version") is not None
+GENERATED_VERSION_NAMES = ["_version"] if HAS_GENERATED_VERSION else []
+METADATA_MODULES = ["importlib.metadata"] if HAS_GENERATED_VERSION else []
 
 # names present on the package before the lazy-import refactor (dunders excluded)
 RUNPOD_NAMES = [
@@ -21,7 +29,7 @@ RUNPOD_NAMES = [
     "_load_api_key",
     "_selected_profile",
     "_startup",
-    "_version",
+    *GENERATED_VERSION_NAMES,
     "api_key",
     "cli",
     "endpoint_url_base",
@@ -65,7 +73,7 @@ HEAVY_FOR_BARE_RUNPOD = [
     "yarl",
     "tomlkit",
     "tomli",
-    "importlib.metadata",
+    *METADATA_MODULES,
     "requests",
 ]
 HEAVY_FOR_SERVERLESS = [
@@ -74,7 +82,7 @@ HEAVY_FOR_SERVERLESS = [
     "yarl",
     "tomlkit",
     "tomli",
-    "importlib.metadata",
+    *METADATA_MODULES,
 ]
 
 
@@ -105,14 +113,12 @@ def _loaded_after_import(statement: str, modules: list[str]) -> list[str]:
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
-@pytest.mark.parametrize("module", HEAVY_FOR_BARE_RUNPOD)
-def test_import_runpod_does_not_load_heavy_module(module):
-    assert module not in _loaded_after_import("import runpod", [module])
+def test_import_runpod_does_not_load_heavy_modules():
+    assert _loaded_after_import("import runpod", HEAVY_FOR_BARE_RUNPOD) == []
 
 
-@pytest.mark.parametrize("module", HEAVY_FOR_SERVERLESS)
-def test_import_serverless_does_not_load_heavy_module(module):
-    assert module not in _loaded_after_import("import runpod.serverless", [module])
+def test_import_serverless_does_not_load_heavy_modules():
+    assert _loaded_after_import("import runpod.serverless", HEAVY_FOR_SERVERLESS) == []
 
 
 def test_runpod_names_still_resolve():
@@ -176,10 +182,11 @@ def test_api_key_assignment_and_env_resolution():
 
 def test_version_module_still_exposes_metadata_names():
     result = _run_isolated(
-        """
+        f"""
         import sys
         import runpod.version as v
-        assert "importlib.metadata" not in sys.modules
+        if {HAS_GENERATED_VERSION!r}:
+            assert "importlib.metadata" not in sys.modules
         from runpod.version import PackageNotFoundError, version
         assert callable(version) and issubclass(PackageNotFoundError, Exception)
         print("ok")
