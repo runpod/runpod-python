@@ -38,10 +38,9 @@ aiohttp = LazyModule("aiohttp")
 # job input sent for a call with no arguments. the job queue drops an empty
 # input object before a worker takes the job, and released runpod workers
 # then reject the job for a missing input, so it times out and retries.
-# runpod/runpod-python#801 makes the worker accept a job without input.
-# once a runpod release containing #801 is out, a no-argument call on an
-# image queue sends plain {} instead, and image queues need that runpod
-# version or later.
+# runpod 2.5.0 and later accept a job without input, so a no-argument call
+# on an image queue sends plain {} and image queues need runpod 2.5.0 or
+# later. calls that may reach an older worker keep the placeholder.
 EMPTY_INPUT_PLACEHOLDER: Final[Mapping[str, bool]] = MappingProxyType({"__empty": True})
 
 
