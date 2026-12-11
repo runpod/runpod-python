@@ -83,6 +83,11 @@ HEAVY_FOR_SERVERLESS = [
     "tomlkit",
     "tomli",
     *METADATA_MODULES,
+    "requests",
+    "runpod.serverless.utils.rp_download",
+    "runpod.serverless.utils.rp_ssrf",
+    "runpod.serverless.utils.rp_upload",
+    "runpod.serverless.utils.rp_volume_cache",
 ]
 
 
@@ -168,13 +173,15 @@ def test_from_imports_of_public_serverless_names():
 def test_api_key_assignment_and_env_resolution():
     result = _run_isolated(
         """
+        import os
         import runpod
+        # set after the import so import-time capture of the env would fail
+        os.environ["RUNPOD_API_KEY"] = "from-env"
         assert runpod.api_key == "from-env"
         runpod.api_key = "assigned"
         assert runpod.api_key == "assigned"
         print("ok")
-        """,
-        env_extra={"RUNPOD_API_KEY": "from-env"},
+        """
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ok"
@@ -294,16 +301,38 @@ def test_utils_submodule_attributes_resolve_on_fresh_import():
 def test_runpod_dir_lists_deferred_and_lazy_names_without_resolving_them():
     result = _run_isolated(
         """
-        import json
+        import json, sys
         import runpod
+        before = set(sys.modules)
         listed = dir(runpod)
+        assert set(sys.modules) == before, "dir() imported modules"
         assert "api_key" not in runpod.__dict__, "dir() resolved api_key"
+        resolved = [n for n in runpod._LAZY_ATTRS if n in runpod.__dict__]
+        assert resolved == [], f"dir() resolved lazy names: {resolved}"
         expected = ["api_key", *runpod._LAZY_ATTRS]
         print(json.dumps([n for n in expected if n not in listed]))
         """
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout.strip()) == []
+
+
+def test_version_metadata_names_are_stable_after_first_read():
+    result = _run_isolated(
+        """
+        import importlib.metadata
+        import runpod.version as v
+        original = v.version
+        original_error = v.PackageNotFoundError
+        importlib.metadata.version = lambda _name: "patched"
+        importlib.metadata.PackageNotFoundError = LookupError
+        assert v.version is original
+        assert v.PackageNotFoundError is original_error
+        print("ok")
+        """
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
 
 
 def test_version_dir_and_wildcard_expose_metadata_names():

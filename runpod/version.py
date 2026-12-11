@@ -38,7 +38,11 @@ def __getattr__(name):
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     from importlib import metadata  # pylint: disable=import-outside-toplevel
 
-    return getattr(metadata, name)
+    # bind on first read so later patches of importlib.metadata do not change
+    # this module's attribute, matching the former eager import
+    value = getattr(metadata, name)
+    globals()[name] = value
+    return value
 
 
 def __dir__():
