@@ -338,3 +338,64 @@ def test_kill_if_running_treats_a_reaped_process_as_gone():
     child.wait(timeout=KILL_WAIT_SECONDS)
 
     assert kill_if_running(gone) is False
+
+
+LEAKY_TEST = textwrap.dedent(
+    """
+    import subprocess
+    import sys
+
+
+    def test_leaves_a_sleeper(tmp_path_factory):
+        sleeper = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        with open({pid_file!r}, "w") as out:
+            out.write(str(sleeper.pid))
+    """
+)
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+@pytest.mark.parametrize("workers", ["0", "1"])
+def test_session_fails_when_a_test_leaks_a_process(tmp_path, workers):
+    """The guard fails the run whether the suite runs in one process or in
+    xdist workers, whose exit status does not reach the controller."""
+    pid_file = tmp_path / "sleeper.pid"
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    (tmp_path / "test_leak.py").write_text(LEAKY_TEST.format(pid_file=str(pid_file)))
+    env = {**os.environ, "PYTHONPATH": REPO_ROOT}
+    env.pop(SESSION_MARKER_ENV, None)
+    try:
+        run = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-p",
+                "tests.conftest",
+                "-p",
+                "no:cacheprovider",
+                "-n",
+                workers,
+                str(tmp_path),
+            ],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    finally:
+        if pid_file.exists():
+            try:
+                kill_if_running(psutil.Process(int(pid_file.read_text())))
+            except psutil.NoSuchProcess:
+                pass
+
+    assert run.returncode == pytest.ExitCode.TESTS_FAILED, run.stdout + run.stderr
+    assert "processes left running after the test session" in run.stdout
