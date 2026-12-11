@@ -10,8 +10,9 @@ import inspect
 import json
 import math
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Callable
-from typing import Any
+from collections.abc import AsyncIterator, Callable, Mapping
+from types import MappingProxyType
+from typing import Any, Final
 
 from .._hosts import endpoint_domain
 from .._lazy import LazyModule
@@ -33,6 +34,20 @@ from .utils.network import endpoint_url_base as _endpoint_url_base
 
 # deferred: aiohttp is only needed once a request is made
 aiohttp = LazyModule("aiohttp")
+
+# job input sent for a call with no arguments. the job queue drops an empty
+# input object before a worker takes the job, and released runpod workers
+# then reject the job for a missing input, so it times out and retries.
+# runpod 2.5.0 and later accept a job without input, so a no-argument call
+# on an image queue sends plain {} and image queues need runpod 2.5.0 or
+# later. calls that may reach an older worker keep the placeholder.
+EMPTY_INPUT_PLACEHOLDER: Final[Mapping[str, bool]] = MappingProxyType({"__empty": True})
+
+
+def empty_input() -> dict[str, Any]:
+    """a fresh copy of the no-argument job input, safe for callers to mutate."""
+    return dict(EMPTY_INPUT_PLACEHOLDER)
+
 
 # the sentinel pseudo-endpoint id; ai-api resolves the real endpoint from
 # the X-Flash-App / X-Flash-Environment / X-Flash-Endpoint headers.
@@ -83,10 +98,8 @@ def args_to_input(fn: Callable, args: tuple, kwargs: dict) -> dict[str, Any]:
             )
         body[params[i]] = arg
     body.update(kwargs)
-    # the platform strips empty input dicts from jobs; keep one field so
-    # the worker's job polling never sees a missing input
     if not body:
-        body = {"__empty": True}
+        return empty_input()
     return body
 
 
@@ -681,11 +694,15 @@ class LiveTarget(InvocationTarget):
         resource_name: str = "",
         events: object | None = None,
         api=None,
+        raw: bool = False,
     ):
         self.endpoint_id = endpoint_id
         self.resource_name = resource_name
         self.events = events
         self.api = api
+        # raw endpoints run a prebuilt worker image's own handler, so
+        # job output is returned as the worker produced it
+        self.raw = raw
         self._client = QueueClient(endpoint_id, _headers)
         self._source_target: Any | None = None
         self._source_resource: str = ""
@@ -755,6 +772,8 @@ class LiveTarget(InvocationTarget):
 
     def unwrap(self, data: dict[str, Any]) -> Any:
         output = unwrap_job_output(data)
+        if self.raw:
+            return output
         # the live handler is a generator handler, so job output is an
         # aggregated list: one plain response for normal functions,
         # __stream__-marked chunk envelopes for generator functions
@@ -770,6 +789,8 @@ class LiveTarget(InvocationTarget):
 
     def _unwrap_response(self, output: Any) -> Any:
         require_json_value(output, "queue results must be JSON-serializable")
+        if self.raw:
+            return output
         if isinstance(output, dict) and "success" in output:
             from .serialization import unwrap_function_response
 

@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from runpod.apps import App
+from runpod.apps import App, Queue
 from runpod.apps.app import _clear_registry
 from runpod.apps.build import (
     BuildError,
@@ -529,6 +529,23 @@ def test_image_package_sources_stay_blocked_without_gpu_only_images(
     assert "dependency 'torch'" in str(exc.value)
     assert "--exclude does not bypass source checks" in str(exc.value)
     assert "GPU-only apps" in str(exc.value)
+
+
+def test_image_queue_keeps_gpu_only_source_overrides(tmp_path, image_package_source):
+    write_dependencies(tmp_path, ["torch==2.5.1"])
+    config = tmp_path / "pyproject.toml"
+    config.write_text(
+        config.read_text() + image_package_source.replace("PACKAGE", "torch")
+    )
+    app = App("gpu-only")
+
+    @app.queue(name="gpu", gpu="AMPERE_16")
+    def gpu():
+        pass
+
+    Queue(app=app, name="mock", image="runpod/mock-worker:latest", cpu="cpu3c-1-2")
+
+    assert collect_requirements(tmp_path, app) == ["torch==2.5.1"]
 
 
 def test_gpu_only_user_exclusion_does_not_bypass_source_checks(

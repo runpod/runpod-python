@@ -239,10 +239,20 @@ def _pyproject_requirements(
     return requirements
 
 
+def _artifact_resources(app) -> list:
+    """resources whose workers load the shared artifact.
+
+    image queues run a prebuilt worker image's own handler and never load
+    the artifact, so they take no part in what it vendors or excludes.
+    """
+    return [h for h in app.resources.values() if not h.spec.image_only]
+
+
 def collect_requirements(project_root: Path, app) -> list[str]:
     """collect constraints and reject incompatible unconditional version pins."""
-    gpu_only = bool(app.resources) and all(
-        handle.spec.gpu and not handle.spec.image for handle in app.resources.values()
+    resources = _artifact_resources(app)
+    gpu_only = bool(resources) and all(
+        handle.spec.gpu and not handle.spec.image for handle in resources
     )
     requirements = [
         (req, "requirements.txt") for req in _requirements_txt(project_root)
@@ -514,8 +524,7 @@ def installed_closure(env_dir: Path, roots: list[str]) -> set:
     transformers[torch] does). unreadable metadata counts every
     installed distribution as pulled in."""
     requires = {
-        name: _requires_dist(d)
-        for name, d in _installed_dist_infos(env_dir).items()
+        name: _requires_dist(d) for name, d in _installed_dist_infos(env_dir).items()
     }
     parsed_roots = [_parse_requirement(r) for r in roots]
     stack = [
@@ -898,6 +907,12 @@ def build_environment(
     env_dir = scratch / "env"
     env_dir.mkdir(parents=True, exist_ok=True)
 
+    resources = _artifact_resources(app)
+    if app.resources and not resources:
+        # only image queues: no worker loads the artifact, so project
+        # dependencies are neither vendored nor checked against it
+        return BuildResult(env_dir=env_dir)
+
     user_requirements = collect_requirements(project_root, app)
     reject_runpod_dependency(user_requirements)
     # size-prohibitive packages come preinstalled only on the builtin
@@ -908,7 +923,6 @@ def build_environment(
     # limit. it would still shadow the gpu image's torch, so an app with
     # any builtin gpu resource excludes them app-wide (the artifact is
     # shared), as runpod-flash did
-    resources = list(app.resources.values())
     auto_exclude = not any(h.spec.image for h in resources) and any(
         h.spec.gpu for h in resources
     )
