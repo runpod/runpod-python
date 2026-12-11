@@ -3,7 +3,7 @@
 # pylint: disable=too-few-public-methods,R0801
 
 import asyncio
-from typing import Any, Dict, Optional
+from typing import Any
 
 from runpod.endpoint.helpers import FINAL_STATES, is_completed, raise_for_job_state
 from runpod.http_client import ClientSession
@@ -36,7 +36,7 @@ class Job:
         self.job_output = None
         self.job_error = None
 
-    async def _fetch_job(self, source: str = "status") -> Dict[str, Any]:
+    async def _fetch_job(self, source: str = "status") -> dict[str, Any]:
         """Returns the raw json of the status, raises an exception if invalid.
 
         Args:
@@ -96,7 +96,7 @@ class Job:
         if timeout > 0:
             try:
                 await asyncio.wait_for(self._wait_for_completion(), timeout)
-            except asyncio.TimeoutError as exc:
+            except TimeoutError as exc:
                 raise TimeoutError("Job timed out.") from exc
 
         job_data = await self._fetch_job()
@@ -132,7 +132,7 @@ class Endpoint:
     """Class for running endpoint"""
 
     def __init__(self, endpoint_id: str, session: ClientSession, 
-                 api_key: Optional[str] = None):
+                 api_key: str | None = None):
         """
         Initialize an async Endpoint instance.
         
@@ -143,6 +143,8 @@ class Endpoint:
         """
         from runpod import (  # pylint: disable=import-outside-toplevel
             api_key as global_api_key,
+        )
+        from runpod import (
             endpoint_url_base,
         )
         

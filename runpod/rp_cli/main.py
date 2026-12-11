@@ -17,7 +17,6 @@ import click
 
 from runpod.rp_cli.lazy import LazyGroup
 
-
 # commands whose output would be polluted by (or that manage) the
 # update notice
 _UPDATE_CHECK_EXCLUDED = frozenset({"completion", "flash", "update"})
@@ -397,7 +396,7 @@ def dev(target, once, entrypoint_selector):
     import queue as _queue
     import threading
 
-    stdin_lines: "_queue.Queue[str]" = _queue.Queue()
+    stdin_lines: _queue.Queue[str] = _queue.Queue()
 
     def _stdin_reader() -> None:
         for line in sys.stdin:
@@ -1246,7 +1245,7 @@ def _mount_groups() -> None:
     cli.add_lazy_command(
         "volume",
         "runpod.rp_cli.volume:volume",
-        "Create, list, resize, and delete volumes, and transfer files to them.",
+        "Create, list, resize, and delete volumes, and manage files on them.",
     )
     cli.add_lazy_command(
         "endpoint",

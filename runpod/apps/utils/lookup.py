@@ -1,15 +1,16 @@
 """shared name-or-id resolution for named platform resources."""
 
-from typing import Any, Callable, Dict, List, Optional
+from collections.abc import Callable
+from typing import Any
 
 
 def find_by_id_or_name(
-    items: List[Dict[str, Any]],
+    items: list[dict[str, Any]],
     ref: str,
     *,
     noun: str,
     error: Callable[[str], Exception],
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """find the item whose id equals ref, else the unique name match.
 
     returns None when nothing matches. raises error(message) when a

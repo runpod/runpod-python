@@ -1,6 +1,5 @@
 """ Helper functions for the Runpod Endpoint API. """
 
-from typing import Optional
 
 from runpod.error import JobError
 
@@ -22,7 +21,7 @@ def is_completed(status: str) -> bool:
     return status in FINAL_STATES
 
 
-def raise_for_job_state(job_id: str, status: str, error: Optional[str] = None) -> None:
+def raise_for_job_state(job_id: str, status: str, error: str | None = None) -> None:
     """Raise JobError when a job ended in a final state other than COMPLETED."""
     if status != "COMPLETED" and is_completed(status):
         raise JobError(job_id, status, error)

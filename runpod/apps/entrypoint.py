@@ -10,9 +10,10 @@ run it (sync or async). importing the module never executes it.
 
 import asyncio
 import inspect
-from typing import Any, Callable, List, Optional
+from collections.abc import Callable
+from typing import Any
 
-_ENTRYPOINTS: List[Callable] = []
+_ENTRYPOINTS: list[Callable] = []
 
 
 def local_entrypoint(fn: Callable) -> Callable:
@@ -24,17 +25,17 @@ def local_entrypoint(fn: Callable) -> Callable:
     return fn
 
 
-def get_entrypoint() -> Optional[Callable]:
+def get_entrypoint() -> Callable | None:
     """the most recently registered entrypoint, if any."""
     return _ENTRYPOINTS[-1] if _ENTRYPOINTS else None
 
 
-def get_entrypoints() -> List[Callable]:
+def get_entrypoints() -> list[Callable]:
     """return the registered entry hooks."""
     return list(_ENTRYPOINTS)
 
 
-def select_entrypoint(selector: Optional[str] = None) -> Optional[Callable]:
+def select_entrypoint(selector: str | None = None) -> Callable | None:
     """select a registered hook by module:function, requiring an unambiguous choice."""
     named = [(f"{fn.__module__}:{fn.__name__}", fn) for fn in _ENTRYPOINTS]
 
@@ -57,7 +58,7 @@ def select_entrypoint(selector: Optional[str] = None) -> Optional[Callable]:
     )
 
 
-def _restore_entrypoints(entrypoints: List[Callable]) -> None:
+def _restore_entrypoints(entrypoints: list[Callable]) -> None:
     """restore the entry hook registry."""
     _ENTRYPOINTS[:] = entrypoints
 

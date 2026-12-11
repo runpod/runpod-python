@@ -79,7 +79,7 @@ class TestRunPrestartHooksAsync(unittest.TestCase):
 
     def test_hook_timeout_error_is_not_phase_timeout(self):
         async def failing_hook():
-            raise asyncio.TimeoutError("backend request timed out")
+            raise TimeoutError("backend request timed out")
 
         with self.assertRaises(PrestartError) as ctx:
             _run(run_prestart_hooks_async((failing_hook,), timeout=1))

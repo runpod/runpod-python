@@ -1,6 +1,7 @@
 """tests for transient-failure retry in the http layer."""
 
 import asyncio
+import contextlib
 import json
 import socket
 import threading
@@ -136,12 +137,24 @@ async def test_client_4xx_not_retried(flaky_server):
     assert flaky_server.state["hits"] == 1
 
 
-async def test_connection_error_retried(unused_tcp_port):
-    # nothing listening: pure connection failures, all attempts consumed
-    url = f"http://127.0.0.1:{unused_tcp_port}/run"
-    with patch("runpod.apps.targets.RETRY_BASE_DELAY", 0.01):
+async def test_connection_error_retried():
+    # every attempt fails to connect: all attempts consumed, last error raised
+    calls = []
+
+    @contextlib.asynccontextmanager
+    async def refuse_connection(self, method, url, **kwargs):
+        calls.append((method, url))
+        raise aiohttp.ClientConnectionError("connection reset")
+        yield
+
+    with (
+        patch.object(aiohttp.ClientSession, "request", refuse_connection),
+        patch("runpod.apps.targets.RETRY_BASE_DELAY", 0.01),
+    ):
         with pytest.raises(aiohttp.ClientConnectionError):
-            await _request_json("GET", url, {}, timeout=5)
+            await _request_json("GET", "http://retry-test.invalid/run", {}, timeout=5)
+
+    assert len(calls) == RETRY_ATTEMPTS
 
 
 @pytest.mark.parametrize("operation", ["run", "invoke", "retry"])

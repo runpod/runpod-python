@@ -9,7 +9,7 @@ name). arguments, results, and stream chunks are json values.
 """
 
 from dataclasses import asdict, dataclass, field, fields
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from .._serialization import normalize_json, validate_json
 
@@ -23,11 +23,11 @@ class FunctionRequest:
     """a request to execute one function on a worker."""
 
     function_name: str
-    function_code: Optional[str] = None
-    args: List[Any] = field(default_factory=list)
-    kwargs: Dict[str, Any] = field(default_factory=dict)
-    dependencies: Optional[List[str]] = None
-    system_dependencies: Optional[List[str]] = None
+    function_code: str | None = None
+    args: list[Any] = field(default_factory=list)
+    kwargs: dict[str, Any] = field(default_factory=dict)
+    dependencies: list[str] | None = None
+    system_dependencies: list[str] | None = None
     execution_type: str = EXECUTION_FUNCTION
     accelerate_downloads: bool = True
     serialization_format: str = FORMAT_JSON
@@ -42,7 +42,7 @@ class FunctionRequest:
         )
 
     @classmethod
-    def from_input(cls, data: Dict[str, Any]) -> "FunctionRequest":
+    def from_input(cls, data: dict[str, Any]) -> "FunctionRequest":
         if not isinstance(data, dict):
             raise TypeError("function request must be a dictionary")
         request = cls(**{f.name: data[f.name] for f in fields(cls) if f.name in data})
@@ -51,7 +51,7 @@ class FunctionRequest:
         request.kwargs = normalize_json(request.kwargs, "keyword arguments")
         return request
 
-    def to_input(self) -> Dict[str, Any]:
+    def to_input(self) -> dict[str, Any]:
         """serialize as the job input dict."""
         self.validate()
         data = asdict(self)
@@ -64,11 +64,11 @@ class FunctionResponse:
 
     success: bool
     json_result: Any = None
-    error: Optional[str] = None
-    stdout: Optional[str] = None
+    error: str | None = None
+    stdout: str | None = None
 
     @classmethod
-    def from_output(cls, output: Dict[str, Any]) -> "FunctionResponse":
+    def from_output(cls, output: dict[str, Any]) -> "FunctionResponse":
         if not isinstance(output, dict) or not isinstance(output.get("success"), bool):
             raise TypeError("function response must contain a boolean success field")
         if output.get("serialization_format", FORMAT_JSON) != FORMAT_JSON:

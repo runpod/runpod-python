@@ -6,8 +6,9 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable, Coroutine
 from enum import Enum
-from typing import Any, Callable, Coroutine, Optional, Tuple
+from typing import Any
 
 log = logging.getLogger(__name__)
 CLEANUP_TIMEOUT = 30.0
@@ -36,7 +37,7 @@ def current_context() -> Context:
     return Context.LOCAL
 
 
-def deployed_identity() -> Optional[Tuple[str, str, str]]:
+def deployed_identity() -> tuple[str, str, str] | None:
     """app, environment and resource identity for a deployed worker."""
     if not (
         os.getenv("RUNPOD_RUNTIME_KIND") == "task"

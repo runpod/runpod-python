@@ -10,7 +10,6 @@ of those imports; the real command is loaded when it is invoked or when its own
 
 import importlib
 from dataclasses import dataclass
-from typing import Dict, Optional
 
 import click
 
@@ -38,7 +37,7 @@ class LazyGroup(click.Group):
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        self.lazy_commands: Dict[str, LazyCommand] = {}
+        self.lazy_commands: dict[str, LazyCommand] = {}
         self._describing = False
 
     def add_lazy_command(self, name: str, target: str, summary: str) -> None:
@@ -48,7 +47,7 @@ class LazyGroup(click.Group):
     def list_commands(self, ctx: click.Context):
         return sorted({*super().list_commands(ctx), *self.lazy_commands})
 
-    def get_command(self, ctx: click.Context, cmd_name: str) -> Optional[click.Command]:
+    def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
         command = super().get_command(ctx, cmd_name)
         if command is not None:
             return command

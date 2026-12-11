@@ -17,6 +17,40 @@ jobs:
   # Quality gates (run in parallel)
   # ──────────────────────────────────────────────
 
+  lint:
+    if: github.event_name != 'schedule'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Install ruff
+        run: uv sync --only-group dev
+
+      - name: Lint
+        run: make lint
+
+  typecheck:
+    if: github.event_name != 'schedule'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Setup dependencies
+        run: make setup
+
+      - name: Typecheck
+        run: make typecheck
+
   test:
     if: github.event_name != 'schedule'
     runs-on: blacksmith-2vcpu-ubuntu-2404
@@ -118,12 +152,12 @@ jobs:
 
   validation:
     runs-on: blacksmith-2vcpu-ubuntu-2404
-    needs: [test, e2e, codeql]
+    needs: [lint, typecheck, test, e2e, codeql]
     if: always()
     steps:
       - name: Check all jobs succeeded
         run: |
-          results=("${{ needs.test.result }}" "${{ needs.e2e.result }}" "${{ needs.codeql.result }}")
+          results=("${{ needs.lint.result }}" "${{ needs.typecheck.result }}" "${{ needs.test.result }}" "${{ needs.e2e.result }}" "${{ needs.codeql.result }}")
           for result in "${results[@]}"; do
             if [[ "$result" != "success" && "$result" != "skipped" ]]; then
               echo "One or more quality checks failed (got: $result)"

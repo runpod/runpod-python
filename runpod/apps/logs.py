@@ -7,21 +7,24 @@ streams and finite snapshots use the host api, which supports both.
 import asyncio
 import json
 import os
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional
+from collections.abc import AsyncIterator, Callable
+from typing import Any
 
-import aiohttp
-
+from .._lazy import LazyModule
 from ..api.ctl_commands import _path_segment
 from ..api.rest import _build_url
 from ..user_agent import APPS_USER_AGENT
 from .utils.http import raise_for_status
+
+# deferred: aiohttp is only needed once a request is made
+aiohttp = LazyModule("aiohttp")
 
 HAPI_BASE = os.environ.get("RUNPOD_HAPI_URL", "https://hapi.runpod.net")
 
 STREAM_TIMEOUT_SECONDS = 3600.0
 
 
-def _headers() -> Dict[str, str]:
+def _headers() -> dict[str, str]:
     from .utils.network import api_key
 
     return {"Authorization": f"Bearer {api_key()}", "User-Agent": APPS_USER_AGENT}
@@ -32,7 +35,7 @@ async def pod_logs(
     *,
     log_type: str = "all",
     timeout: float = 30.0,
-) -> Dict[str, List[str]]:
+) -> dict[str, list[str]]:
     """snapshot of a pod's logs: {"container": [...], "system": [...]}."""
     url = f"{HAPI_BASE}/v1/pod/{pod_id}/logs"
     client_timeout = aiohttp.ClientTimeout(total=timeout)
@@ -48,14 +51,14 @@ async def pod_logs(
 async def stream_pod_logs(
     pod_id: str,
     *,
-    endpoint_id: Optional[str] = None,
-    log_type: Optional[str] = "all",
+    endpoint_id: str | None = None,
+    log_type: str | None = "all",
     tail: int = 100,
-    since: Optional[str] = None,
-    last_event_id: Optional[str] = None,
-    on_event_id: Optional[Callable[[str], None]] = None,
-    idle_timeout: Optional[float] = None,
-) -> AsyncIterator[Dict[str, Any]]:
+    since: str | None = None,
+    last_event_id: str | None = None,
+    on_event_id: Callable[[str], None] | None = None,
+    idle_timeout: float | None = None,
+) -> AsyncIterator[dict[str, Any]]:
     """follow a pod's logs as they arrive.
 
     yields {"source": "container"|"system", "line": str, "ts": str}
@@ -65,7 +68,7 @@ async def stream_pod_logs(
     idle_timeout ends a stream after that many seconds without content,
     measured only after the response headers have been received.
     """
-    params: Dict[str, Any] = {"tail": str(tail)}
+    params: dict[str, Any] = {"tail": str(tail)}
     if log_type == "all":
         url = f"{HAPI_BASE}/v1/pod/{_path_segment(pod_id)}/logs"
         params.update(stream="true", type=log_type)
@@ -98,7 +101,7 @@ async def stream_pod_logs(
                     raw = await asyncio.wait_for(anext(content), timeout=idle_timeout)
                 except StopAsyncIteration:
                     return
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     if idle_timeout is None:
                         raise
                     return
@@ -125,7 +128,7 @@ async def stream_pod_logs(
                 yield event
 
 
-def tail_summary(logs: Dict[str, List[str]], lines: int = 20) -> str:
+def tail_summary(logs: dict[str, list[str]], lines: int = 20) -> str:
     """human-readable tail of a log snapshot, for error messages."""
     parts = []
     for source in ("system", "container"):

@@ -27,6 +27,10 @@ rp pod connect POD_ID
 # Network volume files
 rp volume upload VOLUME ./dataset datasets/dataset
 rp volume download VOLUME outputs/ ./outputs
+
+# Global volume files
+rp volume upload --global VOLUME ./dataset datasets/dataset
+rp volume ls --global VOLUME datasets/
 ```
 
 ## Overview
@@ -99,6 +103,33 @@ The same transfers are available from Python:
 from runpod import NetworkVolume
 
 volume = NetworkVolume("my-volume")
+volume.upload("./dataset", "datasets/dataset")
+volume.download("outputs/", "./outputs")
+```
+
+### Global volume files
+
+```bash
+rp volume upload --global VOLUME ./dataset datasets/dataset
+rp volume download --global VOLUME outputs/ ./outputs
+rp volume ls --global VOLUME datasets/
+rp volume ls --global VOLUME --recursive
+rp volume rm --global VOLUME datasets/old.bin
+rp volume rm --global VOLUME datasets/ --recursive --yes
+```
+
+Global volumes need only your API key. Each upload or download gets a
+short-lived S3 session token for the volume, renewed before it expires, and
+runs through the same transfers as network volumes: unchanged files are
+skipped, and re-running an interrupted transfer resumes it. `ls` lists one
+folder level, or with `--recursive` every file under a path; `rm --recursive`
+deletes a folder and everything in it. Add `--json` to any of these
+commands for output that scripts can read.
+
+```python
+from runpod import GlobalVolume
+
+volume = GlobalVolume("my-volume")
 volume.upload("./dataset", "datasets/dataset")
 volume.download("outputs/", "./outputs")
 ```

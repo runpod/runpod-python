@@ -9,7 +9,7 @@ import json
 import os
 import unicodedata
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 MIB = 1024 * 1024
 PARTIAL_SUFFIX = ".rpdownload"
@@ -26,7 +26,7 @@ class NetworkVolumeTransferError(RuntimeError):
         self.resumable = resumable
 
 
-def _read_json(path: Path) -> Optional[Dict[str, Any]]:
+def _read_json(path: Path) -> dict[str, Any] | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -34,7 +34,7 @@ def _read_json(path: Path) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def _write_json(path: Path, data: Dict[str, Any]) -> None:
+def _write_json(path: Path, data: dict[str, Any]) -> None:
     """replace path atomically, synced, so a crash leaves the old state or
     the new one."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -81,7 +81,7 @@ def _is_md5(etag: str) -> bool:
     return len(etag) == 32 and all(c in "0123456789abcdef" for c in etag.lower())
 
 
-def _multipart_etag(parts: List[Dict[str, Any]]) -> str:
+def _multipart_etag(parts: list[dict[str, Any]]) -> str:
     """the etag s3 (and runpod, verified) gives an object assembled from
     parts: md5 of the parts' binary md5s, then "-<count>". "" when a part
     etag is not an md5."""
@@ -101,12 +101,12 @@ def _not_older(a: float, b: float) -> bool:
     return int(a) >= int(b)
 
 
-def _check_remote_path(remote_path: Optional[str]) -> None:
+def _check_remote_path(remote_path: str | None) -> None:
     if remote_path and ".." in remote_path.replace("\\", "/").split("/"):
         raise ValueError(f"remote path {remote_path!r} must not contain '..'")
 
 
-def _check_local_names(targets: List[Path], root: Path) -> None:
+def _check_local_names(targets: list[Path], root: Path) -> None:
     """refuse targets that would share a path on disk: two that are one name
     on a case-insensitive or normalizing filesystem ("Model.bin" and
     "model.bin"), a file whose name is also a folder another file lives in
@@ -120,8 +120,8 @@ def _check_local_names(targets: List[Path], root: Path) -> None:
         return unicodedata.normalize("NFC", str(path)).casefold()
 
     rels = [PurePosixPath(target.relative_to(root).as_posix()) for target in targets]
-    files: Dict[str, PurePosixPath] = {}
-    dirs: Dict[str, PurePosixPath] = {}
+    files: dict[str, PurePosixPath] = {}
+    dirs: dict[str, PurePosixPath] = {}
     for rel in rels:
         if fold(rel) in files:
             raise NetworkVolumeTransferError(

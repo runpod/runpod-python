@@ -3,6 +3,7 @@
 import importlib
 import logging
 import os
+from typing import TYPE_CHECKING
 
 # early serverless-worker startup gate (fitness/hardware checks). safe to
 # call at import time: it no-ops outside eligible worker processes and
@@ -12,7 +13,7 @@ from ._startup import run_import_checks
 
 run_import_checks()
 
-from .version import __version__
+from .version import __version__  # noqa: E402 - must follow the startup import checks
 
 # public names resolved on first access (PEP 562). keeping the top-level
 # import light means `import runpod` (and the deployed worker that does
@@ -69,10 +70,158 @@ _LAZY_ATTRS = {
     "post": "runpod.apps.markers",
     "put": "runpod.apps.markers",
     # logger
-    "RunPodLogger": "runpod.serverless.modules.rp_logger",
+    "RunPodLogger": "runpod._logger",
     # submodule
     "serverless": "runpod.serverless",
 }
+
+# type checkers cannot see through __getattr__; mirror the lazy table so
+# consumers get real definitions (tests/test_init_typing.py keeps it in sync)
+if TYPE_CHECKING:
+    from runpod import (
+        serverless as serverless,
+    )
+    from runpod._logger import (
+        RunPodLogger as RunPodLogger,
+    )
+    from runpod.api.ctl_commands import (
+        create_container_registry_auth as create_container_registry_auth,
+    )
+    from runpod.api.ctl_commands import (
+        create_endpoint as create_endpoint,
+    )
+    from runpod.api.ctl_commands import (
+        create_pod as create_pod,
+    )
+    from runpod.api.ctl_commands import (
+        create_template as create_template,
+    )
+    from runpod.api.ctl_commands import (
+        delete_container_registry_auth as delete_container_registry_auth,
+    )
+    from runpod.api.ctl_commands import (
+        get_endpoints as get_endpoints,
+    )
+    from runpod.api.ctl_commands import (
+        get_gpu as get_gpu,
+    )
+    from runpod.api.ctl_commands import (
+        get_gpus as get_gpus,
+    )
+    from runpod.api.ctl_commands import (
+        get_pod as get_pod,
+    )
+    from runpod.api.ctl_commands import (
+        get_pods as get_pods,
+    )
+    from runpod.api.ctl_commands import (
+        get_user as get_user,
+    )
+    from runpod.api.ctl_commands import (
+        resume_pod as resume_pod,
+    )
+    from runpod.api.ctl_commands import (
+        stop_pod as stop_pod,
+    )
+    from runpod.api.ctl_commands import (
+        terminate_pod as terminate_pod,
+    )
+    from runpod.api.ctl_commands import (
+        update_container_registry_auth as update_container_registry_auth,
+    )
+    from runpod.api.ctl_commands import (
+        update_endpoint_template as update_endpoint_template,
+    )
+    from runpod.api.ctl_commands import (
+        update_user_settings as update_user_settings,
+    )
+    from runpod.apps import (
+        Api as Api,
+    )
+    from runpod.apps import (
+        App as App,
+    )
+    from runpod.apps import (
+        DataCenter as DataCenter,
+    )
+    from runpod.apps import (
+        EndpointNotFound as EndpointNotFound,
+    )
+    from runpod.apps import (
+        GlobalVolume as GlobalVolume,
+    )
+    from runpod.apps import (
+        Job as Job,
+    )
+    from runpod.apps import (
+        Model as Model,
+    )
+    from runpod.apps import (
+        NetworkVolume as NetworkVolume,
+    )
+    from runpod.apps import (
+        Queue as Queue,
+    )
+    from runpod.apps import (
+        Secret as Secret,
+    )
+    from runpod.apps import (
+        Task as Task,
+    )
+    from runpod.apps import (
+        Volume as Volume,
+    )
+    from runpod.apps import (
+        is_local as is_local,
+    )
+    from runpod.apps import (
+        local_entrypoint as local_entrypoint,
+    )
+    from runpod.apps.gpu import (
+        CpuInstanceType as CpuInstanceType,
+    )
+    from runpod.apps.gpu import (
+        GpuGroup as GpuGroup,
+    )
+    from runpod.apps.gpu import (
+        GpuType as GpuType,
+    )
+    from runpod.apps.markers import (
+        delete as delete,
+    )
+    from runpod.apps.markers import (
+        get as get,
+    )
+    from runpod.apps.markers import (
+        init as init,
+    )
+    from runpod.apps.markers import (
+        patch as patch,
+    )
+    from runpod.apps.markers import (
+        post as post,
+    )
+    from runpod.apps.markers import (
+        put as put,
+    )
+    from runpod.cli.groups.config.functions import (
+        check_credentials as check_credentials,
+    )
+    from runpod.cli.groups.config.functions import (
+        get_credentials as get_credentials,
+    )
+    from runpod.cli.groups.config.functions import (
+        set_credentials as set_credentials,
+    )
+    from runpod.endpoint import (
+        AsyncioEndpoint as AsyncioEndpoint,
+    )
+    from runpod.endpoint import (
+        AsyncioJob as AsyncioJob,
+    )
+    from runpod.endpoint import (
+        Endpoint as Endpoint,
+    )
 
 # lazy names resolve through __getattr__, so __all__ derives from the
 # lazy table plus the eagerly-defined module attributes

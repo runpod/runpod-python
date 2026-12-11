@@ -12,7 +12,6 @@ import shutil
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from typing import List, Union, Dict
 from urllib.parse import urlparse
 
 import backoff
@@ -34,7 +33,7 @@ class UnsafeZipError(ValueError):
     """Raised when a downloaded zip exceeds extraction limits or escapes its target."""
 
 
-def _count_filesystem_entries(members: List[zipfile.ZipInfo]) -> int:
+def _count_filesystem_entries(members: list[zipfile.ZipInfo]) -> int:
     """
     Count the distinct paths extraction creates. A record such as
     "a/b/c/d.txt" also creates "a", "a/b" and "a/b/c", even when the archive
@@ -120,7 +119,7 @@ def parse_content_length(headers) -> int:
         return 0
 
 
-def extract_disposition_params(content_disposition: str) -> Dict[str, str]:
+def extract_disposition_params(content_disposition: str) -> dict[str, str]:
     parts = (p.strip() for p in content_disposition.split(";"))
 
     params = {
@@ -133,7 +132,7 @@ def extract_disposition_params(content_disposition: str) -> Dict[str, str]:
     return params
 
 
-def download_files_from_urls(job_id: str, urls: Union[str, List[str]]) -> List[str]:
+def download_files_from_urls(job_id: str, urls: str | list[str]) -> list[str]:
     """
     Accepts a single URL or a list of URLs and downloads the files.
     Returns the list of downloaded file absolute paths.

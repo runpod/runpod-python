@@ -6,7 +6,6 @@ files are never overwritten unless the caller says so.
 """
 
 from pathlib import Path
-from typing import Dict, List
 
 MAIN_TEMPLATE = '''"""{name}: a Runpod app.
 
@@ -54,24 +53,24 @@ tests/
 *.key
 """
 
-PROJECT_FILES: Dict[str, str] = {
+PROJECT_FILES: dict[str, str] = {
     "main.py": MAIN_TEMPLATE,
     "requirements.txt": REQUIREMENTS_TEMPLATE,
     ".runpodignore": RUNPODIGNORE_TEMPLATE,
 }
 
 
-def detect_conflicts(project_dir: Path) -> List[str]:
+def detect_conflicts(project_dir: Path) -> list[str]:
     """names of skeleton files that already exist in project_dir."""
     return [name for name in PROJECT_FILES if (project_dir / name).exists()]
 
 
 def create_project(
     project_dir: Path, name: str, *, overwrite: bool = False
-) -> List[Path]:
+) -> list[Path]:
     """write the project skeleton; returns the files written."""
     project_dir.mkdir(parents=True, exist_ok=True)
-    written: List[Path] = []
+    written: list[Path] = []
     for filename, template in PROJECT_FILES.items():
         path = project_dir / filename
         if path.exists() and not overwrite:

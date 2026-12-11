@@ -51,6 +51,7 @@ include-package-data = true
 runpod = [
     "serverless/binaries/gpu_test",
     "serverless/binaries/README.md",
+    "py.typed",
 ]
 
 [tool.setuptools_scm]
@@ -66,6 +67,8 @@ rp = "runpod.rp_cli.main:run"
 [dependency-groups]
 dev = [
     "build>=1.2.2.post1",
+    "mypy>=2.4.1",
+    "ruff>=0.17.6",
     "twine>=6.1.0",
 ]
 test = [
@@ -91,3 +94,82 @@ omit = [
     "runpod/_version.py",
     "runpod/serverless/binaries/*",
 ]
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint]
+# E4/E7/E9: pycodestyle errors that are not formatting (E501 line length is
+# deliberately off: the codebase is not ruff-formatted). F: pyflakes. B: bugbear.
+# I: isort. UP: pyupgrade.
+select = ["E4", "E7", "E9", "F", "B", "I", "UP"]
+# UP042 (str+Enum -> StrEnum) changes str()/format() output of public enums.
+ignore = ["UP042"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["runpod"]
+# Third-party libs without stubs (boto3, paramiko, InquirerPy, ...) are not
+# worth stubbing yet.
+ignore_missing_imports = true
+# Unannotated function bodies are not checked; typed code (and new modules) is.
+check_untyped_defs = false
+warn_unused_configs = true
+disable_error_code = ["annotation-unchecked"]
+
+# Backlog: modules that do not pass yet. Remove an entry once the module is
+# clean; new modules are checked from day one.
+[[tool.mypy.overrides]]
+module = [
+    "runpod._health.fitness",
+    "runpod._health.gpu",
+    "runpod.api.ctl_commands",
+    "runpod.api.rest",
+    "runpod.apps.api",
+    "runpod.apps.app",
+    "runpod.apps.auth",
+    "runpod.apps.build",
+    "runpod.apps.context",
+    "runpod.apps.deploy",
+    "runpod.apps.dev",
+    "runpod.apps.discovery",
+    "runpod.apps.gpu",
+    "runpod.apps.handles",
+    "runpod.apps.invoker",
+    "runpod.apps.spec",
+    "runpod.apps.targets",
+    "runpod.apps.tasks",
+    "runpod.apps.utils.http",
+    "runpod.apps.utils.network",
+    "runpod.apps.volume",
+    "runpod.endpoint.runner",
+    "runpod.network_volume_transfer",
+    "runpod.rp_cli.api",
+    "runpod.rp_cli.catalog",
+    "runpod.rp_cli.compute",
+    "runpod.rp_cli.console",
+    "runpod.rp_cli.endpoint",
+    "runpod.rp_cli.endpoint_config",
+    "runpod.rp_cli.main",
+    "runpod.rp_cli.pod",
+    "runpod.serverless",
+    "runpod.serverless.modules.rp_fastapi",
+    "runpod.serverless.modules.rp_http",
+    "runpod.serverless.modules.rp_job",
+    "runpod.serverless.modules.rp_local",
+    "runpod.serverless.modules.rp_ping",
+    "runpod.serverless.modules.rp_prestart",
+    "runpod.serverless.modules.rp_progress",
+    "runpod.serverless.modules.rp_scale",
+    "runpod.serverless.modules.rp_tips",
+    "runpod.serverless.modules.worker_state",
+    "runpod.serverless.utils.rp_cleanup",
+    "runpod.serverless.utils.rp_debugger",
+    "runpod.serverless.utils.rp_download",
+    "runpod.serverless.utils.rp_model_cache",
+    "runpod.serverless.utils.rp_ssrf",
+    "runpod.serverless.utils.rp_validator",
+    "runpod.serverless.utils.rp_volume_cache",
+    "runpod.serverless.worker",
+]
+ignore_errors = true
