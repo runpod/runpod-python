@@ -1,12 +1,18 @@
 import json
 from unittest.mock import call, patch
 
+import aiohttp
 import pytest
+from botocore.exceptions import EndpointConnectionError
 from click.shell_completion import ShellComplete
 from click.testing import CliRunner
 
-from runpod import error
+import runpod
+import runpod.error
+import runpod.global_volume_transfer as gvt
+import runpod.network_volume_transfer as nvt
 from runpod.rp_cli.main import cli
+from runpod.user_agent import USER_AGENT
 
 VOLUME = {
     "id": "vol1",
@@ -143,11 +149,11 @@ def test_missing_id_requires_terminal(rest, listing):
 @pytest.mark.parametrize(
     "command,exception",
     [
-        ("get vol1", error.QueryError("not found", status_code=404)),
-        ("get vol1", error.AuthenticationError("bad key")),
+        ("get vol1", runpod.error.QueryError("not found", status_code=404)),
+        ("get vol1", runpod.error.AuthenticationError("bad key")),
         (
             "delete vol1 --global --yes",
-            error.QueryError("still mounted", status_code=409),
+            runpod.error.QueryError("still mounted", status_code=409),
         ),
     ],
 )
@@ -403,8 +409,241 @@ def test_completion_by_kind(resource, listing):
 
 
 def test_completion_suppresses_errors(listing):
-    listing.side_effect = error.AuthenticationError("no key")
+    listing.side_effect = runpod.error.AuthenticationError("no key")
     items = ShellComplete(cli, {}, "rp", "_RP_COMPLETE").get_completions(
         ["volume", "expand"], ""
     )
     assert items == []
+
+
+SUMMARY = {"files_transferred": 2, "files_skipped": 1, "bytes_transferred": 10}
+FILES = [
+    {"path": "data/sub/", "type": "directory", "size": None, "modifiedAt": None},
+    {
+        "path": "data/a.bin",
+        "type": "file",
+        "size": 5,
+        "modifiedAt": "2026-12-01T00:00:00.000Z",
+    },
+]
+
+
+@pytest.fixture
+def global_volume(monkeypatch):
+    """a logged-in user whose global volume "shared" resolves to its id."""
+    monkeypatch.setattr(runpod, "api_key", "rpa_test")
+    monkeypatch.setattr(
+        gvt, "_resolve_volume", lambda reference, **kwargs: GLOBAL_VOLUME["id"]
+    )
+
+
+def test_global_upload_json(global_volume, tmp_path):
+    calls = []
+
+    def upload(volume, source, target, **kwargs):
+        assert volume._user_agent == USER_AGENT
+        calls.append((volume.reference, source, target, kwargs))
+        return SUMMARY
+
+    with patch.object(runpod.GlobalVolume, "upload", autospec=True, side_effect=upload):
+        result = invoke(
+            f"upload --global shared {tmp_path} data --json --concurrency 2"
+        )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {
+        "volumeId": GLOBAL_VOLUME["id"],
+        "source": str(tmp_path),
+        "destination": "data",
+        "filesTransferred": 2,
+        "filesSkipped": 1,
+        "bytesTransferred": 10,
+    }
+    ((reference, _, _, kwargs),) = calls
+    assert reference == "shared"
+    # no s3 keys or endpoint reach a global volume transfer
+    assert sorted(kwargs) == ["concurrency", "force", "progress"]
+    assert kwargs["concurrency"] == 2
+
+
+def test_global_download_prints_summary(global_volume):
+    with patch.object(
+        runpod.GlobalVolume, "download", autospec=True, return_value=SUMMARY
+    ) as download:
+        result = invoke("download --global shared data/ out/")
+    assert result.exit_code == 0, result.output
+    assert "downloaded 2 file(s), 10 bytes; skipped 1 unchanged" in result.output
+    assert download.call_args.args[1:] == ("data/", "out/")
+
+
+def test_network_transfer_json_names_the_data_center(monkeypatch, tmp_path):
+    monkeypatch.setattr(runpod, "api_key", "rpa_test")
+    monkeypatch.setattr(
+        nvt, "_resolve_volume", lambda reference, **kwargs: ("vol1", "EU-RO-1")
+    )
+    monkeypatch.setenv(nvt.ACCESS_KEY_ENV, "user_env")
+    monkeypatch.setenv(nvt.SECRET_KEY_ENV, "rps_env")
+    with patch.object(
+        runpod.NetworkVolume, "upload", autospec=True, return_value=SUMMARY
+    ):
+        result = invoke(f"upload models {tmp_path} --json")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {
+        "volumeId": "vol1",
+        "dataCenterId": "EU-RO-1",
+        "source": str(tmp_path),
+        "destination": "(default)",
+        "filesTransferred": 2,
+        "filesSkipped": 1,
+        "bytesTransferred": 10,
+    }
+
+
+def test_transfer_json_keeps_the_picker_and_prompts_off_stdout(monkeypatch, tmp_path):
+    monkeypatch.setattr(runpod, "api_key", "rpa_test")
+    monkeypatch.setattr("runpod.rp_cli.volume._interactive", lambda: True)
+    monkeypatch.setattr(nvt, "_list_volumes", lambda: [VOLUME])
+    monkeypatch.setattr(
+        nvt, "_resolve_volume", lambda reference, **kwargs: ("vol1", "EU-RO-1")
+    )
+    monkeypatch.delenv(nvt.ACCESS_KEY_ENV, raising=False)
+    monkeypatch.delenv(nvt.SECRET_KEY_ENV, raising=False)
+    monkeypatch.setattr(nvt, "saved_s3_keys", lambda: (None, None))
+    with patch.object(
+        runpod.NetworkVolume, "upload", autospec=True, return_value=SUMMARY
+    ):
+        result = invoke(
+            f"upload {tmp_path} --json", input="1\nuser_typed\nrps_typed\nn\n"
+        )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["volumeId"] == "vol1"
+    assert "1. models  vol1  100 GB  EU-RO-1" in result.stderr
+    assert "s3 access key" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "options,message",
+    [
+        (
+            "shared {path} --s3-access-key a --endpoint-url https://x",
+            "--s3-access-key, --endpoint-url do not apply to global volumes",
+        ),
+        ("{path}", "pass VOLUME first (a global volume id or name)"),
+    ],
+)
+def test_global_transfer_usage_errors(global_volume, tmp_path, options, message):
+    result = invoke(f"upload --global {options.format(path=tmp_path)}")
+    assert result.exit_code == 2
+    assert message in result.output
+
+
+def test_unreachable_global_storage_says_rerun(global_volume, tmp_path):
+    unreachable = EndpointConnectionError(endpoint_url="https://g1.storage.example")
+    with patch.object(
+        runpod.GlobalVolume, "upload", autospec=True, side_effect=unreachable
+    ):
+        result = invoke(f"upload --global shared {tmp_path}")
+    assert result.exit_code == 1
+    assert "re-run the same command to resume" in result.output
+    # the s3 api hint is about network volume data centers
+    assert nvt.S3_DOCS_URL not in result.output
+
+
+def test_ls_table_and_json(global_volume):
+    with patch.object(gvt, "list_files", return_value=FILES) as listing:
+        table = invoke("ls --global shared data --recursive")
+        as_json = invoke("ls --global shared data --json")
+    assert table.exit_code == 0, table.output
+    for text in ("PATH", "MODIFIED", "data/a.bin", "directory", "2026-12-01"):
+        assert text in table.output
+    assert json.loads(as_json.stdout) == FILES
+    assert listing.call_args_list == [
+        call(GLOBAL_VOLUME["id"], "data", True),
+        call(GLOBAL_VOLUME["id"], "data", False),
+    ]
+
+
+@pytest.mark.parametrize(
+    "command,message",
+    [
+        ("ls shared", "works on global volumes: pass --global"),
+        ("rm shared a.bin", "works on global volumes: pass --global"),
+        ("rm --global shared / --recursive --yes", "not the volume root"),
+    ],
+)
+def test_file_command_usage_errors(global_volume, command, message):
+    with patch.object(gvt, "delete_files") as delete:
+        result = invoke(command)
+    assert result.exit_code == 2
+    assert message in result.output
+    delete.assert_not_called()
+
+
+def test_rm_json(global_volume):
+    with patch.object(gvt, "delete_files", return_value=1) as delete:
+        result = invoke("rm --global shared /data/a.bin --json")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {
+        "volumeId": GLOBAL_VOLUME["id"],
+        "path": "data/a.bin",
+        "deletedCount": 1,
+    }
+    delete.assert_called_once_with(GLOBAL_VOLUME["id"], "data/a.bin", False)
+
+
+def test_rm_recursive_needs_confirmation(global_volume):
+    with patch.object(gvt, "delete_files", return_value=3) as delete:
+        refused = invoke("rm --global shared data/ --recursive")
+        confirmed = invoke("rm --global shared data/ --recursive --yes")
+    assert refused.exit_code == 2
+    assert "pass --yes" in refused.output
+    assert confirmed.exit_code == 0, confirmed.output
+    assert "deleted data/ (3 object(s))" in confirmed.output
+    delete.assert_called_once_with(GLOBAL_VOLUME["id"], "data/", True)
+
+
+def test_rm_stopped_partway_says_rerun(global_volume):
+    stopped = gvt.GlobalVolumeTransferError("deleted 4 object(s)", resumable=True)
+    with patch.object(gvt, "delete_files", side_effect=stopped):
+        result = invoke("rm --global shared data/ --recursive --yes")
+    assert result.exit_code == 1
+    assert "deleted 4 object(s)\nre-run the same command to resume" in result.output
+
+
+@pytest.mark.parametrize(
+    "failing,command",
+    [
+        ("_resolve_volume", "rm --global shared a.bin"),
+        ("list_files", "ls --global shared"),
+    ],
+)
+def test_global_file_errors_are_clean(global_volume, failing, command):
+    disabled = gvt.GlobalVolumeTransferError("not enabled for this account")
+    with patch.object(gvt, failing, side_effect=disabled):
+        result = invoke(command)
+    assert result.exit_code == 1
+    assert "Error: not enabled for this account" in result.output
+
+
+@pytest.mark.parametrize(
+    "failure,message",
+    [
+        (
+            runpod.error.QueryError("Internal Server Error"),
+            "Error: Internal Server Error",
+        ),
+        (aiohttp.ClientConnectionError("refused"), "could not reach the runpod api"),
+    ],
+)
+def test_global_volume_lookup_failures_are_clean(monkeypatch, failure, message):
+    monkeypatch.setattr(runpod, "api_key", "rpa_test")
+    with patch.object(nvt, "_list_volumes", side_effect=failure):
+        result = invoke("ls --global shared")
+    assert result.exit_code == 1
+    assert message in result.output
+
+
+def test_ls_of_an_empty_folder_prints_its_name_as_text(global_volume):
+    with patch.object(gvt, "list_files", return_value=[]):
+        result = invoke("ls --global shared 'logs/[/old]/'")
+    assert result.exit_code == 0, result.output
+    assert "no files under logs/[/old]/" in result.output
