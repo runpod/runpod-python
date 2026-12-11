@@ -140,6 +140,21 @@ def test_shell_completion_lists_commands_without_heavy_modules():
     assert json.loads(result.stderr.strip().splitlines()[-1]) == []
 
 
+def test_mistyped_lazy_command_suggests_the_close_match():
+    """click suggests from self.commands, which holds no unloaded lazy commands."""
+    result = _run_isolated(
+        """
+        from runpod.rp_cli.main import cli
+        try:
+            cli(["pdo"], prog_name="rp")
+        except SystemExit:
+            pass
+        """
+    )
+    assert "No such command 'pdo'." in result.stderr
+    assert "Did you mean 'pod'?" in result.stderr
+
+
 def test_ssh_helpers_import_without_paramiko_or_colorama_side_effects():
     result = _run_isolated(
         """

@@ -60,6 +60,21 @@ class LazyGroup(click.Group):
         self.add_command(command, lazy.name)
         return command
 
+    def resolve_command(self, ctx: click.Context, args: list[str]):
+        """suggest close matches from every command, loaded or not.
+
+        click builds "Did you mean" from `self.commands`, which holds only the
+        commands loaded so far.
+        """
+        try:
+            return super().resolve_command(ctx, args)
+        except click.exceptions.NoSuchCommand as error:
+            raise click.exceptions.NoSuchCommand(
+                error.command_name,
+                possibilities=self.list_commands(ctx),
+                ctx=ctx,
+            ) from None
+
     def format_commands(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
         self._describing = True
         try:
