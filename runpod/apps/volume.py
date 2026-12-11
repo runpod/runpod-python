@@ -193,6 +193,8 @@ class GlobalVolume(Volume):
     def __init__(self, name: str, *, create: bool = True):
         super().__init__(name)
         self.create = create
+        self._id: str | None = None
+        self._user_agent = APPS_USER_AGENT
 
     @property
     def name(self) -> str:
@@ -200,6 +202,75 @@ class GlobalVolume(Volume):
 
     def __repr__(self) -> str:
         return f"<GlobalVolume {self.name!r}>"
+
+    def _volume_id(self) -> str:
+        """the volume's id, looked up once per instance."""
+        if self._id is None:
+            from runpod import global_volume_transfer as gvt
+
+            self._id = gvt._resolve_volume(self.reference, user_agent=self._user_agent)
+        return self._id
+
+    def upload(
+        self,
+        local_path,
+        remote_path: str | None = None,
+        *,
+        concurrency: int = 4,
+        progress=None,
+        force: bool = False,
+    ) -> dict[str, int]:
+        """upload a file or folder to this volume.
+
+        the volume must exist; it is found by id or name with the runpod
+        api key, which also mints the short-lived s3 session token the
+        upload runs on. no s3 keys are needed. paths, skipping, resume and
+        `progress` work as in NetworkVolume.upload.
+
+        returns {files_transferred, files_skipped, bytes_transferred}.
+        """
+        from runpod import global_volume_transfer as gvt
+
+        transfer = gvt._make_transfer(
+            self._volume_id(),
+            "WRITE",
+            concurrency,
+            progress,
+            force,
+            user_agent=self._user_agent,
+        )
+        return transfer.upload(Path(local_path), remote_path)
+
+    def download(
+        self,
+        remote_path: str,
+        local_path=None,
+        *,
+        concurrency: int = 4,
+        progress=None,
+        force: bool = False,
+    ) -> dict[str, int]:
+        """download a file or folder from this volume on a read-only
+        session token. paths, skipping, resume and `progress` work as in
+        NetworkVolume.download; the whole volume ("" or "/") goes to a
+        folder named for the volume id unless `local_path` is given.
+
+        returns {files_transferred, files_skipped, bytes_transferred}.
+        """
+        from runpod import global_volume_transfer as gvt
+
+        if local_path is None and not remote_path.strip("/"):
+            local_path = self._volume_id()
+        transfer = gvt._make_transfer(
+            self._volume_id(),
+            "READ",
+            concurrency,
+            progress,
+            force,
+            user_agent=self._user_agent,
+        )
+        # passed through as given: Path() would drop a trailing "/"
+        return transfer.download(remote_path, local_path)
 
 
 def _mount_path(path: str) -> str:
