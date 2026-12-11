@@ -102,15 +102,17 @@ class TestManifest:
         assert resource["dependencies"] == ["numpy"]
         assert resource["qualname"]
 
-    def test_schedule_blocked_until_backend_support(self, tmp_path):
+    @pytest.mark.parametrize("kind", ["queue", "task", "api"])
+    def test_schedule_blocked_until_backend_support(self, tmp_path, kind):
         app = App("s-app")
 
-        @app.task(name="t")
-        @runpod.schedule(cron="0 * * * *")
+        @getattr(app, kind)(name="scheduled")
         def t():
             pass
 
-        with pytest.raises(ScheduleNotSupported):
+        t.spec.schedule = "0 * * * *"
+
+        with pytest.raises(ScheduleNotSupported, match="recurring schedules"):
             build_manifest(app, tmp_path)
 
 

@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Iterable
-from typing import Any, Optional
+from typing import Any
 
 from runpod.api.rest import run_rest_request
 
@@ -39,11 +39,11 @@ def _query_params(**values: Any) -> dict[str, Any]:
 
 
 def list_gpus(
-    product: Optional[str] = None,
-    count: Optional[int] = None,
-    cloud: Optional[str] = None,
-    cuda_versions: Optional[list[str]] = None,
-    min_cuda_version: Optional[str] = None,
+    product: str | None = None,
+    count: int | None = None,
+    cloud: str | None = None,
+    cuda_versions: list[str] | None = None,
+    min_cuda_version: str | None = None,
 ) -> list[dict]:
     """gpu types, with availability when a product context is given."""
     params = _query_params(
@@ -58,7 +58,7 @@ def list_gpus(
 
 
 def list_cpus(
-    product: Optional[str] = None, vcpu_count: Optional[int] = None
+    product: str | None = None, vcpu_count: int | None = None
 ) -> list[dict]:
     """cpu flavors, with availability when a product context is given."""
     params = _query_params(
@@ -69,7 +69,7 @@ def list_cpus(
     return run_rest_request("GET", "/v2/catalog/cpus", params=params)["cpus"]
 
 
-def list_datacenters(include: Optional[list[str]] = None) -> list[dict]:
+def list_datacenters(include: list[str] | None = None) -> list[dict]:
     """every data center in the catalog."""
     return run_rest_request(
         "GET", "/v2/catalog/datacenters", params=_query_params(include=include)
@@ -122,7 +122,7 @@ def resolve_gpus(query: str, gpus: Iterable[dict]) -> list[dict]:
     return matches
 
 
-def parse_gpu_spec(value: str) -> tuple[str, Optional[int]]:
+def parse_gpu_spec(value: str) -> tuple[str, int | None]:
     """split "h100:2" into ("h100", 2); a bare name has no count."""
     name, sep, count = value.strip().rpartition(":")
     if not sep:
@@ -134,7 +134,7 @@ def parse_gpu_spec(value: str) -> tuple[str, Optional[int]]:
     return name, int(count)
 
 
-def parse_cuda(values: Iterable[str]) -> tuple[Optional[str], list[str]]:
+def parse_cuda(values: Iterable[str]) -> tuple[str | None, list[str]]:
     """split cuda filters into (minimum, exact versions).
 
     ">=12.4" sets a floor; "12.4" or "12.4,12.8" lists exact versions.
@@ -249,10 +249,10 @@ def resolve_cpu(query: str, cpus: Iterable[dict]) -> dict:
     return matches[0]
 
 
-def availability_rank(level: Optional[str]) -> int:
+def availability_rank(level: str | None) -> int:
     return AVAILABILITY_RANK.get(level or "NONE", 0)
 
 
-def best_availability(levels: Iterable[Optional[str]]) -> str:
+def best_availability(levels: Iterable[str | None]) -> str:
     """the highest stock level among levels, NONE when empty."""
     return max(levels, key=availability_rank, default="NONE") or "NONE"

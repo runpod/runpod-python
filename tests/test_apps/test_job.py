@@ -1,6 +1,7 @@
 """tests for the shared Apps SDK queue job."""
 
-from typing import Any, Callable, Dict, Optional
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 
@@ -21,16 +22,16 @@ class FakeTarget:
     def __init__(self):
         self.calls = []
 
-    async def job_status(self, job_id: str) -> Dict[str, Any]:
+    async def job_status(self, job_id: str) -> dict[str, Any]:
         self.calls.append(("status", job_id))
         return {"id": job_id, "status": "IN_PROGRESS", "workerId": "worker-1"}
 
     async def wait(
         self,
-        job_data: Dict[str, Any],
+        job_data: dict[str, Any],
         *,
         timeout: float,
-        on_status: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_status: Callable[[dict[str, Any]], None] | None = None,
     ) -> Any:
         self.calls.append(("wait", job_data["id"], timeout))
         final = {
@@ -42,11 +43,11 @@ class FakeTarget:
             on_status(final)
         return final["output"]
 
-    async def cancel_job(self, job_id: str) -> Dict[str, Any]:
+    async def cancel_job(self, job_id: str) -> dict[str, Any]:
         self.calls.append(("cancel", job_id))
         return {"id": job_id, "status": "CANCELLED"}
 
-    async def retry_job(self, job_id: str) -> Dict[str, Any]:
+    async def retry_job(self, job_id: str) -> dict[str, Any]:
         self.calls.append(("retry", job_id))
         return {"id": job_id, "status": "IN_QUEUE", "retries": 1}
 

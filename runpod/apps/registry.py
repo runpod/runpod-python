@@ -10,7 +10,6 @@ create and manage them with `rp registry add/list/delete`. resolution
 """
 
 import logging
-from typing import Optional
 
 from .errors import AppError
 from .utils.lookup import find_by_id_or_name
@@ -23,8 +22,8 @@ class RegistryAuthError(AppError):
 
 
 async def resolve_registry_auth(
-    name: Optional[str], api=None
-) -> Optional[str]:
+    name: str | None, api=None
+) -> str | None:
     """resolve a credential name (or id) to a containerRegistryAuthId."""
     if not name:
         return None

@@ -6,7 +6,7 @@ import os
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import format_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock
@@ -53,8 +53,8 @@ def test_retry_after_seconds(value, expected):
 
 def test_retry_after_http_date(monkeypatch):
     monkeypatch.setattr(_rate_limit.time, "time", lambda: 100)
-    future = format_datetime(datetime.fromtimestamp(105, timezone.utc), usegmt=True)
-    past = format_datetime(datetime.fromtimestamp(90, timezone.utc), usegmt=True)
+    future = format_datetime(datetime.fromtimestamp(105, UTC), usegmt=True)
+    past = format_datetime(datetime.fromtimestamp(90, UTC), usegmt=True)
     assert _rate_limit._retry_after(future) == 5
     assert _rate_limit._retry_after(past) == 0
 
@@ -508,7 +508,9 @@ def test_sync_response_is_closed_before_sleep(monkeypatch, clock):
     second._content_consumed = True
     second.close = Mock()
     monkeypatch.setattr(rest, "rate_limits", _rate_limit._RateLimits())
-    monkeypatch.setattr(rest.requests, "request", Mock(side_effect=[first, second]))
+    monkeypatch.setattr(
+        rest.shared_requests_session(), "request", Mock(side_effect=[first, second])
+    )
 
     def sleep(seconds):
         first.close.assert_called_once()

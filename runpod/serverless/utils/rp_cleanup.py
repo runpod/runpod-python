@@ -6,7 +6,6 @@ Called to clean up the worker pod after a job is completed.
 
 import os
 import shutil
-from typing import List, Optional
 
 from runpod.serverless.modules.rp_logger import RunPodLogger
 
@@ -45,7 +44,7 @@ def _remove_job_downloads(job_id: str) -> None:
             return  # not empty, or already gone
 
 
-def _remove_downloads(job_id: Optional[str]) -> None:
+def _remove_downloads(job_id: str | None) -> None:
     if job_id is not None:
         if job_id in ("", ".", "..") or os.path.basename(job_id) != job_id:
             raise ValueError(f"Invalid job_id for cleanup: {job_id!r}")
@@ -69,7 +68,7 @@ def _remove_shared_paths() -> None:
         os.remove("output.zip")
 
 
-def clean(folder_list: List[str] = None, job_id: Optional[str] = None):
+def clean(folder_list: list[str] | None = None, job_id: str | None = None):
     """
     Removes the download folders created for a job.
 

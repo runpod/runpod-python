@@ -10,7 +10,6 @@ import asyncio
 import logging
 import os as _os
 import secrets
-from typing import Dict, List, Optional, Set, Union
 
 from .api import AppsApiClient
 from .app import App
@@ -26,7 +25,7 @@ from .utils.names import dev_endpoint_name
 log = logging.getLogger(__name__)
 
 
-def _comparable(payload: Dict) -> Dict:
+def _comparable(payload: dict) -> dict:
     """payload normalized for change detection.
 
     the generation env is bumped on every refresh by design; strip it so
@@ -43,7 +42,7 @@ def _comparable(payload: Dict) -> Dict:
     return clean
 
 
-def _changed_fields(old: Dict, new: Dict) -> List[str]:
+def _changed_fields(old: dict, new: dict) -> list[str]:
     """human-readable names of top-level payload fields that differ."""
     fields = []
     for key in sorted(set(old) | set(new)):
@@ -93,7 +92,7 @@ def _client_api_key() -> str:
         return ""
 
 
-def _cpu_locations(instance_ids: List[str]) -> str:
+def _cpu_locations(instance_ids: list[str]) -> str:
     """locations covering every requested cpu flavor's stock, limited to
     datacenters with storage and S3 support. the flash images are
     autocached on every host (host imagecache daemon, no DC filter), so
@@ -115,9 +114,9 @@ def _endpoint_input(
     spec: ResourceSpec,
     generation: int = 1,
     *,
-    pool_members: Optional[Dict[str, Set[str]]] = None,
-    template_name: Optional[str] = None,
-) -> Dict:
+    pool_members: dict[str, set[str]] | None = None,
+    template_name: str | None = None,
+) -> dict:
     """build a live endpoint payload with an atomically bound container config.
 
     template_name names the bound template; without it the api client
@@ -131,7 +130,7 @@ def _endpoint_input(
         resource_env["PORT"] = "80"
         resource_env["PORT_HEALTH"] = "80"
 
-    payload: Dict = {
+    payload: dict = {
         "name": dev_endpoint_name(app.name, spec.name),
         "workersMin": spec.workers[0],
         "workersMax": spec.workers[1],
@@ -215,19 +214,19 @@ class DevSession:
 
     def __init__(
         self,
-        apps: List[App],
-        api: Optional[AppsApiClient] = None,
-        events: Optional[object] = None,
+        apps: list[App],
+        api: AppsApiClient | None = None,
+        events: object | None = None,
     ):
         self.apps = apps
         self.api = api or AppsApiClient()
         self.generation = 1
         self.events = events
         # endpoint name -> id for everything this session owns
-        self._endpoints: Dict[str, str] = {}
-        self._resource_names: Dict[str, str] = {}
+        self._endpoints: dict[str, str] = {}
+        self._resource_names: dict[str, str] = {}
         # endpoint name -> comparable payload, for refresh diffing
-        self._payloads: Dict[str, Dict] = {}
+        self._payloads: dict[str, dict] = {}
         # volumes resolve once per session (placement is stable)
         self._volume_resolver = None
         # template names are unique per owner, and a deleted endpoint keeps
@@ -242,7 +241,7 @@ class DevSession:
     def _emit(self, event: str, *args) -> None:
         emit(self.events, event, *args)
 
-    async def _attach_volumes(self, payload: Dict, spec, app) -> None:
+    async def _attach_volumes(self, payload: dict, spec, app) -> None:
         """resolve the resource's volumes and registry auth onto a
         dev endpoint payload."""
         from .registry import resolve_registry_auth
@@ -260,10 +259,10 @@ class DevSession:
         await attach_endpoint_volumes(payload, spec, self._volume_resolver, app)
 
     @property
-    def _endpoint_ids(self) -> List[str]:
+    def _endpoint_ids(self) -> list[str]:
         return list(self._endpoints.values())
 
-    def _provisionable(self, app: App) -> List[Union[FunctionHandle, ApiHandle]]:
+    def _provisionable(self, app: App) -> list[FunctionHandle | ApiHandle]:
         """endpoints only; tasks have no standing infra to manage."""
         return [
             h
@@ -344,7 +343,7 @@ class DevSession:
 
         self._emit("session_started")
 
-    async def refresh(self, apps: List[App]) -> None:
+    async def refresh(self, apps: list[App]) -> None:
         """reconcile endpoints against a re-scanned set of apps.
 
         every surviving endpoint gets the new config plus a bumped
@@ -367,7 +366,7 @@ class DevSession:
             # so task lifecycle events keep rendering after reloads
             app._dev_events = self.events
 
-        desired: Dict[str, tuple] = {}
+        desired: dict[str, tuple] = {}
         for app in apps:
             for handle in self._provisionable(app):
                 name = dev_endpoint_name(app.name, handle.spec.name)
@@ -450,7 +449,7 @@ class DevSession:
                 self.generation,
             )
 
-    async def _create_tracked(self, name: str, resource: str, payload: Dict) -> Dict:
+    async def _create_tracked(self, name: str, resource: str, payload: dict) -> dict:
         """create an endpoint, recording it even if the session is
         cancelled mid-request, so teardown deletes it."""
         create = asyncio.ensure_future(self.api.save_endpoint(payload))
@@ -461,7 +460,7 @@ class DevSession:
             raise
 
     async def _record_late_create(
-        self, create: "asyncio.Future[Dict]", name: str, resource: str
+        self, create: "asyncio.Future[dict]", name: str, resource: str
     ) -> None:
         """wait for a create the session was cancelled during, and record
         the endpoint it made."""
@@ -472,7 +471,7 @@ class DevSession:
         self._endpoints[name] = result["id"]
         self._resource_names[name] = resource
 
-    async def stop(self, events: Optional[object] = None) -> None:
+    async def stop(self, events: object | None = None) -> None:
         """delete every endpoint this session owns.
 
         events, when given, overrides the session sink for teardown

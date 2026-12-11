@@ -1,6 +1,8 @@
 import os
-import pytest
 from unittest.mock import MagicMock, patch
+
+import psutil
+import pytest
 import requests
 
 from runpod.serverless.modules.rp_ping import Heartbeat
@@ -155,7 +157,7 @@ class TestHeartbeat:
         # Verify process was created correctly (mirror defaults to None here)
         mock_process_class.assert_called_once_with(
             target=Heartbeat.process_loop,
-            args=(None, True)
+            args=(None, True, psutil.Process().create_time())
         )
         
         # Verify daemon and start

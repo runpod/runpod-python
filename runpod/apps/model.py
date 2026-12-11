@@ -24,7 +24,6 @@ reference works; the platform decrypts it for validation).
 import os
 import re
 from pathlib import Path
-from typing import Optional
 
 from .errors import AppError
 
@@ -77,7 +76,7 @@ class Model:
         return f"<Model {self.reference!r}>"
 
 
-def model_reference(model) -> Optional[str]:
+def model_reference(model) -> str | None:
     """normalize a spec's model field to the api-facing reference."""
     if model is None:
         return None

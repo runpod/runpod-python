@@ -17,16 +17,15 @@ import sys
 import threading
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Optional, Set, Tuple
 
 PYPI_URL = "https://pypi.org/pypi/runpod/json"
 INSTALL_TIMEOUT_SECONDS = 120
 CACHE_PATH = Path.home() / ".runpod" / "update_check.json"
 CHECK_INTERVAL_HOURS = 24
 
-_newer_version: Optional[str] = None
+_newer_version: str | None = None
 _check_done = threading.Event()
 _started = threading.Event()
 _start_lock = threading.Lock()
@@ -41,7 +40,7 @@ def current_version() -> str:
         return "unknown"
 
 
-def parse_version(version: str) -> Tuple[int, ...]:
+def parse_version(version: str) -> tuple[int, ...]:
     """leading numeric release segments of a version string.
 
     dev/local suffixes (e.g. 1.8.0.dev3) are ignored so a dev build of
@@ -55,7 +54,7 @@ def parse_version(version: str) -> Tuple[int, ...]:
     return tuple(parts)
 
 
-def compare_versions(a: Tuple[int, ...], b: Tuple[int, ...]) -> int:
+def compare_versions(a: tuple[int, ...], b: tuple[int, ...]) -> int:
     """negative when a < b, zero when equal, positive when a > b."""
     width = max(len(a), len(b))
     a_padded = a + (0,) * (width - len(a))
@@ -63,7 +62,7 @@ def compare_versions(a: Tuple[int, ...], b: Tuple[int, ...]) -> int:
     return (a_padded > b_padded) - (a_padded < b_padded)
 
 
-def fetch_pypi_metadata() -> Tuple[str, Set[str]]:
+def fetch_pypi_metadata() -> tuple[str, set[str]]:
     """(latest version, all release versions) from pypi."""
     try:
         with urllib.request.urlopen(PYPI_URL, timeout=15) as resp:  # noqa: S310
@@ -126,7 +125,7 @@ def run_install(version: str) -> None:
 # -- passive background check -------------------------------------------
 
 
-def _read_cache() -> Optional[dict]:
+def _read_cache() -> dict | None:
     try:
         return json.loads(CACHE_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, ValueError):
@@ -140,7 +139,7 @@ def _write_cache(latest_version: str) -> None:
             json.dumps(
                 {
                     "last_checked_utc": datetime.now(
-                        timezone.utc
+                        UTC
                     ).isoformat(),
                     "latest_version": latest_version,
                 }
@@ -156,7 +155,7 @@ def _cache_fresh(cache: dict) -> bool:
     try:
         last_checked = datetime.fromisoformat(cache["last_checked_utc"])
         elapsed = (
-            datetime.now(timezone.utc) - last_checked
+            datetime.now(UTC) - last_checked
         ).total_seconds() / 3600
         return elapsed < CHECK_INTERVAL_HOURS
     except (KeyError, ValueError, TypeError):

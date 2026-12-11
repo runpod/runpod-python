@@ -25,6 +25,7 @@ def q_basic(x: int):
 )
 def q_deps(word: str):
     import shutil
+
     import pyfiglet
 
     return {

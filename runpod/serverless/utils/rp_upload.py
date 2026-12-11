@@ -9,7 +9,7 @@ import shutil
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING, Optional, Tuple
+from typing import TYPE_CHECKING, Optional
 from urllib.parse import urlparse
 
 from tqdm_loggable.auto import tqdm
@@ -66,8 +66,8 @@ def _import_boto3_dependencies():
 
 def _save_to_local_fallback(
     file_name: str,
-    source_path: Optional[str] = None,
-    file_data: Optional[bytes] = None,
+    source_path: str | None = None,
+    file_data: bytes | None = None,
     directory: str = "local_upload",
 ) -> str:
     """
@@ -120,8 +120,8 @@ def extract_region_from_url(endpoint_url):
 
 # --------------------------- S3 Bucket Connection --------------------------- #
 def get_boto_client(
-    bucket_creds: Optional[dict] = None,
-) -> Tuple[Optional["BaseClient"], Optional["TransferConfig"]]:
+    bucket_creds: dict | None = None,
+) -> tuple[Optional["BaseClient"], Optional["TransferConfig"]]:
     """
     Returns a boto3 client and transfer config for the bucket.
     Lazy-loads boto3 to reduce initial import time.
@@ -189,7 +189,7 @@ def upload_image(
     image_location,
     result_index=0,
     results_list=None,
-    bucket_name: Optional[str] = None,
+    bucket_name: str | None = None,
 ):  # pylint: disable=line-too-long # pragma: no cover
     """
     Upload a single file to bucket storage.
@@ -304,10 +304,10 @@ def bucket_upload(job_id, file_list, bucket_creds):  # pragma: no cover
 def upload_file_to_bucket(
     file_name: str,
     file_location: str,
-    bucket_creds: Optional[dict] = None,
-    bucket_name: Optional[str] = None,
-    prefix: Optional[str] = None,
-    extra_args: Optional[dict] = None,
+    bucket_creds: dict | None = None,
+    bucket_name: str | None = None,
+    prefix: str | None = None,
+    extra_args: dict | None = None,
 ) -> str:  # pragma: no cover
     """
     Uploads a single file to bucket storage and returns a presigned URL.
@@ -350,9 +350,9 @@ def upload_file_to_bucket(
 def upload_in_memory_object(
     file_name: str,
     file_data: bytes,
-    bucket_creds: Optional[dict] = None,
-    bucket_name: Optional[str] = None,
-    prefix: Optional[str] = None,
+    bucket_creds: dict | None = None,
+    bucket_name: str | None = None,
+    prefix: str | None = None,
 ) -> str:  # pragma: no cover
     """
     Uploads an in-memory object (bytes) to bucket storage and returns a presigned URL.

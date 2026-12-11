@@ -9,9 +9,9 @@ import multiprocessing
 import pytest
 
 from runpod.serverless.modules.worker_state import (
+    PING_MIRROR_CAPACITY,
     JobsProgress,
     PingJobMirror,
-    PING_MIRROR_CAPACITY,
 )
 
 

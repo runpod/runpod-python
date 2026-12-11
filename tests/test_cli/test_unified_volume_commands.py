@@ -9,6 +9,7 @@ from click.testing import CliRunner
 
 from runpod.error import AuthenticationError, QueryError
 from runpod.rp_cli.main import cli
+from runpod.user_agent import USER_AGENT
 
 NETWORK = {
     "id": "nv1",
@@ -29,7 +30,9 @@ GLOBAL = {
 def test_list_includes_every_page_of_both_kinds(command):
     requests = []
 
-    def page(method, path, params):
+    def page(method, path, params, *, api_key, user_agent):
+        assert api_key is None
+        assert user_agent == USER_AGENT
         requests.append(call(method, path, params=dict(params)))
         assert method == "GET"
         kind = "network" if path == "/v2/network-volumes" else "global"
@@ -45,7 +48,7 @@ def test_list_includes_every_page_of_both_kinds(command):
             },
         }
 
-    with patch("runpod.rp_cli.api.run_rest_request", side_effect=page):
+    with patch("runpod.api.rest.run_rest_request", side_effect=page):
         result = CliRunner().invoke(cli, f"volume {command}")
     assert result.exit_code == 0, result.output
     assert requests == [

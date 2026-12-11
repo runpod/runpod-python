@@ -9,12 +9,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass, field
 from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from email.parser import HeaderParser
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
+import tomli
 from packaging.markers import Marker
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import (
@@ -85,8 +86,8 @@ class BuildResult:
     """output of build_environment."""
 
     env_dir: Path
-    requirements: List[str] = field(default_factory=list)
-    excluded: List[str] = field(default_factory=list)
+    requirements: list[str] = field(default_factory=list)
+    excluded: list[str] = field(default_factory=list)
 
 
 def requirement_name(requirement: str) -> str:
@@ -95,9 +96,9 @@ def requirement_name(requirement: str) -> str:
     return (match.group(1) if match else requirement).lower().replace("_", "-")
 
 
-def _requirements_txt(project_root: Path) -> List[str]:
+def _requirements_txt(project_root: Path) -> list[str]:
     """requirement lines from the project's requirements.txt."""
-    requirements: List[str] = []
+    requirements: list[str] = []
     req_file = project_root / "requirements.txt"
     if req_file.exists():
         for line in req_file.read_text().splitlines():
@@ -107,11 +108,153 @@ def _requirements_txt(project_root: Path) -> List[str]:
     return requirements
 
 
-def collect_requirements(project_root: Path, app) -> List[str]:
+def _pyproject_source_override(
+    document: dict, requirement: Requirement
+) -> tuple[str, bool] | None:
+    """unsupported source configuration and whether it applies globally."""
+    tool = document.get("tool", {})
+    uv = tool.get("uv", {})
+    poetry = tool.get("poetry", {})
+    name = canonicalize_name(requirement.name)
+    for package in uv.get("sources", {}):
+        if canonicalize_name(package) == name:
+            return f"[tool.uv.sources].{package}", False
+    for package, definition in poetry.get("dependencies", {}).items():
+        if canonicalize_name(package) != name:
+            continue
+        entries = definition if isinstance(definition, list) else [definition]
+        if any(
+            isinstance(entry, dict)
+            and any(key in entry for key in ("source", "path", "git", "url"))
+            for entry in entries
+        ):
+            return f"[tool.poetry.dependencies].{package}", False
+    if requirement.url:
+        return None
+    for index in uv.get("index", []):
+        if not index.get("explicit", False) or index.get("default", False):
+            return "[[tool.uv.index]]", True
+    for setting in (
+        "index-url",
+        "extra-index-url",
+        "default-index",
+        "no-index",
+        "find-links",
+        "proxy-index",
+    ):
+        if uv.get(setting):
+            return f"[tool.uv].{setting}", True
+    for source in poetry.get("source", []):
+        if source.get("name", "").lower() == "pypi" and not source.get("url"):
+            continue
+        if source.get("priority") != "explicit":
+            return "[[tool.poetry.source]]", True
+    return None
+
+
+def _pyproject_requirements(
+    project_root: Path,
+    *,
+    warn_dynamic: bool = True,
+    image_provided: frozenset = frozenset(),
+) -> list[str]:
+    """static project dependencies from the selected source root."""
+    config = project_root / "pyproject.toml"
+    if not config.exists():
+        return []
+    try:
+        with config.open("rb") as file:
+            document = tomli.load(file)
+    except (OSError, ValueError) as exc:
+        raise BuildError(f"cannot read {config}: {exc}") from exc
+
+    project = document.get("project", {})
+    if not isinstance(project, dict):
+        raise BuildError(f"{config}: [project] must be a table")
+    dynamic = project.get("dynamic", [])
+    if not isinstance(dynamic, list) or not all(
+        isinstance(field, str) for field in dynamic
+    ):
+        raise BuildError(f"{config}: [project].dynamic must be an array of strings")
+    if warn_dynamic and "dependencies" in dynamic:
+        log.warning(
+            "%s: build-backend dynamic dependencies are not evaluated. "
+            "Declare static [project].dependencies or supply requirements.txt "
+            "for the worker's dependencies.",
+            config,
+        )
+    dependencies = project.get("dependencies", [])
+    if not isinstance(dependencies, list) or not all(
+        isinstance(dep, str) for dep in dependencies
+    ):
+        raise BuildError(
+            f"{config}: [project].dependencies must be an array of strings"
+        )
+    requirements = []
+    for dep in dependencies:
+        try:
+            parsed = Requirement(dep)
+        except InvalidRequirement as exc:
+            raise BuildError(
+                f"{config}: invalid [project].dependencies entry {dep!r}: {exc}"
+            ) from exc
+        name = canonicalize_name(parsed.name)
+        if name == "runpod":
+            log.debug(
+                "%s: omitting runpod from project dependencies because the "
+                "worker SDK is supplied by the client or RUNPOD_PACKAGE_SPEC",
+                config,
+            )
+            continue
+        if name in image_provided:
+            requirements.append(dep)
+            continue
+        try:
+            source = _pyproject_source_override(document, parsed)
+        except (AttributeError, TypeError) as exc:
+            raise BuildError(
+                f"{config}: invalid uv or Poetry source configuration"
+            ) from exc
+        if source:
+            location, global_source = source
+            if global_source:
+                message = (
+                    "global package source configuration affects dependency "
+                    f"{parsed.name!r}: {location}. Worker vendoring cannot honor "
+                    "this setting when resolving project dependencies by name. "
+                    "Use PEP 508 direct references that do not rely "
+                    "on this global configuration."
+                )
+            else:
+                message = (
+                    f"dependency {parsed.name!r} uses {location}, which worker "
+                    "vendoring cannot apply. Use a PEP 508 direct reference in "
+                    "[project].dependencies without a package-specific source override."
+                )
+            raise BuildError(
+                f"{config}: {message} --exclude does not bypass source checks. "
+                "Only packages automatically supplied by built-in GPU images "
+                "are exempt in GPU-only apps."
+            )
+        requirements.append(dep)
+    return requirements
+
+
+def collect_requirements(project_root: Path, app) -> list[str]:
     """collect constraints and reject incompatible unconditional version pins."""
+    gpu_only = bool(app.resources) and all(
+        handle.spec.gpu and not handle.spec.image for handle in app.resources.values()
+    )
     requirements = [
         (req, "requirements.txt") for req in _requirements_txt(project_root)
     ]
+    requirements.extend(
+        (req, "pyproject.toml [project].dependencies")
+        for req in _pyproject_requirements(
+            project_root,
+            image_provided=SIZE_PROHIBITIVE_PACKAGES if gpu_only else frozenset(),
+        )
+    )
 
     for name, handle in app.resources.items():
         for dep in handle.spec.dependencies or []:
@@ -119,7 +262,7 @@ def collect_requirements(project_root: Path, app) -> List[str]:
 
     seen = set()
     unique = []
-    unconditional: Dict[str, List[Tuple[Requirement, str, str]]] = {}
+    unconditional: dict[str, list[tuple[Requirement, str, str]]] = {}
     for req, source in requirements:
         parsed = _parse_requirement(req)
         if parsed is not None and parsed.marker is None:
@@ -151,7 +294,8 @@ def collect_requirements(project_root: Path, app) -> List[str]:
             )
             raise BuildError(
                 f"conflicting dependency requirements for {name}: {details}. "
-                "use compatible versions across requirements.txt and all resources"
+                "use compatible versions across requirements.txt, pyproject.toml, "
+                "and all resources"
             )
     return unique
 
@@ -215,7 +359,7 @@ def _spec_distribution(spec: str) -> str:
     return _named_distribution(spec)
 
 
-def reject_runpod_dependency(requirements: List[str]) -> None:
+def reject_runpod_dependency(requirements: list[str]) -> None:
     """fail when an app pins the runpod sdk through its dependencies.
 
     deploy installs the app's dependencies and then overlays the client's
@@ -235,11 +379,11 @@ def reject_runpod_dependency(requirements: List[str]) -> None:
 
 
 def split_exclusions(
-    requirements: List[str],
-    extra_excludes: Optional[List[str]] = None,
+    requirements: list[str],
+    extra_excludes: list[str] | None = None,
     *,
     auto_exclude: bool = True,
-) -> Tuple[List[str], List[str]]:
+) -> tuple[list[str], list[str]]:
     """(vendored, excluded-names). excluded packages resolve from the
     worker image at runtime instead of the artifact.
 
@@ -251,8 +395,8 @@ def split_exclusions(
     excluded_names = {requirement_name(e) for e in (extra_excludes or [])}
     if auto_exclude:
         excluded_names |= SIZE_PROHIBITIVE_PACKAGES
-    kept: List[str] = []
-    excluded: List[str] = []
+    kept: list[str] = []
+    excluded: list[str] = []
     for req in requirements:
         name = requirement_name(req)
         if name in excluded_names:
@@ -265,7 +409,7 @@ def split_exclusions(
     return kept, sorted(set(excluded))
 
 
-def _parse_requirement(requirement: str) -> Optional[Requirement]:
+def _parse_requirement(requirement: str) -> Requirement | None:
     """parse a named requirement, or None for unnamed or invalid inputs."""
     try:
         parsed = Requirement(requirement)
@@ -285,7 +429,7 @@ def _dist_info_name(dist_info_dir: str) -> str:
     return stem[: match.start()] if match else stem
 
 
-def _read_record(dist_info: Path) -> Optional[set]:
+def _read_record(dist_info: Path) -> set | None:
     """paths a wheel installed, relative to the install dir, or None.
 
     pip --target records scripts and data files relative to its staging
@@ -308,7 +452,7 @@ def _read_record(dist_info: Path) -> Optional[set]:
     return paths
 
 
-def _installed_dist_infos(env_dir: Path) -> Dict[str, Path]:
+def _installed_dist_infos(env_dir: Path) -> dict[str, Path]:
     """canonical distribution name -> its .dist-info dir in env_dir."""
     return {
         canonicalize_name(_dist_info_name(d.name)): d
@@ -317,7 +461,7 @@ def _installed_dist_infos(env_dir: Path) -> Dict[str, Path]:
     }
 
 
-def _requires_dist(dist_info: Path) -> Optional[List[Requirement]]:
+def _requires_dist(dist_info: Path) -> list[Requirement] | None:
     """a wheel's requirements, or None for missing or invalid metadata."""
     metadata = dist_info / "METADATA"
     if not metadata.is_file():
@@ -351,7 +495,7 @@ def _extra_marker_applies(markers: list, extra: str) -> bool:
     return any(groups)
 
 
-def _active_requirements(requirements: List[Requirement], extras: set) -> list:
+def _active_requirements(requirements: list[Requirement], extras: set) -> list:
     """(dependency, its extras) for each Requires-Dist entry that an install
     with these extras pulls in. non-extra markers are ignored."""
     return [
@@ -364,7 +508,7 @@ def _active_requirements(requirements: List[Requirement], extras: set) -> list:
     ]
 
 
-def installed_closure(env_dir: Path, roots: List[str]) -> set:
+def installed_closure(env_dir: Path, roots: list[str]) -> set:
     """canonical names of installed distributions the roots pull in,
     roots included. a dependency behind an extra counts only when that
     extra was asked for (transformers does not pull torch, while
@@ -383,7 +527,7 @@ def installed_closure(env_dir: Path, roots: List[str]) -> set:
     names = {name for name, _ in stack}
     if None in parsed_roots or None in requires.values():
         return set(requires) | names
-    activated: Dict[str, set] = {}
+    activated: dict[str, set] = {}
     while stack:
         node, extras = stack.pop()
         known = activated.get(node)
@@ -394,7 +538,7 @@ def installed_closure(env_dir: Path, roots: List[str]) -> set:
     return set(activated)
 
 
-def _dependency_closure(requires: Dict[str, set], start: set, stop: set) -> set:
+def _dependency_closure(requires: dict[str, set], start: set, stop: set) -> set:
     """installed distributions reachable from start, not walking into stop."""
     seen = set()
     stack = [n for n in start if n in requires]
@@ -439,10 +583,10 @@ def _remove_empty_dirs(env_dir: Path, tops: set) -> None:
 
 def prune_excluded(
     env_dir: Path,
-    excluded: List[str],
-    roots: List[str],
-    image_provided: List[str],
-) -> List[str]:
+    excluded: list[str],
+    roots: list[str],
+    image_provided: list[str],
+) -> list[str]:
     """remove excluded distributions that pip installed as dependencies.
 
     split_exclusions only drops excluded packages the user listed. a
@@ -472,11 +616,11 @@ def prune_excluded(
 
 
 def _distributions_to_drop(
-    dist_infos: Dict[str, Path],
-    records: Dict[str, Optional[set]],
+    dist_infos: dict[str, Path],
+    records: dict[str, set | None],
     excluded: set,
-    roots: List[str],
-    image_provided: List[str],
+    roots: list[str],
+    image_provided: list[str],
 ) -> set:
     """the excluded distributions, plus the wheels only image-provided
     packages need. just the excluded ones when metadata is incomplete
@@ -507,8 +651,8 @@ def _distributions_to_drop(
 
 def _delete_distributions(
     env_dir: Path,
-    dist_infos: Dict[str, Path],
-    records: Dict[str, Optional[set]],
+    dist_infos: dict[str, Path],
+    records: dict[str, set | None],
     dropped: set,
 ) -> None:
     """delete the dropped distributions' files, keeping any file a kept
@@ -637,11 +781,11 @@ def _build_wheel(spec: str, scratch_dir: Path) -> Path:
 
 def vendor(
     env_dir: Path,
-    requirements: List[str],
+    requirements: list[str],
     python_version: str,
     *,
     no_deps: bool = False,
-    progress: Optional[callable] = None,
+    progress: Callable | None = None,
 ) -> None:
     """resolve requirements into env_dir for the worker platform.
 
@@ -701,7 +845,9 @@ def vendor(
 
 def _cpu_requirements_closure(project_root: Path, resources, env_dir: Path) -> set:
     """installed distributions the cpu resources' requirements pull in."""
-    roots = _requirements_txt(project_root)
+    roots = _requirements_txt(project_root) + _pyproject_requirements(
+        project_root, warn_dynamic=False
+    )
     roots += [
         dep for h in resources if not h.spec.gpu for dep in h.spec.dependencies or []
     ]
@@ -709,8 +855,8 @@ def _cpu_requirements_closure(project_root: Path, resources, env_dir: Path) -> s
 
 
 def _exclusions_for_cpu_workers(
-    excluded: List[str], user_exclude: List[str], cpu_needs: set
-) -> List[str]:
+    excluded: list[str], user_exclude: list[str], cpu_needs: set
+) -> list[str]:
     """the manifest exclusions for a mixed cpu and gpu app.
 
     workers pip-install manifest-excluded packages their image lacks at
@@ -739,9 +885,9 @@ def build_environment(
     project_root: Path,
     *,
     python_version: str = DEFAULT_PYTHON_VERSION,
-    exclude: Optional[List[str]] = None,
-    scratch_dir: Optional[Path] = None,
-    events: Optional[object] = None,
+    exclude: list[str] | None = None,
+    scratch_dir: Path | None = None,
+    events: object | None = None,
 ) -> BuildResult:
     """vendor the app's full runtime environment into a directory tree."""
     if python_version not in SUPPORTED_PYTHON_VERSIONS:

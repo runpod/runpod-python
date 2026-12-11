@@ -1,10 +1,10 @@
 """placement solve: candidates, intersections, maximin ranking."""
 
-import pytest
 from unittest.mock import AsyncMock
 
-from runpod.apps.datacenter import DataCenter
+import pytest
 
+from runpod.apps.datacenter import DataCenter
 from runpod.apps.placement import (
     PlacementError,
     StockMap,

@@ -7,7 +7,6 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
-from typing import Dict, List
 
 from .app import App, _restore_registry, get_registered_apps
 from .discovery_state import DISCOVERY_ENV
@@ -16,7 +15,7 @@ from .source import is_discovery_skipped_dir, iter_source_files
 
 log = logging.getLogger(__name__)
 
-_loaded_modules: Dict[str, ModuleType] = {}
+_loaded_modules: dict[str, ModuleType] = {}
 
 
 class DiscoveryError(Exception):
@@ -48,7 +47,7 @@ def resolve_project(target: Path) -> Project:
     return Project(target, source_root, import_root)
 
 
-def _python_files(project: Project) -> List[Path]:
+def _python_files(project: Project) -> list[Path]:
     target = project.target
     if target.is_file():
         if target.suffix != ".py":
@@ -73,7 +72,7 @@ def _module_name(path: Path, import_root: Path) -> str:
     return ".".join(parts)
 
 
-def _project_modules(root: Path) -> Dict[str, ModuleType]:
+def _project_modules(root: Path) -> dict[str, ModuleType]:
     modules = {}
     for name, module in list(sys.modules.items()):
         if module is None or name == "runpod" or name.startswith("runpod."):
@@ -93,7 +92,7 @@ def _project_modules(root: Path) -> Dict[str, ModuleType]:
     return modules
 
 
-def _remove_modules(modules: Dict[str, ModuleType]) -> None:
+def _remove_modules(modules: dict[str, ModuleType]) -> None:
     for name, module in modules.items():
         if sys.modules.get(name) is not module:
             continue
@@ -146,7 +145,7 @@ def _import_module(path: Path, project: Project) -> None:
         ) from exc
 
 
-def validate_apps(apps: List[App]) -> None:
+def validate_apps(apps: list[App]) -> None:
     """validate the complete desired resource set before provisioning."""
     for app in apps:
         if not app.resources:
@@ -157,7 +156,7 @@ def validate_apps(apps: List[App]) -> None:
             handle.spec.validate()
 
 
-def discover_apps(target: Path, *, strict: bool = False) -> List[App]:
+def discover_apps(target: Path, *, strict: bool = False) -> list[App]:
     """execute a fresh project scan and collect its app registrations.
 
     strict scans and file targets abort on import errors. tolerant directory

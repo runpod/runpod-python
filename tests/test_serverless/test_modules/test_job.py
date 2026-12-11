@@ -2,9 +2,9 @@
 Test Serverless Job Module
 """
 
+from unittest import IsolatedAsyncioTestCase
 from unittest.mock import Mock, patch
 
-from unittest import IsolatedAsyncioTestCase
 from aiohttp import ClientResponse, ClientResponseError
 from aiohttp.test_utils import make_mocked_coro
 
@@ -83,17 +83,22 @@ class TestJob(IsolatedAsyncioTestCase):
         """Tests the get_job function with a 500 response."""
         # Mock 500 response
         response = Mock(ClientResponse)
-        response.raise_for_status.side_effect = TooManyRequests(
+        response.status = 500
+        response.raise_for_status.side_effect = ClientResponseError(
             request_info=None,  # Not needed for the test
             history=(),  # Not needed for the test
-            status=500, 
+            status=500,
         )
         with patch("aiohttp.ClientSession") as mock_session, patch(
             "runpod.serverless.modules.rp_job.JOB_GET_URL", "http://mock.url"
         ):
             mock_session.get.return_value.__aenter__.return_value = response
-            with self.assertRaises(Exception):
+            with self.assertRaises(ClientResponseError) as raised:
                 await rp_job.get_job(mock_session)
+
+        # A 500 is a plain server error, not the 429 rate-limit subclass.
+        self.assertIs(type(raised.exception), ClientResponseError)
+        self.assertEqual(raised.exception.status, 500)
 
     async def test_get_job_no_id(self):
         """Tests the get_job function with a 200 response but no 'id' field."""
@@ -109,7 +114,45 @@ class TestJob(IsolatedAsyncioTestCase):
             mock_session.get.return_value.__aenter__.return_value = response
             with self.assertRaises(Exception) as context:
                 await rp_job.get_job(mock_session)
-            self.assertEqual(str(context.exception), "Job has missing field(s): id or input.")
+            self.assertEqual(str(context.exception), "Job has missing field(s): id.")
+
+    async def _get_job_returning(self, payload):
+        response = Mock(ClientResponse)
+        response.status = 200
+        response.content_type = "application/json"
+        response.content_length = 50
+        response.json = make_mocked_coro(return_value=payload)
+
+        with patch("aiohttp.ClientSession") as mock_session, patch(
+            "runpod.serverless.modules.rp_job.JOB_GET_URL", "http://mock.url"
+        ), patch("runpod.serverless.modules.rp_job.log") as mock_log:
+            mock_session.get.return_value.__aenter__.return_value = response
+            jobs = await rp_job.get_job(mock_session)
+        return jobs, mock_log
+
+    async def test_get_job_without_input_runs_with_empty_input(self):
+        """The job queue drops an empty input; the job must still run, not be lost."""
+        jobs, mock_log = await self._get_job_returning({"id": "job-1"})
+
+        self.assertEqual(jobs, [{"id": "job-1", "input": {}}])
+        mock_log.warn.assert_called_once()
+        self.assertEqual(mock_log.warn.call_args.args[1], "job-1")
+
+    async def test_get_job_batch_without_input_runs_with_empty_input(self):
+        jobs, mock_log = await self._get_job_returning(
+            [{"id": "job-1"}, {"id": "job-2", "input": {"x": 1}}]
+        )
+
+        self.assertEqual(
+            jobs, [{"id": "job-1", "input": {}}, {"id": "job-2", "input": {"x": 1}}]
+        )
+        mock_log.warn.assert_called_once()
+
+    async def test_get_job_with_empty_input_is_unchanged(self):
+        jobs, mock_log = await self._get_job_returning({"id": "job-1", "input": {}})
+
+        self.assertEqual(jobs, [{"id": "job-1", "input": {}}])
+        mock_log.warn.assert_not_called()
 
     async def test_get_job_invalid_content_type(self):
         """Tests the get_job function with an invalid content type."""
@@ -369,7 +412,8 @@ class TestRunJob(IsolatedAsyncioTestCase):
 
         job_result = await rp_job.run_job(mock_handler, self.sample_job)
 
-        self.assertRaises(Exception, job_result)
+        assert "error" in job_result
+        assert "output" not in job_result
 
 
 class TestRunJobGenerator(IsolatedAsyncioTestCase):
