@@ -39,7 +39,7 @@ from .gpu import GpuLike
 from .invoker import Invoker, StreamInvoker, close_iterator
 from .job import Job
 from .spec import ResourceKind, ResourceSpec
-from .targets import SentinelTarget, empty_input
+from .targets import InvocationTarget, SentinelTarget, empty_input
 from .volume import Volume
 
 DEFAULT_ENV = "default"
@@ -57,7 +57,7 @@ class DeclaringApp(Protocol):
 
     def _register(self, name: str, handle: Any) -> None: ...
 
-    async def _resolve(self, spec: ResourceSpec) -> Any: ...
+    async def _resolve(self, spec: ResourceSpec) -> InvocationTarget: ...
 
 
 class _StubBase:
