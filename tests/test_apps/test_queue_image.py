@@ -216,6 +216,34 @@ class TestDeployPayload:
 
         assert _env(payload)["MODE"] == "fast"
 
+    def test_mixed_app_keeps_runtime_specs_from_the_image(self, monkeypatch):
+        # a package spec can be a credentialed private url meant for the
+        # app's own resources; a third-party image must never see it
+        runtime_keys = (
+            "RUNPOD_RUNTIME_TAG",
+            "RUNPOD_RUNTIME_PACKAGE_SPEC",
+            "RUNPOD_PACKAGE_SPEC",
+        )
+        for key in runtime_keys:
+            monkeypatch.setenv(key, f"https://user:token@example.com/{key}")
+        app = App("e2e")
+
+        @app.queue(name="prep", cpu="cpu3c-1-2", image="my/image:1")
+        def prep():
+            pass
+
+        worker = Queue(app=app, name="mock", image=IMAGE)
+
+        prep_env = _env(
+            _deployed_endpoint_input(app, prep.spec, "env-1", "b-1", "3.12")
+        )
+        image_env = _env(
+            _deployed_endpoint_input(app, worker.spec, "env-1", "b-1", "3.12")
+        )
+
+        assert all(key in prep_env for key in runtime_keys)
+        assert not any(key in image_env for key in runtime_keys)
+
     def test_manifest_marks_the_resource_image_only(self, tmp_path: Path):
         app = App("e2e")
         Queue(app=app, name="mock", image=IMAGE, args=START_COMMAND)
