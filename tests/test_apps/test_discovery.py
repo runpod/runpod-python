@@ -95,9 +95,14 @@ def test_package_relative_imports_preserve_local_handle_identity(tmp_path, singl
         assert module.double.local(3) == 3 * factor
 
 
-def test_rescan_discards_stale_bytecode_without_module_cached_attr(tmp_path):
+def test_rescan_discards_stale_bytecode_without_module_cached_attr(
+    tmp_path, monkeypatch
+):
     # python 3.15 stops setting module.__cached__; the bytecode path is only
     # on __spec__.cached. an edit that keeps mtime and size must still load.
+    # force bytecode writes so the test holds under python -B or
+    # PYTHONDONTWRITEBYTECODE=1.
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)
     package = tmp_path / "discovery_bytecode_package"
     package.mkdir()
     (package / "__init__.py").write_text("")
