@@ -17,6 +17,9 @@ UNKNOWN_VERSION = "unknown"
 
 _METADATA_NAMES = ("PackageNotFoundError", "version")
 
+# the public names this module exported before the metadata names went lazy
+__all__ = ["PackageNotFoundError", "UNKNOWN_VERSION", "get_version", "version"]
+
 # type checkers cannot see through __getattr__; keep the real definitions
 # visible (tests/test_init_typing.py keeps this in sync with _METADATA_NAMES)
 if TYPE_CHECKING:
@@ -36,6 +39,10 @@ def __getattr__(name):
     from importlib import metadata  # pylint: disable=import-outside-toplevel
 
     return getattr(metadata, name)
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_METADATA_NAMES))
 
 
 def get_version() -> str:

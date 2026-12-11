@@ -13,11 +13,69 @@ import textwrap
 import pytest
 
 # names present on the package before the lazy-import refactor (dunders excluded)
-RUNPOD_NAMES = ["DEFAULT_PROFILE", "SSH_KEY_PATH", "_LAZY_ATTRS", "_health", "_load_api_key", "_selected_profile", "_startup", "_version", "api_key", "cli", "endpoint_url_base", "importlib", "logging", "os", "profile", "run_import_checks", "version"]
-SERVERLESS_NAMES = ["Any", "RunPodLogger", "VolumeCache", "_get_realtime_concurrency", "_get_realtime_port", "_has_prestart_hooks", "_set_config_args", "_signal_handler", "_validate_prestart_mode", "argparse", "json", "log", "modules", "os", "parser", "progress_update", "register_fitness_check", "register_prestart_hook", "runpod_version", "signal", "start", "sys", "time", "utils", "worker"]
+RUNPOD_NAMES = [
+    "DEFAULT_PROFILE",
+    "SSH_KEY_PATH",
+    "_LAZY_ATTRS",
+    "_health",
+    "_load_api_key",
+    "_selected_profile",
+    "_startup",
+    "_version",
+    "api_key",
+    "cli",
+    "endpoint_url_base",
+    "importlib",
+    "logging",
+    "os",
+    "profile",
+    "run_import_checks",
+    "version",
+]
+SERVERLESS_NAMES = [
+    "Any",
+    "RunPodLogger",
+    "VolumeCache",
+    "_get_realtime_concurrency",
+    "_get_realtime_port",
+    "_has_prestart_hooks",
+    "_set_config_args",
+    "_signal_handler",
+    "_validate_prestart_mode",
+    "argparse",
+    "json",
+    "log",
+    "modules",
+    "os",
+    "parser",
+    "progress_update",
+    "register_fitness_check",
+    "register_prestart_hook",
+    "runpod_version",
+    "signal",
+    "start",
+    "sys",
+    "time",
+    "utils",
+    "worker",
+]
 
-HEAVY_FOR_BARE_RUNPOD = ["aiohttp", "yarl", "tomlkit", "tomli", "importlib.metadata", "requests"]
-HEAVY_FOR_SERVERLESS = ["aiohttp", "aiohttp_retry", "yarl", "tomlkit", "tomli", "importlib.metadata"]
+HEAVY_FOR_BARE_RUNPOD = [
+    "aiohttp",
+    "yarl",
+    "tomlkit",
+    "tomli",
+    "importlib.metadata",
+    "requests",
+]
+HEAVY_FOR_SERVERLESS = [
+    "aiohttp",
+    "aiohttp_retry",
+    "yarl",
+    "tomlkit",
+    "tomli",
+    "importlib.metadata",
+]
 
 
 def _run_isolated(code: str, env_extra=None) -> subprocess.CompletedProcess:
@@ -219,6 +277,40 @@ def test_utils_submodule_attributes_resolve_on_fresh_import():
             "download_files_from_urls", "upload_file_to_bucket",
             "upload_in_memory_object", "VolumeCache",
         }
+        print("ok")
+        """
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
+def test_runpod_dir_lists_deferred_and_lazy_names_without_resolving_them():
+    result = _run_isolated(
+        """
+        import json
+        import runpod
+        listed = dir(runpod)
+        assert "api_key" not in runpod.__dict__, "dir() resolved api_key"
+        expected = ["api_key", *runpod._LAZY_ATTRS]
+        print(json.dumps([n for n in expected if n not in listed]))
+        """
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout.strip()) == []
+
+
+def test_version_dir_and_wildcard_expose_metadata_names():
+    result = _run_isolated(
+        """
+        import runpod.version as v
+        assert {"PackageNotFoundError", "version"} <= set(dir(v)), dir(v)
+        namespace = {}
+        exec("from runpod.version import *", namespace)
+        assert callable(namespace["version"])
+        assert issubclass(namespace["PackageNotFoundError"], Exception)
+        assert callable(namespace["get_version"])
+        assert namespace["UNKNOWN_VERSION"] == "unknown"
+        assert "sys" not in namespace and "TYPE_CHECKING" not in namespace
         print("ok")
         """
     )

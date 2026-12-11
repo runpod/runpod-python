@@ -295,6 +295,11 @@ def __getattr__(name):
     return value
 
 
+def __dir__():
+    # list lazy and deferred names without resolving them
+    return sorted(set(globals()) | set(_LAZY_ATTRS) | set(_DEFERRED_ATTRS))
+
+
 # importlib.reload(runpod) re-executes this module in the same namespace; drop
 # a previously resolved key so the reload picks up the current environment
 globals().pop("api_key", None)
