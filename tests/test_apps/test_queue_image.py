@@ -7,6 +7,7 @@ without image= a Queue stays a client for a resource deployed elsewhere.
 """
 
 import ast
+import tarfile
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -15,8 +16,13 @@ import pytest
 import runpod.apps.stubs as stubs_module
 from runpod.apps import App, Queue
 from runpod.apps.app import _clear_registry
-from runpod.apps.build import build_environment
-from runpod.apps.deploy import _deployed_endpoint_input, build_manifest
+from runpod.apps.build import BuildResult, build_environment
+from runpod.apps.deploy import (
+    _deployed_endpoint_input,
+    build_artifact,
+    build_manifest,
+    deploy_app,
+)
 from runpod.apps.dev import DevSession, _endpoint_input
 from runpod.apps.discovery_state import DISCOVERY_ENV, DiscoveryInvocationError
 from runpod.apps.errors import InvalidResourceError
@@ -484,8 +490,17 @@ class TestInvocation:
         assert worker.remote(mock_return="hello") == "hello"
 
 
-def _runtime_relative_imports(source: str) -> set[str]:
-    """relative modules imported at runtime, skipping TYPE_CHECKING blocks."""
+APPS_PACKAGE = "runpod.apps"
+APP_MODULE = f"{APPS_PACKAGE}.app"
+
+
+def _runtime_imported_modules(source: str, package: str = APPS_PACKAGE) -> set[str]:
+    """absolute names a module may import at runtime, skipping TYPE_CHECKING.
+
+    source is read as a module of package, so relative imports resolve
+    against it. `from X import name` yields both X and X.name, because name
+    can be a submodule (`from . import app` imports runpod.apps.app).
+    """
     type_only: set[int] = set()
     tree = ast.parse(source)
     for node in ast.walk(tree):
@@ -495,13 +510,25 @@ def _runtime_relative_imports(source: str) -> set[str]:
         }:
             for child in node.body:
                 type_only.update(id(n) for n in ast.walk(child))
-    return {
-        node.module
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom)
-        and node.level == 1
-        and id(node) not in type_only
-    }
+
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if id(node) in type_only:
+            continue
+        if isinstance(node, ast.Import):
+            modules.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parent = package.rsplit(".", node.level - 1)[0]
+                base = f"{parent}.{base}" if base else parent
+            modules.add(base)
+            modules.update(f"{base}.{alias.name}" for alias in node.names)
+    return modules
+
+
+def _imports_app_at_runtime(source: str) -> bool:
+    return APP_MODULE in _runtime_imported_modules(source)
 
 
 class TestImports:
@@ -510,17 +537,35 @@ class TestImports:
         # of app from stubs is cyclic. type-only imports never execute
         source = Path(stubs_module.__file__).read_text()
 
-        assert "app" not in _runtime_relative_imports(source)
+        assert not _imports_app_at_runtime(source)
 
-    def test_type_checking_imports_are_not_runtime_imports(self):
-        source = (
-            "from typing import TYPE_CHECKING\n"
-            "from .spec import ResourceSpec\n"
-            "if TYPE_CHECKING:\n"
-            "    from .app import App\n"
-        )
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            "from .app import App",
+            "from . import app",
+            "from . import spec, app as app_module",
+            "import runpod.apps.app",
+            "import runpod.apps.app as app_module",
+            "from runpod.apps import app",
+            "from runpod.apps.app import App",
+        ],
+    )
+    def test_every_runtime_form_of_an_app_import_is_found(self, statement):
+        assert _imports_app_at_runtime(statement + "\n")
 
-        assert _runtime_relative_imports(source) == {"spec"}
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            "from .spec import ResourceSpec",
+            "from . import spec",
+            "import runpod.apps.spec",
+            "from runpod.apps import spec",
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from . import app\n",
+        ],
+    )
+    def test_imports_of_other_modules_are_not_app_imports(self, statement):
+        assert not _imports_app_at_runtime(statement + "\n")
 
 
 class TestBuild:
@@ -538,3 +583,87 @@ class TestBuild:
         assert result.requirements == []
         assert result.excluded == []
         assert result.env_dir.is_dir()
+
+
+MANIFEST_MEMBER = "runpod_manifest.json"
+CREDENTIALED_REQUIREMENT = "private-pkg @ https://user:token@pypi.example.com/p.whl\n"
+
+
+def _write_private_project(root: Path) -> None:
+    """project files a third-party worker image must never receive."""
+    (root / "proprietary.py").write_text("SECRET_ALGORITHM = 1\n")
+    (root / "requirements.txt").write_text(CREDENTIALED_REQUIREMENT)
+
+
+def _artifact_members(path) -> list[str]:
+    with tarfile.open(path) as tar:
+        return sorted(tar.getnames())
+
+
+def _deploy_api() -> AsyncMock:
+    api = AsyncMock()
+    api.get_app_by_name.return_value = None
+    api.create_app.return_value = {"id": "app-1", "flashEnvironments": []}
+    api.create_environment.return_value = {"id": "env-1", "name": "default"}
+    api.get_environment_by_name.return_value = {
+        "id": "env-1",
+        "name": "default",
+        "activeBuildId": None,
+        "endpoints": [],
+    }
+    api.prepare_artifact_upload.return_value = {
+        "uploadUrl": "https://upload",
+        "objectKey": "key-1",
+    }
+    api.finalize_artifact_upload.return_value = {
+        "id": "build-1",
+        "resourceSpec": {"tasks": {}},
+    }
+    api.save_endpoint.return_value = {"id": "ep-1"}
+    return api
+
+
+class TestArtifactContents:
+    # image-only endpoints stay bound to the environment for routing, and
+    # that binding delivers the build artifact to their workers
+    def test_image_only_app_artifact_holds_only_the_manifest(self, tmp_path):
+        _write_private_project(tmp_path)
+        app = App("e2e")
+        Queue(app=app, name="mock", image=IMAGE)
+
+        artifact = build_artifact(app, tmp_path, output=tmp_path / "out.tar.gz")
+
+        assert _artifact_members(artifact) == [MANIFEST_MEMBER]
+
+    async def test_image_only_app_deploy_uploads_only_the_manifest(self, tmp_path):
+        _write_private_project(tmp_path)
+        app = App("e2e")
+        Queue(app=app, name="mock", image=IMAGE)
+        api = _deploy_api()
+        uploaded: list[list[str]] = []
+
+        async def capture(url, path, progress=None):
+            uploaded.append(_artifact_members(path))
+
+        api.upload_tarball.side_effect = capture
+
+        await deploy_app(app, tmp_path, api=api)
+
+        assert uploaded == [[MANIFEST_MEMBER]]
+
+    def test_app_with_a_runtime_resource_still_ships_its_source(self, tmp_path):
+        _write_private_project(tmp_path)
+        app = App("e2e")
+        Queue(app=app, name="mock", image=IMAGE)
+
+        @app.task(name="work", cpu="cpu3c-1-2")
+        def work():
+            pass
+
+        with patch(
+            "runpod.apps.deploy.build_environment",
+            return_value=BuildResult(env_dir=tmp_path / "env"),
+        ):
+            artifact = build_artifact(app, tmp_path, output=tmp_path / "out.tar.gz")
+
+        assert "proprietary.py" in _artifact_members(artifact)

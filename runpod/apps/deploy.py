@@ -22,6 +22,7 @@ from .build import (
     MAX_ARTIFACT_MB,
     BuildError,
     BuildResult,
+    _artifact_resources,
     build_environment,
 )
 from .discovery import resolve_project, validate_apps
@@ -255,6 +256,8 @@ def package_project(
     manifest: dict[str, Any],
     output: Path | None = None,
     env_dir: Path | None = None,
+    *,
+    include_project: bool = True,
 ) -> Path:
     """tar source + vendored env + manifest into a build artifact.
 
@@ -262,6 +265,11 @@ def package_project(
         {source files}          project code, git-style ignore rules honored
         env/                    vendored site-packages tree
         runpod_manifest.json
+
+    include_project=False packages the manifest alone. an app whose
+    resources are all image queues uses it: those endpoints stay bound to
+    the environment, which delivers the artifact to third-party images
+    that never load it.
     """
     if output is None:
         output = Path(tempfile.mkdtemp()) / "artifact.tar.gz"
@@ -276,11 +284,12 @@ def package_project(
         excluded_paths.add(env_resolved)
 
     with tarfile.open(output, "w:gz", dereference=True) as tar:
-        for path in iter_source_files(project_root, excluded_paths=excluded_paths):
-            rel = path.relative_to(project_root)
-            tar.add(path, arcname=(source_prefix / rel).as_posix(), recursive=False)
+        if include_project:
+            for path in iter_source_files(project_root, excluded_paths=excluded_paths):
+                rel = path.relative_to(project_root)
+                tar.add(path, arcname=(source_prefix / rel).as_posix(), recursive=False)
 
-        if env_resolved is not None and env_resolved.is_dir():
+        if include_project and env_resolved is not None and env_resolved.is_dir():
             for directory, dirs, files in os.walk(env_resolved, followlinks=False):
                 root = Path(directory)
                 dirs[:] = sorted(
@@ -753,6 +762,11 @@ async def reconcile_endpoints(
     return endpoints
 
 
+def _loads_artifact(app: App) -> bool:
+    """whether any resource's workers load the project from the artifact."""
+    return bool(_artifact_resources(app))
+
+
 def _phase(events, name: str, detail: str = "") -> None:
     emit(events, "phase", name, detail)
 
@@ -780,7 +794,11 @@ def build_artifact(
         manifest["excludedPackages"] = build.excluded
     _phase(events, "package")
     tar_path = package_project(
-        project_root, manifest, output=output, env_dir=build.env_dir
+        project_root,
+        manifest,
+        output=output,
+        env_dir=build.env_dir,
+        include_project=_loads_artifact(app),
     )
     size_mb = tar_path.stat().st_size / (1024 * 1024)
     if size_mb > MAX_ARTIFACT_MB:
@@ -835,7 +853,12 @@ async def deploy_app(
         manifest["excludedPackages"] = build.excluded
     await _prepare_task_resources(app, manifest, client, events, resolver=resolver)
     _phase(events, "package")
-    tar_path = package_project(project_root, manifest, env_dir=build.env_dir)
+    tar_path = package_project(
+        project_root,
+        manifest,
+        env_dir=build.env_dir,
+        include_project=_loads_artifact(app),
+    )
     tar_size = tar_path.stat().st_size
     size_mb = tar_size / (1024 * 1024)
     if size_mb > MAX_ARTIFACT_MB:
