@@ -1,6 +1,15 @@
 """errors raised by the apps surface."""
 
-from yarl import URL
+
+def sanitize_url(url) -> str:
+    """strip credentials, query and fragment so a url is safe to log or raise.
+
+    yarl is imported here, not at module level: it costs ~10 ms and is only
+    needed once an http error is actually being reported.
+    """
+    from yarl import URL  # pylint: disable=import-outside-toplevel
+
+    return str(URL(url).with_user(None).with_query(None).with_fragment(None))
 
 
 class AppError(Exception):
@@ -12,7 +21,7 @@ class AppHTTPError(AppError):
 
     def __init__(self, method: str, url: str, status: int, body_excerpt: str = ""):
         self.method = method
-        self.url = str(URL(url).with_user(None).with_query(None).with_fragment(None))
+        self.url = sanitize_url(url)
         self.status = status
         self.body_excerpt = body_excerpt
         detail = f": {body_excerpt}" if body_excerpt else ""
@@ -56,13 +65,10 @@ class JobNotFound(AppHTTPError):
 
 
 class ScheduleNotSupported(AppError):
-    """@schedule requires backend support that is not yet available."""
+    """recurring schedules require backend support that is not available."""
 
     def __init__(self) -> None:
-        super().__init__(
-            "recurring schedules are not yet supported by the runpod api. "
-            "the @schedule decorator records intent but cannot be deployed."
-        )
+        super().__init__("recurring schedules are not supported by the runpod api.")
 
 
 class InvalidResourceError(AppError):

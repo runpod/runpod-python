@@ -256,7 +256,7 @@ class TestStreamPodLogs:
     async def test_connection_timeout_propagates(self, monkeypatch):
         monkeypatch.setenv("RUNPOD_API_KEY", "test-key")
         session_cm, session = _mock_session(MagicMock())
-        session.get.return_value.__aenter__.side_effect = asyncio.TimeoutError(
+        session.get.return_value.__aenter__.side_effect = TimeoutError(
             "connection timed out"
         )
         with patch("aiohttp.ClientSession", return_value=session_cm):

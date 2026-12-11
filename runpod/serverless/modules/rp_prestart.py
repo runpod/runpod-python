@@ -220,7 +220,7 @@ async def run_prestart_hooks_async(
     else:
         try:
             await asyncio.wait_for(run_all(), timeout=timeout)
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise PrestartTimeout(_hook_name(current_hook), timeout) from exc
     _progress("Prestart | ready")
 

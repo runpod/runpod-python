@@ -97,7 +97,7 @@ class TestOutputHelpers:
         ):
             fuzzy.return_value.execute.return_value = "second-id"
             assert (
-                output.pick(message, list(zip(["first-id", "second-id"], labels)), "x")
+                output.pick(message, list(zip(["first-id", "second-id"], labels, strict=True)), "x")
                 == "second-id"
             )
         choices = fuzzy.call_args.kwargs["choices"]

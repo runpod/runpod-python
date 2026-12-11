@@ -4,8 +4,8 @@ import pytest
 
 from runpod.serverless.modules import rp_fitness
 from runpod.serverless.modules.rp_fitness import (
-    clear_fitness_checks,
     _reset_registration_state,
+    clear_fitness_checks,
 )
 
 

@@ -29,7 +29,7 @@ def clean_registry():
         (aiohttp.ClientConnectionError("request failed"), True),
         (OSError("request failed"), True),
         (TimeoutError("request failed"), True),
-        (asyncio.TimeoutError("request failed"), True),
+        (TimeoutError("request failed"), True),
         (asyncio.CancelledError("request failed"), True),
         (KeyboardInterrupt("request failed"), True),
         pytest.param(QueryError("bad request", status_code=400), False, id="http-400"),

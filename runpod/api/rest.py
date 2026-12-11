@@ -4,25 +4,32 @@ import asyncio
 import json as json_module
 import os
 import time
+from collections.abc import Mapping
 from concurrent.futures import Future
 from contextlib import nullcontext
-from typing import Any, Mapping, Optional
+from typing import Any
 
 import aiohttp
-import requests
 
 from runpod import error
+from runpod._loop_session import get_session
 from runpod.user_agent import USER_AGENT
 
 from ._rate_limit import _RetryBudget, _validate_retry_options, rate_limits
+from ._session import shared_requests_session
 
 HTTP_STATUS_NO_CONTENT = 204
 HTTP_STATUS_BAD_REQUEST = 400
 HTTP_STATUS_UNAUTHORIZED = 401
 HTTP_STATUS_NOT_FOUND = 404
 
+# aiohttp replays these after a dropped connection, and a replayed mutation may
+# be applied twice. They run on a dedicated session with replay disabled so the
+# shared session keeps aiohttp's recovery from stale keep-alive connections.
+REPLAY_UNSAFE_METHODS = frozenset({"PUT", "DELETE"})
 
-def _resolve_api_key(api_key: Optional[str]) -> str:
+
+def _resolve_api_key(api_key: str | None) -> str:
     from runpod import (  # pylint: disable=import-outside-toplevel,cyclic-import
         api_key as global_api_key,
     )
@@ -52,7 +59,7 @@ def _raise_for_error(
     method: str,
     path: str,
     text: str = "",
-    retry_after: Optional[float] = None,
+    retry_after: float | None = None,
 ) -> None:
     if status_code == HTTP_STATUS_UNAUTHORIZED:
         raise error.AuthenticationError(
@@ -92,14 +99,14 @@ def run_rest_request(
     method: str,
     path: str,
     *,
-    api_key: Optional[str] = None,
-    params: Optional[Mapping[str, Any]] = None,
-    json: Optional[Mapping[str, Any]] = None,
+    api_key: str | None = None,
+    params: Mapping[str, Any] | None = None,
+    json: Mapping[str, Any] | None = None,
     timeout: float = 30,
     max_retries: int = 3,
     max_rate_limit_wait: float = 60,
     user_agent: str = USER_AGENT,
-) -> Optional[dict[str, Any]]:
+) -> dict[str, Any] | None:
     """Send a REST request with bounded 429 retries and shared quota waits.
 
     ``timeout`` applies to each HTTP attempt. ``max_rate_limit_wait`` bounds
@@ -121,7 +128,7 @@ def run_rest_request(
                     time.sleep(wait)
             try:
                 started_at = time.monotonic()
-                response = requests.request(
+                response = shared_requests_session().request(
                     method,
                     url,
                     headers=headers,
@@ -162,20 +169,25 @@ async def run_rest_request_async(
     method: str,
     path: str,
     *,
-    api_key: Optional[str] = None,
-    params: Optional[Mapping[str, Any]] = None,
-    json: Optional[Mapping[str, Any]] = None,
+    api_key: str | None = None,
+    params: Mapping[str, Any] | None = None,
+    json: Mapping[str, Any] | None = None,
     timeout: float = 30,
     max_retries: int = 3,
     max_rate_limit_wait: float = 60,
-    session: Optional[aiohttp.ClientSession] = None,
+    session: aiohttp.ClientSession | None = None,
     user_agent: str = USER_AGENT,
-) -> Optional[dict[str, Any]]:
+) -> dict[str, Any] | None:
     """Send a REST request with cancellable quota waits and bounded 429 retries.
 
     ``timeout`` applies to each HTTP attempt. ``max_rate_limit_wait`` bounds
     cumulative quota sleeps in seconds; ``max_retries`` counts 429 retries.
-    Network failures and other HTTP errors are not retried.
+    Network failures and other HTTP errors are not retried here, but aiohttp
+    itself resends a GET, HEAD, OPTIONS or TRACE once when a reused pooled
+    connection turns out to be dropped. That transport replay happens inside
+    one attempt and is not counted by ``max_retries``, so the server can see
+    the request twice even with ``max_retries=0``. PUT and DELETE run with
+    replay disabled; aiohttp never replays POST or PATCH.
     """
     _validate_retry_options(max_retries, max_rate_limit_wait)
     key = _resolve_api_key(api_key)
@@ -184,10 +196,16 @@ async def run_rest_request_async(
     headers["User-Agent"] = user_agent
     budget = _RetryBudget(max_retries, max_rate_limit_wait, f"{method.upper()} {path}")
     client_timeout = aiohttp.ClientTimeout(total=timeout)
-    context = nullcontext(session) if session is not None else aiohttp.ClientSession()
+    replay_unsafe = method.upper() in REPLAY_UNSAFE_METHODS
+    if session is not None:
+        context = nullcontext(session)
+    elif replay_unsafe:
+        context = aiohttp.ClientSession()
+    else:
+        context = nullcontext(await get_session())
     async with context as session:
-        # aiohttp otherwise replays put/delete requests after an ambiguous disconnect.
-        session._retry_connection = False  # pylint: disable=protected-access
+        if replay_unsafe:
+            session._retry_connection = False  # pylint: disable=protected-access
         with rate_limits.bucket(url, key) as bucket:
             for attempt in range(max_retries + 1):
                 while wait := bucket.acquire(budget):
@@ -232,58 +250,104 @@ async def run_rest_request_async(
                     bucket.release()
 
 
+class _CursorPagination:
+    def __init__(
+        self,
+        path: str,
+        collection: str,
+        params: Mapping[str, Any] | None = None,
+    ):
+        self.params = dict(params or {})
+        self.records: list[dict[str, Any]] = []
+        self._collection = collection
+        self._query = f"GET {path}"
+        self._seen_cursors: set[str] = set()
+
+    def add_page(self, data: Any) -> bool:
+        page = data.get(self._collection) if isinstance(data, dict) else None
+        if not isinstance(page, list) or any(
+            not isinstance(record, dict) for record in page
+        ):
+            raise error.QueryError(
+                f"invalid {self._collection} list response", self._query
+            )
+        pagination = data.get("pagination")
+        if not isinstance(pagination, dict) or not isinstance(
+            pagination.get("hasNextPage"), bool
+        ):
+            raise error.QueryError(
+                f"invalid {self._collection} pagination response", self._query
+            )
+        self.records.extend(page)
+        if not pagination["hasNextPage"]:
+            return False
+        cursor = pagination.get("nextCursor")
+        if not isinstance(cursor, str) or not cursor:
+            raise error.QueryError(
+                f"{self._collection} pagination is missing a valid nextCursor",
+                self._query,
+            )
+        if cursor in self._seen_cursors:
+            raise error.QueryError(
+                f"{self._collection} pagination repeated a cursor", self._query
+            )
+        self._seen_cursors.add(cursor)
+        self.params = {**self.params, "cursor": cursor}
+        return True
+
+
+def run_rest_paginated_request(
+    path: str,
+    collection: str,
+    *,
+    api_key: str | None = None,
+    params: Mapping[str, Any] | None = None,
+    user_agent: str = USER_AGENT,
+) -> list[dict[str, Any]]:
+    """read all cursor pages with the synchronous REST transport."""
+    pagination = _CursorPagination(path, collection, params)
+    while True:
+        data = run_rest_request(
+            "GET",
+            path,
+            api_key=api_key,
+            params=pagination.params,
+            user_agent=user_agent,
+        )
+        if not pagination.add_page(data):
+            return pagination.records
+
+
 async def run_rest_paginated_request_async(
     path: str,
     collection: str,
     *,
-    api_key: Optional[str] = None,
+    api_key: str | None = None,
     user_agent: str = USER_AGENT,
 ) -> list[dict[str, Any]]:
-    """read all cursor pages with one session and four transport attempts per page."""
-    records = []
-    params = {}
-    seen_cursors = set()
-    query = f"GET {path}"
-    async with aiohttp.ClientSession() as session:
-        while True:
-            for attempt in range(4):
-                try:
-                    data = await run_rest_request_async(
-                        "GET",
-                        path,
-                        api_key=api_key,
-                        params=params,
-                        session=session,
-                        user_agent=user_agent,
-                    )
-                    break
-                except (aiohttp.ClientError, OSError, asyncio.TimeoutError):
-                    if attempt == 3:
-                        raise
-                    await asyncio.sleep(2**attempt)
-            page = data.get(collection) if isinstance(data, dict) else None
-            if not isinstance(page, list) or any(
-                not isinstance(record, dict) for record in page
-            ):
-                raise error.QueryError(f"invalid {collection} list response", query)
-            pagination = data.get("pagination")
-            if not isinstance(pagination, dict) or not isinstance(
-                pagination.get("hasNextPage"), bool
-            ):
-                raise error.QueryError(
-                    f"invalid {collection} pagination response", query
+    """read all cursor pages over the shared session, four attempts per page.
+
+    Each attempt is one ``run_rest_request_async`` call. Within an attempt,
+    aiohttp may already have resent the GET once on a dropped pooled
+    connection, so one page can reach the server more than four times.
+    """
+    pagination = _CursorPagination(path, collection)
+    session = await get_session()
+    while True:
+        for attempt in range(4):
+            try:
+                data = await run_rest_request_async(
+                    "GET",
+                    path,
+                    api_key=api_key,
+                    params=pagination.params,
+                    session=session,
+                    user_agent=user_agent,
                 )
-            records.extend(page)
-            if not pagination["hasNextPage"]:
-                return records
-            cursor = pagination.get("nextCursor")
-            if not isinstance(cursor, str) or not cursor:
-                raise error.QueryError(
-                    f"{collection} pagination is missing a valid nextCursor", query
-                )
-            if cursor in seen_cursors:
-                raise error.QueryError(
-                    f"{collection} pagination repeated a cursor", query
-                )
-            seen_cursors.add(cursor)
-            params = {"cursor": cursor}
+                break
+            except (TimeoutError, aiohttp.ClientError, OSError):
+                if attempt == 3:
+                    raise
+                await asyncio.sleep(2**attempt)
+        if not pagination.add_page(data):
+            return pagination.records

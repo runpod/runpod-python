@@ -30,7 +30,8 @@ class TestBotoConfig(unittest.TestCase):
         self.mock_boto_client = MagicMock()
 
     def tearDown(self):
-        os.environ = self.original_environ
+        os.environ.clear()
+        os.environ.update(self.original_environ)
 
     def test_import_boto3_dependencies_missing(self):
         """

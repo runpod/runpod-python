@@ -898,7 +898,7 @@ async def run_worker_process(tmp_path, server, start_time_flag=False, timeout=30
     )
     try:
         return await asyncio.wait_for(process.wait(), timeout=timeout)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         process.kill()
         await process.wait()
         return None

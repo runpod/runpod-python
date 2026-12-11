@@ -188,7 +188,7 @@ async def test_success_does_not_consume_body(status):
 
 
 @pytest.mark.parametrize(
-    "failure", [aiohttp.ClientPayloadError("secret"), asyncio.TimeoutError()]
+    "failure", [aiohttp.ClientPayloadError("secret"), TimeoutError()]
 )
 async def test_unreadable_error_body_preserves_status(failure):
     response = response_for(b"")

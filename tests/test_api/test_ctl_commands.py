@@ -1,8 +1,8 @@
 """Tests for the API wrapper commands."""
 
 from copy import deepcopy
-from urllib.parse import unquote
 from unittest.mock import patch
+from urllib.parse import unquote
 
 import pytest
 

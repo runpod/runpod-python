@@ -6,10 +6,11 @@ from pathlib import Path
 import click
 from requests import RequestException
 
-from runpod.api.rest import run_rest_request
 from runpod.api.ctl_commands import _path_segment
+from runpod.api.rest import run_rest_request
 from runpod.error import QueryError
-from runpod.rp_cli import compute, console as ui
+from runpod.rp_cli import compute
+from runpod.rp_cli import console as ui
 from runpod.rp_cli.api import api_errors, list_all
 from runpod.rp_cli.output import (
     completer,
@@ -160,15 +161,16 @@ def _growth(volume_id, size, expand=False):
 
 @click.group()
 def volume():
-    """Create, list, resize, and delete volumes, and transfer files to them.
+    """Create, list, resize, and delete volumes, and manage files on them.
 
-    upload and download use the S3-compatible API, which needs S3 API keys
-    (separate from your API key): set RUNPOD_S3_ACCESS_KEY and
-    RUNPOD_S3_SECRET_KEY, pass the --s3-* flags, use saved config, or enter
-    them when asked. Re-run an interrupted transfer to resume it.
-    Parts of an upload that is
-    never re-run stay in the volume's hidden .s3compat_uploads folder and
-    count toward its size.
+    upload and download use the S3-compatible API. On a network volume it
+    needs S3 API keys (separate from your API key): set
+    RUNPOD_S3_ACCESS_KEY and RUNPOD_S3_SECRET_KEY, pass the --s3-* flags,
+    use saved config, or enter them when asked. With --global, transfers
+    need only your API key, and ls and rm list and delete files. Re-run an
+    interrupted transfer to resume it. Parts of a network volume upload
+    that is never re-run stay in the volume's hidden .s3compat_uploads
+    folder and count toward its size.
     """
 
 
@@ -437,7 +439,7 @@ def _progress_bar():
     )
 
 
-def _cli_error(exc: Exception) -> click.ClickException:
+def _cli_error(exc: Exception, kind=None) -> click.ClickException:
     """a transfer failure as a cli error, with a resume hint when re-running
     would resume."""
     from botocore.exceptions import EndpointConnectionError
@@ -445,7 +447,7 @@ def _cli_error(exc: Exception) -> click.ClickException:
     import runpod.network_volume_transfer as nvt
 
     hint = "\nre-run the same command to resume" if nvt.is_resumable(exc) else ""
-    if isinstance(exc, EndpointConnectionError):
+    if isinstance(exc, EndpointConnectionError) and kind != "global":
         hint = (
             "\nif the volume's datacenter does not support the s3 api yet, "
             f"see {nvt.S3_DOCS_URL}; otherwise re-run the same command to resume"
@@ -458,16 +460,21 @@ def _invoke_transfer(transfer_method, source, target, opts, progress, retry_keys
     saved keys propagates when `retry_keys`, so the caller can prompt."""
     import runpod.network_volume_transfer as nvt
 
+    s3 = {}
+    if opts["kind"] != "global":
+        s3 = {
+            "access_key": opts["s3_access_key"],
+            "secret_key": opts["s3_secret_key"],
+            "endpoint_url": opts["endpoint_url"],
+        }
     try:
         return transfer_method(
             source,
             target,
-            access_key=opts["s3_access_key"],
-            secret_key=opts["s3_secret_key"],
-            endpoint_url=opts["endpoint_url"],
             concurrency=opts["concurrency"],
             progress=progress,
             force=opts["force"],
+            **s3,
         )
     except KeyboardInterrupt:
         click.echo("interrupted; re-run the same command to resume", err=True)
@@ -475,17 +482,17 @@ def _invoke_transfer(transfer_method, source, target, opts, progress, retry_keys
     except Exception as exc:  # noqa: BLE001 - surface transfer errors cleanly
         if retry_keys and isinstance(exc, nvt.RejectedS3Keys):
             raise
-        raise _cli_error(exc) from exc
+        raise _cli_error(exc, opts["kind"]) from exc
 
 
-def _run_transfer(action_label, transfer_method, source, target, opts) -> None:
+def _run_transfer(action_label, transfer_method, source, target, opts) -> dict:
     import runpod.network_volume_transfer as nvt
 
     retry_keys = bool(opts.get("_saved_keys")) and _interactive()
     while True:
         try:
             with _progress_bar() as bar:
-                summary = _invoke_transfer(
+                return _invoke_transfer(
                     transfer_method,
                     source,
                     target,
@@ -493,12 +500,11 @@ def _run_transfer(action_label, transfer_method, source, target, opts) -> None:
                     _ProgressRenderer(bar, action_label),
                     retry_keys,
                 )
-            break
         except nvt.RejectedS3Keys as exc:
             # the bar is closed here, so the prompts draw cleanly
             retry_keys = False
             if not click.confirm(
-                "saved s3 keys were rejected. enter a new pair?", default=True
+                "saved s3 keys were rejected. enter a new pair?", default=True, err=True
             ):
                 raise _cli_error(exc) from exc
             try:
@@ -507,11 +513,6 @@ def _run_transfer(action_label, transfer_method, source, target, opts) -> None:
                 raise
             except Exception as save_exc:  # noqa: BLE001 - saving can fail
                 raise _cli_error(save_exc) from save_exc
-    click.echo(
-        f"{action_label} {summary['files_transferred']} file(s), "
-        f"{summary['bytes_transferred']} bytes; "
-        f"skipped {summary['files_skipped']} unchanged"
-    )
 
 
 def _interactive() -> bool:
@@ -539,7 +540,9 @@ def _ensure_logged_in(ctx) -> None:
 
 
 def _pick_volume() -> str:
-    """let the user choose one of their network volumes by number."""
+    """let the user choose one of their network volumes by number. the list
+    and prompt go to stderr, like the progress bar, so stdout holds only the
+    --json summary."""
     import runpod.network_volume_transfer as nvt
 
     if not _interactive():
@@ -555,9 +558,10 @@ def _pick_volume() -> str:
     for number, vol in enumerate(volumes, 1):
         datacenter = vol.get("dataCenterId") or vol.get("dataCenter")
         click.echo(
-            f"  {number}. {vol['name']}  {vol['id']}  {vol.get('size')} GB  {datacenter}"
+            f"  {number}. {vol['name']}  {vol['id']}  {vol.get('size')} GB  {datacenter}",
+            err=True,
         )
-    choice = click.prompt("volume", type=click.IntRange(1, len(volumes)))
+    choice = click.prompt("volume", type=click.IntRange(1, len(volumes)), err=True)
     return volumes[choice - 1]["id"]
 
 
@@ -572,7 +576,7 @@ def _missing_keys_message() -> str:
 
 
 def _prompt_s3_keys():
-    """ask for the s3 keys, offering to save them for next time."""
+    """ask for the s3 keys on stderr, offering to save them for next time."""
     import runpod
     import runpod.network_volume_transfer as nvt
     from runpod.cli.groups.config.functions import set_s3_keys
@@ -581,11 +585,12 @@ def _prompt_s3_keys():
         raise click.ClickException(_missing_keys_message())
     click.echo(
         "network volume transfers use s3 api keys, separate from your api key.\n"
-        f"create a pair at {nvt.S3_KEYS_URL} (s3 api keys)."
+        f"create a pair at {nvt.S3_KEYS_URL} (s3 api keys).",
+        err=True,
     )
-    access = click.prompt("s3 access key")
-    secret = click.prompt("s3 secret key", hide_input=True)
-    if click.confirm("save them to ~/.runpod/config.toml?", default=True):
+    access = click.prompt("s3 access key", err=True)
+    secret = click.prompt("s3 secret key", hide_input=True, err=True)
+    if click.confirm("save them to ~/.runpod/config.toml?", default=True, err=True):
         set_s3_keys(access, secret, profile=runpod.profile)
     return access, secret
 
@@ -615,24 +620,57 @@ def _split_args(args, second: str, third: str):
 
 
 def _transfer(ctx, action_label, method_name, reference, source, target, opts) -> None:
-    """the checks every transfer needs, in order: login, volume, s3 keys."""
-    from runpod.apps import NetworkVolume
+    """the checks every transfer needs, in order: login, volume, and the s3
+    keys of a network volume. a global volume transfer mints a session token
+    with the api key instead."""
+    import runpod.network_volume_transfer as nvt
+    from runpod.apps import GlobalVolume, NetworkVolume
     from runpod.apps.volume import VolumeError
     from runpod.user_agent import USER_AGENT
-    import runpod.network_volume_transfer as nvt
 
+    kind = opts["kind"]
+    s3_options = ("s3_access_key", "s3_secret_key", "endpoint_url")
+    given = [f"--{key.replace('_', '-')}" for key in s3_options if opts[key]]
+    if kind == "global" and given:
+        raise click.UsageError(f"{', '.join(given)} do not apply to global volumes")
+    if kind == "global" and not reference:
+        raise click.UsageError("pass VOLUME first (a global volume id or name)")
     _ensure_logged_in(ctx)
-    reference = reference or _pick_volume()
+    target_volume: GlobalVolume | NetworkVolume
     try:
-        target_volume = NetworkVolume(reference, create=False)
-        target_volume._user_agent = USER_AGENT
-        # the volume caches this lookup, so the transfer does not repeat it
-        target_volume._s3_location(opts["endpoint_url"])
+        if kind == "global":
+            target_volume = GlobalVolume(reference, create=False)
+            target_volume._user_agent = USER_AGENT
+            result = {"volumeId": target_volume._volume_id()}
+        else:
+            target_volume = NetworkVolume(reference or _pick_volume(), create=False)
+            target_volume._user_agent = USER_AGENT
+            # the volume caches this lookup, so the transfer does not repeat it
+            volume_id, datacenter, _ = target_volume._s3_location(opts["endpoint_url"])
+            result = {"volumeId": volume_id, "dataCenterId": datacenter}
     except (nvt.NetworkVolumeTransferError, VolumeError) as exc:
         raise click.ClickException(str(exc)) from exc
-    _ensure_s3_keys(opts)
+    if kind != "global":
+        _ensure_s3_keys(opts)
     method = getattr(target_volume, method_name)
-    _run_transfer(action_label, method, source, target, opts)
+    summary = _run_transfer(action_label, method, source, target, opts)
+    if opts["as_json"]:
+        print_json(
+            {
+                **result,
+                "source": source,
+                "destination": target or "(default)",
+                "filesTransferred": summary["files_transferred"],
+                "filesSkipped": summary["files_skipped"],
+                "bytesTransferred": summary["bytes_transferred"],
+            }
+        )
+        return
+    click.echo(
+        f"{action_label} {summary['files_transferred']} file(s), "
+        f"{summary['bytes_transferred']} bytes; "
+        f"skipped {summary['files_skipped']} unchanged"
+    )
 
 
 @volume.command(name="upload")
@@ -640,15 +678,18 @@ def _transfer(ctx, action_label, method_name, reference, source, target, opts) -
     "args", nargs=-1, required=True, metavar="[VOLUME] LOCAL_PATH [REMOTE_PATH]"
 )
 @_transfer_options
+@global_option
+@json_option
 @click.pass_context
 def volume_upload(ctx, args, **opts):
-    """Upload a file or folder to a network volume.
+    """Upload a file or folder to a volume.
 
     VOLUME is the volume's id or name. Give only LOCAL_PATH to pick the
     volume from a list. REMOTE_PATH defaults to the local name. A folder's
     contents go under REMOTE_PATH/.
     Files whose remote copy has the same size and is not older are skipped;
-    --force sends them anyway.
+    --force sends them anyway. With --global, name the volume; no S3 keys
+    are needed.
     """
     reference, local_path, remote_path = _split_args(args, "LOCAL_PATH", "REMOTE_PATH")
     if not Path(local_path).exists():
@@ -661,14 +702,107 @@ def volume_upload(ctx, args, **opts):
     "args", nargs=-1, required=True, metavar="[VOLUME] REMOTE_PATH [LOCAL_PATH]"
 )
 @_transfer_options
+@global_option
+@json_option
 @click.pass_context
 def volume_download(ctx, args, **opts):
-    """Download a file or folder from a network volume.
+    """Download a file or folder from a volume.
 
     VOLUME is the volume's id or name. Give only REMOTE_PATH to pick the
     volume from a list. A REMOTE_PATH ending in / is a folder. LOCAL_PATH defaults to the remote
     name. Local files of the same size and not older than the remote copy
-    are skipped; --force fetches them anyway.
+    are skipped; --force fetches them anyway. With --global, name the
+    volume; no S3 keys are needed.
     """
     reference, remote_path, local_path = _split_args(args, "REMOTE_PATH", "LOCAL_PATH")
     _transfer(ctx, "downloaded", "download", reference, remote_path, local_path, opts)
+
+
+def _global_volume_id(ctx, kind, command, reference) -> str:
+    """the id of the global volume `reference`; ls and rm work on global
+    volumes only."""
+    import runpod.global_volume_transfer as gvt
+    import runpod.network_volume_transfer as nvt
+
+    if kind != "global":
+        raise click.UsageError(f"{command} works on global volumes: pass --global")
+    _ensure_logged_in(ctx)
+    try:
+        return gvt._resolve_volume(reference)
+    except nvt.NetworkVolumeTransferError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@volume.command(name="ls")
+@click.argument("reference", metavar="VOLUME")
+@click.argument("path", default="")
+@click.option("--recursive", is_flag=True, help="List every file under PATH.")
+@global_option
+@json_option
+@click.pass_context
+def volume_ls(ctx, reference, path, recursive, kind, as_json):
+    """List the files and folders under PATH on a global volume.
+
+    VOLUME is the volume's id or name. PATH defaults to the volume root.
+    """
+    from rich.markup import escape
+
+    import runpod.global_volume_transfer as gvt
+
+    volume_id = _global_volume_id(ctx, kind, "ls", reference)
+    try:
+        files = gvt.list_files(volume_id, path, recursive)
+    except gvt.GlobalVolumeTransferError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if as_json:
+        print_json(files)
+        return
+    print_table(
+        files,
+        [
+            ("PATH", lambda row: row["path"]),
+            ("TYPE", lambda row: row["type"]),
+            ("SIZE", lambda row: row["size"]),
+            ("MODIFIED", lambda row: row["modifiedAt"]),
+        ],
+        f"no files under {escape(path) if path else 'the volume root'}",
+    )
+
+
+@volume.command(name="rm")
+@click.argument("reference", metavar="VOLUME")
+@click.argument("path")
+@click.option(
+    "--recursive", is_flag=True, help="Delete a folder and everything under it."
+)
+@click.option("--yes", "-y", is_flag=True, help="Skip the confirmation prompt.")
+@global_option
+@json_option
+@click.pass_context
+def volume_rm(ctx, reference, path, recursive, yes, kind, as_json):
+    """Delete a file, or with --recursive a folder, on a global volume.
+
+    VOLUME is the volume's id or name. --recursive asks for confirmation
+    unless --yes is given.
+    """
+    from rich.markup import escape
+
+    import runpod.global_volume_transfer as gvt
+
+    path = path.lstrip("/")
+    if not path:
+        raise click.UsageError("PATH must name a file or folder, not the volume root")
+    volume_id = _global_volume_id(ctx, kind, "rm", reference)
+    if recursive:
+        confirm(
+            f"delete {path} and everything under it from global volume {volume_id}?",
+            yes,
+        )
+    try:
+        deleted = gvt.delete_files(volume_id, path, recursive)
+    except gvt.GlobalVolumeTransferError as exc:
+        raise _cli_error(exc) from exc
+    if as_json:
+        print_json({"volumeId": volume_id, "path": path, "deletedCount": deleted})
+        return
+    ui.success(f"deleted [white]{escape(path)}[/white] ({deleted} object(s))")

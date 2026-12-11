@@ -89,7 +89,7 @@ async def _handle_result(
         await _transmit(session, url, serialized_job_data, job["id"])
         log.debug(f"{log_message}", job["id"])
 
-    except (ClientError, asyncio.TimeoutError) as err:
+    except (TimeoutError, ClientError) as err:
         log.error(f"Failed to return job results. | {err}", job["id"])
 
     except (TypeError, ValueError, RuntimeError) as err:

@@ -21,13 +21,14 @@ import sys
 import time
 from urllib.parse import urlsplit
 
+from runpod._logger import RunPodLogger
+
+from .cuda import is_available as gpu_available
 from .fitness import (
     defer_to_worker_start,
     recheck_at_worker_start,
     register_fitness_check,
 )
-from runpod._logger import RunPodLogger
-from .cuda import is_available as gpu_available
 
 log = RunPodLogger()
 
@@ -276,7 +277,7 @@ async def _check_network_connectivity() -> None:
             await asyncio.wait_for(probe(), timeout=remaining / (3 - attempt))
             log.info(f"Network connectivity passed: Connected to {host}:{port}")
             return
-        except asyncio.TimeoutError:
+        except TimeoutError:
             last_error = "Timeout"
         except ConnectionRefusedError:
             last_error = "Connection refused"
