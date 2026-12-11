@@ -91,9 +91,9 @@ def test_consumer_sees_root_definitions():
 # submodules whose lazy names also need TYPE_CHECKING imports, with the names
 # each one resolves through __getattr__
 LAZY_SUBMODULE_NAMES = {
-    "runpod.serverless": lambda m: set(m._LAZY_ATTRS),
-    "runpod.serverless.utils": lambda m: set(m._LAZY_ATTRS) | set(m._LAZY_SUBMODULES),
-    "runpod.version": lambda m: set(m._METADATA_NAMES),
+    "runpod.serverless": ("_LAZY_ATTRS",),
+    "runpod.serverless.utils": ("_LAZY_ATTRS", "_LAZY_SUBMODULES"),
+    "runpod.version": ("_METADATA_NAMES",),
 }
 
 SUBMODULE_CONSUMER = textwrap.dedent(
@@ -136,7 +136,8 @@ def _type_checking_names(path: Path) -> set[str]:
 @pytest.mark.parametrize("module_name", sorted(LAZY_SUBMODULE_NAMES))
 def test_every_lazy_submodule_name_has_a_typed_import(module_name):
     module = importlib.import_module(module_name)
-    expected = LAZY_SUBMODULE_NAMES[module_name](module)
+    attr_names = LAZY_SUBMODULE_NAMES[module_name]
+    expected = set().union(*(getattr(module, attr) for attr in attr_names))
 
     assert _type_checking_names(Path(module.__file__)) == expected
 
