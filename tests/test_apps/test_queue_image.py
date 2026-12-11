@@ -8,13 +8,14 @@ without image= a Queue stays a client for a resource deployed elsewhere.
 
 import ast
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 import runpod.apps.stubs as stubs_module
 from runpod.apps import App, Queue
 from runpod.apps.app import _clear_registry
+from runpod.apps.build import build_environment
 from runpod.apps.deploy import _deployed_endpoint_input, build_manifest
 from runpod.apps.dev import DevSession, _endpoint_input
 from runpod.apps.discovery_state import DISCOVERY_ENV, DiscoveryInvocationError
@@ -292,6 +293,22 @@ class TestDevPayload:
         assert target.endpoint_id == "ep-new"
         assert target.raw is True
 
+    async def test_refresh_registers_a_raw_target(self):
+        app = App("e2e")
+        Queue(app=app, name="mock", image=IMAGE)
+        api = AsyncMock()
+        api.list_my_endpoints.return_value = []
+        api.save_endpoint.return_value = {"id": "ep-new"}
+        session = DevSession([app], api=api)
+        await session.start()
+        started = app._dev_targets["mock"]
+
+        await session.refresh([app])
+
+        target = app._dev_targets["mock"]
+        assert target is not started
+        assert target.raw is True
+
 
 class TestRawLiveTarget:
     def test_returns_worker_output_unchanged(self):
@@ -467,15 +484,57 @@ class TestInvocation:
         assert worker.remote(mock_return="hello") == "hello"
 
 
-class TestImports:
-    def test_stubs_import_nothing_from_app(self):
-        # app imports stubs to register image queues, so any import of app
-        # from stubs, even under TYPE_CHECKING, is a cyclic import
-        tree = ast.parse(Path(stubs_module.__file__).read_text())
-        modules = {
-            node.module
-            for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom) and node.level == 1
-        }
+def _runtime_relative_imports(source: str) -> set[str]:
+    """relative modules imported at runtime, skipping TYPE_CHECKING blocks."""
+    type_only: set[int] = set()
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If) and ast.unparse(node.test) in {
+            "TYPE_CHECKING",
+            "typing.TYPE_CHECKING",
+        }:
+            for child in node.body:
+                type_only.update(id(n) for n in ast.walk(child))
+    return {
+        node.module
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        and node.level == 1
+        and id(node) not in type_only
+    }
 
-        assert "app" not in modules
+
+class TestImports:
+    def test_stubs_import_nothing_from_app_at_runtime(self):
+        # app imports stubs to register image queues, so a runtime import
+        # of app from stubs is cyclic. type-only imports never execute
+        source = Path(stubs_module.__file__).read_text()
+
+        assert "app" not in _runtime_relative_imports(source)
+
+    def test_type_checking_imports_are_not_runtime_imports(self):
+        source = (
+            "from typing import TYPE_CHECKING\n"
+            "from .spec import ResourceSpec\n"
+            "if TYPE_CHECKING:\n"
+            "    from .app import App\n"
+        )
+
+        assert _runtime_relative_imports(source) == {"spec"}
+
+
+class TestBuild:
+    def test_image_only_app_vendors_nothing(self, tmp_path):
+        # image queues never load the artifact, so project dependencies,
+        # even ones the artifact would reject, play no part in the build
+        (tmp_path / "requirements.txt").write_text("runpod>=2.4.1\n")
+        app = App("e2e")
+        Queue(app=app, name="mock", image=IMAGE)
+
+        with patch("runpod.apps.build.vendor") as vendor:
+            result = build_environment(app, tmp_path, scratch_dir=tmp_path / "s")
+
+        vendor.assert_not_called()
+        assert result.requirements == []
+        assert result.excluded == []
+        assert result.env_dir.is_dir()
