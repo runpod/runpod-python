@@ -1,6 +1,7 @@
-"""runpod.apps reuses one connection per event loop and closes it with the loop."""
+"""runpod.apps reuses one session per event loop and closes it with the loop."""
 
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -9,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from runpod.api.graphql import run_graphql_query_async
 from runpod.apps import targets as apps_targets
 from runpod.apps import tasks as apps_tasks
 from runpod.apps.context import block
@@ -104,14 +106,12 @@ async def test_task_polls_share_one_connection(server, monkeypatch):
     assert server.connections == 1
 
 
-async def test_apps_and_management_api_share_one_connection(server):
+async def test_apps_and_management_api_share_one_connection(server, monkeypatch):
     """apps calls use the same per-loop session as runpod.api calls."""
-    from runpod import _loop_session
+    monkeypatch.setenv("RUNPOD_API_BASE_URL", server.url)
 
     await _request_json("GET", f"{server.url}/status", {}, timeout=10)
-    session = await _loop_session.get_session()
-    async with session.get(f"{server.url}/status") as response:
-        await response.read()
+    await run_graphql_query_async("{ myself { id } }", anonymous=True)
 
     assert server.connections == 1
 
@@ -183,6 +183,7 @@ def test_background_loop_session_is_closed_at_exit(server):
     assert server.connections == 1
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 def test_forked_child_forgets_the_parents_sessions(server):
     """a child must not close or reuse pooled sockets it shares with the parent."""
     result = _run_script(
