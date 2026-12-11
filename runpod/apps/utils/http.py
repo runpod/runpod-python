@@ -3,19 +3,24 @@
 import asyncio
 import html
 import json
+from typing import TYPE_CHECKING
 from urllib.parse import quote, quote_plus
 
-import aiohttp
-from yarl import URL
+from ..._lazy import LazyModule
+from ..errors import AppHTTPError, JobStatusError, sanitize_url
 
-from ..errors import AppHTTPError, JobStatusError
+if TYPE_CHECKING:
+    from aiohttp import ClientResponse
+
+# deferred: aiohttp is only needed once a request is made
+aiohttp = LazyModule("aiohttp")
 
 BODY_READ_LIMIT = 65536
 BODY_EXCERPT_LIMIT = 1024
 
 
 async def raise_for_status(
-    response: aiohttp.ClientResponse, *, job_id: str | None = None
+    response: "ClientResponse", *, job_id: str | None = None
 ) -> None:
     if response.status < 400:
         return
@@ -75,7 +80,7 @@ async def raise_for_status(
 
     truncated = len(body) > BODY_EXCERPT_LIMIT
     body = body[:BODY_EXCERPT_LIMIT]
-    url = str(URL(response.url).with_user(None).with_query(None).with_fragment(None))
+    url = sanitize_url(response.url)
     for value in sorted(sensitive, key=len, reverse=True):
         url = url.replace(value, "[redacted]")
         body = body.replace(value, "[redacted]")

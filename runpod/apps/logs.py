@@ -10,12 +10,14 @@ import os
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-import aiohttp
-
+from .._lazy import LazyModule
 from ..api.ctl_commands import _path_segment
 from ..api.rest import _build_url
 from ..user_agent import APPS_USER_AGENT
 from .utils.http import raise_for_status
+
+# deferred: aiohttp is only needed once a request is made
+aiohttp = LazyModule("aiohttp")
 
 HAPI_BASE = os.environ.get("RUNPOD_HAPI_URL", "https://hapi.runpod.net")
 
