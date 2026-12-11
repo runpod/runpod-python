@@ -79,7 +79,7 @@ class TestConfig(unittest.TestCase):
         assert dumped_config["profile2"]["api_key"] == "NEW_KEY"
 
     @patch("builtins.open", new_callable=mock_open())
-    @patch("runpod.cli.groups.config.functions.toml.load")
+    @patch("runpod.cli.groups.config.functions.tomllib.load")
     @patch("runpod.cli.groups.config.functions.os.path.exists")
     def test_check_credentials(self, mock_exists, mock_toml_load, mock_file):
         """mock_open_call
@@ -109,7 +109,7 @@ class TestConfig(unittest.TestCase):
         assert passed is True
 
     @patch("os.path.exists", return_value=True)
-    @patch("runpod.cli.groups.config.functions.toml.load")
+    @patch("runpod.cli.groups.config.functions.tomllib.load")
     @patch(
         "builtins.open", new_callable=mock_open, read_data='[default]\nkey = "value"'
     )
@@ -126,7 +126,7 @@ class TestConfig(unittest.TestCase):
         assert mock_exists.called
 
     @patch("os.path.exists", return_value=True)
-    @patch("runpod.cli.groups.config.functions.toml.load")
+    @patch("runpod.cli.groups.config.functions.tomllib.load")
     @patch(
         "builtins.open", new_callable=mock_open, read_data='[default]\nkey = "value"'
     )
@@ -144,7 +144,7 @@ class TestConfig(unittest.TestCase):
 
     @patch("runpod.cli.groups.config.functions.os.path.exists", return_value=True)
     @patch(
-        "runpod.cli.groups.config.functions.toml.load",
+        "runpod.cli.groups.config.functions.tomllib.load",
         side_effect=ValueError("Invalid value"),
     )
     @patch("builtins.open", new_callable=mock_open)
@@ -157,7 +157,7 @@ class TestConfig(unittest.TestCase):
 
     @patch("runpod.cli.groups.config.functions.os.path.exists", return_value=True)
     @patch(
-        "runpod.cli.groups.config.functions.toml.load",
+        "runpod.cli.groups.config.functions.tomllib.load",
         side_effect=TypeError("bad type"),
     )
     @patch("builtins.open", new_callable=mock_open)
@@ -227,3 +227,28 @@ class TestConfig(unittest.TestCase):
             functions.set_credentials("NEW_KEY", overwrite=True)
         with self.assertRaises(ValueError):
             functions.set_credentials("NEW_KEY", overwrite=False)
+
+
+def test_credentials_read_without_tomli(tmp_path):
+    """Reading credentials uses the standard library, not the tomli backport."""
+    import subprocess
+    import sys
+
+    runpod_dir = tmp_path / ".runpod"
+    runpod_dir.mkdir()
+    (runpod_dir / "config.toml").write_text('[default]\napi_key = "KEY_FROM_FILE"\n')
+    script = (
+        "import sys; sys.modules['tomli'] = None\n"
+        "from runpod.cli.groups.config import functions\n"
+        "print(functions.get_credentials()['api_key'])\n"
+        "print(functions.check_credentials())\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        env={"HOME": str(tmp_path), "PATH": ""},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["KEY_FROM_FILE", "(True, None)"]
