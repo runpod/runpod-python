@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -181,9 +181,9 @@ class TestVolumeRef:
         with pytest.raises(VolumeError):
             normalize_mounts(mounts)
 
-    @pytest.mark.parametrize("kind", list(ResourceKind))
-    def test_global_volume_rejects_cpu_resources(self, kind):
-        with pytest.raises(VolumeError):
+    @pytest.mark.parametrize("kind", [kind for kind in ResourceKind if kind != ResourceKind.TASK])
+    def test_global_volume_rejects_cpu_non_task_resources(self, kind):
+        with pytest.raises(VolumeError, match="global volumes require gpu compute"):
             ResourceSpec(
                 kind=kind,
                 name="cpu",
@@ -354,6 +354,41 @@ class TestVolumeResolver:
 
 
 class TestTaskVolume:
+    async def test_cpu_task_sends_global_mount_to_pod_api(self):
+        from runpod import App
+        from runpod.apps.api import AppsApiClient
+        from runpod.apps.tasks import TaskExecution
+
+        app = App("cpu-global-volume")
+
+        @app.task(cpu="cpu3c-2-4", mounts={"/data": GlobalVolume("shared")})
+        def read_data():
+            return None
+
+        api = AppsApiClient(api_key="test-key")
+        transport = AsyncMock(return_value={"data": {"deployCpuPod": {"id": "pod1"}}})
+        with (
+            patch.object(
+                api,
+                "list_global_volumes",
+                new_callable=AsyncMock,
+                return_value=[{"id": "gv-1", "name": "shared"}],
+            ),
+            patch("runpod.apps.api.run_graphql_query_async", transport),
+        ):
+            await TaskExecution(read_data.spec, api=api).start()
+
+        transport.assert_awaited_once()
+        sent = transport.await_args.kwargs["variables"]["input"]
+        assert sent["instanceId"] == "cpu3c-2-4"
+        assert sent["volumeMounts"] == [
+            {
+                "volumeId": "gv-1",
+                "volumeType": "OBJECT_STORE_VOLUME",
+                "mountPath": "/data",
+            }
+        ]
+
     def test_one_volume_per_backend(self):
         with pytest.raises(VolumeError):
             ResourceSpec(

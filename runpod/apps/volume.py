@@ -520,7 +520,9 @@ def validate_mounts(mounts: Mapping[str, Volume], kind: str, is_cpu: bool) -> No
     if kind in ("queue", "api") and mounts:
         if len(mounts) != 1 or next(iter(mounts)) != str(ENDPOINT_MOUNT_PATH):
             raise VolumeError("endpoints support one volume mounted at /runpod-volume")
-    if is_cpu and any(isinstance(volume, GlobalVolume) for volume in mounts.values()):
+    if is_cpu and kind != "task" and any(
+        isinstance(volume, GlobalVolume) for volume in mounts.values()
+    ):
         raise VolumeError("global volumes require gpu compute")
 
 
