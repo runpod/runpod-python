@@ -1,5 +1,6 @@
 """The session guard reports processes a test run leaves behind."""
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -392,10 +393,9 @@ def test_session_fails_when_a_test_leaks_a_process(tmp_path, workers):
         )
     finally:
         if pid_file.exists():
-            try:
+            # The leaked process may already have exited; nothing left to kill.
+            with contextlib.suppress(psutil.NoSuchProcess):
                 kill_if_running(psutil.Process(int(pid_file.read_text())))
-            except psutil.NoSuchProcess:
-                pass
 
     assert run.returncode == pytest.ExitCode.TESTS_FAILED, run.stdout + run.stderr
     assert "processes left running after the test session" in run.stdout
