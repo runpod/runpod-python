@@ -370,12 +370,19 @@ def _deployed_endpoint_input(
         "RUNPOD_BUILD_ID": build_id,
     }
 
-    # nested tasks use the same runtime and sdk channels as the endpoint
-    for key in (
-        "RUNPOD_RUNTIME_TAG",
-        "RUNPOD_RUNTIME_PACKAGE_SPEC",
-        "RUNPOD_PACKAGE_SPEC",
-    ):
+    # nested tasks use the same runtime and sdk channels as the endpoint.
+    # a prebuilt worker image runs neither, and a package spec can be a
+    # credentialed private url, so the image never receives them
+    runtime_keys = (
+        ()
+        if spec.image_only
+        else (
+            "RUNPOD_RUNTIME_TAG",
+            "RUNPOD_RUNTIME_PACKAGE_SPEC",
+            "RUNPOD_PACKAGE_SPEC",
+        )
+    )
+    for key in runtime_keys:
         if value := os.environ.get(key):
             template_env.setdefault(key, value)
 
@@ -635,7 +642,8 @@ async def reconcile_endpoints(
                         or (
                             isinstance(failure, QueryError)
                             and (
-                                failure.status_code == 408 or (failure.status_code or 0) >= 500
+                                failure.status_code == 408
+                                or (failure.status_code or 0) >= 500
                             )
                         )
                     ):
