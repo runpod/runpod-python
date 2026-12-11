@@ -8,10 +8,9 @@ import os
 import sys
 import time
 import uuid
-from typing import Any, Dict, Optional, Set
+from typing import Any
 
 from .rp_logger import RunPodLogger
-
 
 log = RunPodLogger()
 
@@ -56,8 +55,8 @@ class Job:
     def __init__(
         self,
         id: str,
-        input: Optional[Dict[str, Any]] = None,
-        webhook: Optional[str] = None,
+        input: dict[str, Any] | None = None,
+        webhook: str | None = None,
         **kwargs
     ) -> None:
         self.id = id
@@ -82,7 +81,7 @@ class Job:
 # ---------------------------------------------------------------------------- #
 #                                    Tracker                                    #
 # ---------------------------------------------------------------------------- #
-class JobsProgress(Set[Job]):
+class JobsProgress(set[Job]):
     """Track the state of current jobs in progress (in-memory, per process)."""
 
     _instance = None
@@ -158,7 +157,7 @@ class JobsProgress(Set[Job]):
         self._notify_mirror()
         return result
 
-    def get(self, element: Any) -> Optional[Job]:
+    def get(self, element: Any) -> Job | None:
         if isinstance(element, str):
             element = Job(id=element)
 
@@ -170,7 +169,7 @@ class JobsProgress(Set[Job]):
                 return job
         return None
 
-    def get_job_list(self) -> Optional[str]:
+    def get_job_list(self) -> str | None:
         """
         Returns the list of job IDs as a comma-separated string, or None if empty.
         """
@@ -206,7 +205,7 @@ class PingJobMirror:
         self._capacity = capacity
         self._buffer = ctx.Array("c", capacity)  # SynchronizedString with .get_lock()
 
-    def set(self, job_ids: Optional[str]) -> None:
+    def set(self, job_ids: str | None) -> None:
         """Write the current job-id snapshot. Best-effort; never raises."""
         try:
             data = (job_ids or "").encode("utf-8")
@@ -224,7 +223,7 @@ class PingJobMirror:
         except Exception as err:  # never break job processing
             log.error(f"PingJobMirror.set failed: {err}")
 
-    def get(self) -> Optional[str]:
+    def get(self) -> str | None:
         """Read the current job-id snapshot. Best-effort; never raises."""
         try:
             with self._buffer.get_lock():

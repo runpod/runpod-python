@@ -6,10 +6,11 @@ from pathlib import Path
 import click
 from requests import RequestException
 
-from runpod.api.rest import run_rest_request
 from runpod.api.ctl_commands import _path_segment
+from runpod.api.rest import run_rest_request
 from runpod.error import QueryError
-from runpod.rp_cli import compute, console as ui
+from runpod.rp_cli import compute
+from runpod.rp_cli import console as ui
 from runpod.rp_cli.api import api_errors, list_all
 from runpod.rp_cli.output import (
     completer,
@@ -616,10 +617,10 @@ def _split_args(args, second: str, third: str):
 
 def _transfer(ctx, action_label, method_name, reference, source, target, opts) -> None:
     """the checks every transfer needs, in order: login, volume, s3 keys."""
+    import runpod.network_volume_transfer as nvt
     from runpod.apps import NetworkVolume
     from runpod.apps.volume import VolumeError
     from runpod.user_agent import USER_AGENT
-    import runpod.network_volume_transfer as nvt
 
     _ensure_logged_in(ctx)
     reference = reference or _pick_volume()

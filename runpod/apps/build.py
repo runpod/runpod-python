@@ -9,11 +9,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass, field
 from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from email.parser import HeaderParser
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 import tomli
 from packaging.markers import Marker
@@ -86,8 +86,8 @@ class BuildResult:
     """output of build_environment."""
 
     env_dir: Path
-    requirements: List[str] = field(default_factory=list)
-    excluded: List[str] = field(default_factory=list)
+    requirements: list[str] = field(default_factory=list)
+    excluded: list[str] = field(default_factory=list)
 
 
 def requirement_name(requirement: str) -> str:
@@ -96,9 +96,9 @@ def requirement_name(requirement: str) -> str:
     return (match.group(1) if match else requirement).lower().replace("_", "-")
 
 
-def _requirements_txt(project_root: Path) -> List[str]:
+def _requirements_txt(project_root: Path) -> list[str]:
     """requirement lines from the project's requirements.txt."""
-    requirements: List[str] = []
+    requirements: list[str] = []
     req_file = project_root / "requirements.txt"
     if req_file.exists():
         for line in req_file.read_text().splitlines():
@@ -110,7 +110,7 @@ def _requirements_txt(project_root: Path) -> List[str]:
 
 def _pyproject_source_override(
     document: dict, requirement: Requirement
-) -> Optional[Tuple[str, bool]]:
+) -> tuple[str, bool] | None:
     """unsupported source configuration and whether it applies globally."""
     tool = document.get("tool", {})
     uv = tool.get("uv", {})
@@ -157,7 +157,7 @@ def _pyproject_requirements(
     *,
     warn_dynamic: bool = True,
     image_provided: frozenset = frozenset(),
-) -> List[str]:
+) -> list[str]:
     """static project dependencies from the selected source root."""
     config = project_root / "pyproject.toml"
     if not config.exists():
@@ -240,7 +240,7 @@ def _pyproject_requirements(
     return requirements
 
 
-def collect_requirements(project_root: Path, app) -> List[str]:
+def collect_requirements(project_root: Path, app) -> list[str]:
     """collect constraints and reject incompatible unconditional version pins."""
     gpu_only = bool(app.resources) and all(
         handle.spec.gpu and not handle.spec.image for handle in app.resources.values()
@@ -262,7 +262,7 @@ def collect_requirements(project_root: Path, app) -> List[str]:
 
     seen = set()
     unique = []
-    unconditional: Dict[str, List[Tuple[Requirement, str, str]]] = {}
+    unconditional: dict[str, list[tuple[Requirement, str, str]]] = {}
     for req, source in requirements:
         parsed = _parse_requirement(req)
         if parsed is not None and parsed.marker is None:
@@ -359,7 +359,7 @@ def _spec_distribution(spec: str) -> str:
     return _named_distribution(spec)
 
 
-def reject_runpod_dependency(requirements: List[str]) -> None:
+def reject_runpod_dependency(requirements: list[str]) -> None:
     """fail when an app pins the runpod sdk through its dependencies.
 
     deploy installs the app's dependencies and then overlays the client's
@@ -379,11 +379,11 @@ def reject_runpod_dependency(requirements: List[str]) -> None:
 
 
 def split_exclusions(
-    requirements: List[str],
-    extra_excludes: Optional[List[str]] = None,
+    requirements: list[str],
+    extra_excludes: list[str] | None = None,
     *,
     auto_exclude: bool = True,
-) -> Tuple[List[str], List[str]]:
+) -> tuple[list[str], list[str]]:
     """(vendored, excluded-names). excluded packages resolve from the
     worker image at runtime instead of the artifact.
 
@@ -395,8 +395,8 @@ def split_exclusions(
     excluded_names = {requirement_name(e) for e in (extra_excludes or [])}
     if auto_exclude:
         excluded_names |= SIZE_PROHIBITIVE_PACKAGES
-    kept: List[str] = []
-    excluded: List[str] = []
+    kept: list[str] = []
+    excluded: list[str] = []
     for req in requirements:
         name = requirement_name(req)
         if name in excluded_names:
@@ -409,7 +409,7 @@ def split_exclusions(
     return kept, sorted(set(excluded))
 
 
-def _parse_requirement(requirement: str) -> Optional[Requirement]:
+def _parse_requirement(requirement: str) -> Requirement | None:
     """parse a named requirement, or None for unnamed or invalid inputs."""
     try:
         parsed = Requirement(requirement)
@@ -429,7 +429,7 @@ def _dist_info_name(dist_info_dir: str) -> str:
     return stem[: match.start()] if match else stem
 
 
-def _read_record(dist_info: Path) -> Optional[set]:
+def _read_record(dist_info: Path) -> set | None:
     """paths a wheel installed, relative to the install dir, or None.
 
     pip --target records scripts and data files relative to its staging
@@ -452,7 +452,7 @@ def _read_record(dist_info: Path) -> Optional[set]:
     return paths
 
 
-def _installed_dist_infos(env_dir: Path) -> Dict[str, Path]:
+def _installed_dist_infos(env_dir: Path) -> dict[str, Path]:
     """canonical distribution name -> its .dist-info dir in env_dir."""
     return {
         canonicalize_name(_dist_info_name(d.name)): d
@@ -461,7 +461,7 @@ def _installed_dist_infos(env_dir: Path) -> Dict[str, Path]:
     }
 
 
-def _requires_dist(dist_info: Path) -> Optional[List[Requirement]]:
+def _requires_dist(dist_info: Path) -> list[Requirement] | None:
     """a wheel's requirements, or None for missing or invalid metadata."""
     metadata = dist_info / "METADATA"
     if not metadata.is_file():
@@ -495,7 +495,7 @@ def _extra_marker_applies(markers: list, extra: str) -> bool:
     return any(groups)
 
 
-def _active_requirements(requirements: List[Requirement], extras: set) -> list:
+def _active_requirements(requirements: list[Requirement], extras: set) -> list:
     """(dependency, its extras) for each Requires-Dist entry that an install
     with these extras pulls in. non-extra markers are ignored."""
     return [
@@ -508,7 +508,7 @@ def _active_requirements(requirements: List[Requirement], extras: set) -> list:
     ]
 
 
-def installed_closure(env_dir: Path, roots: List[str]) -> set:
+def installed_closure(env_dir: Path, roots: list[str]) -> set:
     """canonical names of installed distributions the roots pull in,
     roots included. a dependency behind an extra counts only when that
     extra was asked for (transformers does not pull torch, while
@@ -527,7 +527,7 @@ def installed_closure(env_dir: Path, roots: List[str]) -> set:
     names = {name for name, _ in stack}
     if None in parsed_roots or None in requires.values():
         return set(requires) | names
-    activated: Dict[str, set] = {}
+    activated: dict[str, set] = {}
     while stack:
         node, extras = stack.pop()
         known = activated.get(node)
@@ -538,7 +538,7 @@ def installed_closure(env_dir: Path, roots: List[str]) -> set:
     return set(activated)
 
 
-def _dependency_closure(requires: Dict[str, set], start: set, stop: set) -> set:
+def _dependency_closure(requires: dict[str, set], start: set, stop: set) -> set:
     """installed distributions reachable from start, not walking into stop."""
     seen = set()
     stack = [n for n in start if n in requires]
@@ -583,10 +583,10 @@ def _remove_empty_dirs(env_dir: Path, tops: set) -> None:
 
 def prune_excluded(
     env_dir: Path,
-    excluded: List[str],
-    roots: List[str],
-    image_provided: List[str],
-) -> List[str]:
+    excluded: list[str],
+    roots: list[str],
+    image_provided: list[str],
+) -> list[str]:
     """remove excluded distributions that pip installed as dependencies.
 
     split_exclusions only drops excluded packages the user listed. a
@@ -616,11 +616,11 @@ def prune_excluded(
 
 
 def _distributions_to_drop(
-    dist_infos: Dict[str, Path],
-    records: Dict[str, Optional[set]],
+    dist_infos: dict[str, Path],
+    records: dict[str, set | None],
     excluded: set,
-    roots: List[str],
-    image_provided: List[str],
+    roots: list[str],
+    image_provided: list[str],
 ) -> set:
     """the excluded distributions, plus the wheels only image-provided
     packages need. just the excluded ones when metadata is incomplete
@@ -651,8 +651,8 @@ def _distributions_to_drop(
 
 def _delete_distributions(
     env_dir: Path,
-    dist_infos: Dict[str, Path],
-    records: Dict[str, Optional[set]],
+    dist_infos: dict[str, Path],
+    records: dict[str, set | None],
     dropped: set,
 ) -> None:
     """delete the dropped distributions' files, keeping any file a kept
@@ -781,11 +781,11 @@ def _build_wheel(spec: str, scratch_dir: Path) -> Path:
 
 def vendor(
     env_dir: Path,
-    requirements: List[str],
+    requirements: list[str],
     python_version: str,
     *,
     no_deps: bool = False,
-    progress: Optional[callable] = None,
+    progress: Callable | None = None,
 ) -> None:
     """resolve requirements into env_dir for the worker platform.
 
@@ -855,8 +855,8 @@ def _cpu_requirements_closure(project_root: Path, resources, env_dir: Path) -> s
 
 
 def _exclusions_for_cpu_workers(
-    excluded: List[str], user_exclude: List[str], cpu_needs: set
-) -> List[str]:
+    excluded: list[str], user_exclude: list[str], cpu_needs: set
+) -> list[str]:
     """the manifest exclusions for a mixed cpu and gpu app.
 
     workers pip-install manifest-excluded packages their image lacks at
@@ -885,9 +885,9 @@ def build_environment(
     project_root: Path,
     *,
     python_version: str = DEFAULT_PYTHON_VERSION,
-    exclude: Optional[List[str]] = None,
-    scratch_dir: Optional[Path] = None,
-    events: Optional[object] = None,
+    exclude: list[str] | None = None,
+    scratch_dir: Path | None = None,
+    events: object | None = None,
 ) -> BuildResult:
     """vendor the app's full runtime environment into a directory tree."""
     if python_version not in SUPPORTED_PYTHON_VERSIONS:

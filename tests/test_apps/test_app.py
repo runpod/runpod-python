@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 import runpod
-from runpod.apps import App, ApiHandle, FunctionHandle, ResourceKind
+from runpod.apps import ApiHandle, App, FunctionHandle, ResourceKind
 from runpod.apps.app import _REGISTRY, _clear_registry
 from runpod.apps.errors import InvalidResourceError
 from runpod.apps.gpu import live_pool_members as _real_live_pool_members
@@ -582,8 +582,10 @@ class TestGpuStringResolution:
     def test_live_pool_members_parses_catalog_and_fails_soft(self, monkeypatch):
         from unittest.mock import MagicMock
 
+        from runpod.api._session import shared_requests_session
         from runpod.apps import gpu as gpu_mod
 
+        session = shared_requests_session()
         monkeypatch.setattr(runpod, "api_key", "k")
         resp = MagicMock()
         resp.status_code = 200
@@ -595,11 +597,11 @@ class TestGpuStringResolution:
         }
         fetch = _real_live_pool_members
         gpu_mod._clear_catalog_cache()
-        with patch("requests.request", return_value=resp) as get:
+        with patch.object(session, "request", return_value=resp) as get:
             assert fetch() == {"AMPERE_24": {"NVIDIA L4"}}
             assert get.call_args.kwargs["headers"]["Authorization"] == "Bearer k"
         gpu_mod._clear_catalog_cache()
-        with patch("requests.request", side_effect=OSError("offline")) as get:
+        with patch.object(session, "request", side_effect=OSError("offline")) as get:
             assert fetch() is None
             # a failure is not retried on every lookup
             assert fetch() is None
@@ -607,7 +609,7 @@ class TestGpuStringResolution:
         # it is retried once the window passes
         cache = next(iter(gpu_mod._catalog_caches.values()))
         cache.failed_at -= gpu_mod.CATALOG_RETRY_SECONDS
-        with patch("requests.request", return_value=resp):
+        with patch.object(session, "request", return_value=resp):
             assert fetch() == {"AMPERE_24": {"NVIDIA L4"}}
         gpu_mod._clear_catalog_cache()
 

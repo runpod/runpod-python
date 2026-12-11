@@ -7,11 +7,11 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 import runpod
-from runpod.user_agent import APPS_USER_AGENT
 from runpod.apps import App
 from runpod.apps.api import FlashTaskApiClient
 from runpod.apps.app import _clear_registry
 from runpod.apps.targets import DeployedTaskTarget, PodTarget, SentinelTarget
+from runpod.user_agent import APPS_USER_AGENT
 
 
 @pytest.fixture(autouse=True)

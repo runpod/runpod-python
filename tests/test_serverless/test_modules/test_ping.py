@@ -1,6 +1,7 @@
 import os
-import pytest
 from unittest.mock import MagicMock, patch
+
+import pytest
 import requests
 
 from runpod.serverless.modules.rp_ping import Heartbeat

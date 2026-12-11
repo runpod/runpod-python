@@ -20,7 +20,6 @@ import pytest
 
 from runpod.serverless.modules import rp_fitness
 
-
 # Child program mirrors worker.py: a non-daemon thread is alive (like vLLM's
 # engine loop) when a failing fitness check triggers the unhealthy exit.
 _CHILD_PROGRAM = """
@@ -158,7 +157,10 @@ def test_report_unhealthy_swallows_errors(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_failure_reports_before_exit():
-    from runpod.serverless.modules.rp_fitness import register_fitness_check, run_fitness_checks
+    from runpod.serverless.modules.rp_fitness import (
+        register_fitness_check,
+        run_fitness_checks,
+    )
 
     @register_fitness_check
     def _cuda_init_check():

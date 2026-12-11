@@ -104,6 +104,18 @@ async def test_task_polls_share_one_connection(server, monkeypatch):
     assert server.connections == 1
 
 
+async def test_apps_and_management_api_share_one_connection(server):
+    """apps calls use the same per-loop session as runpod.api calls."""
+    from runpod import _loop_session
+
+    await _request_json("GET", f"{server.url}/status", {}, timeout=10)
+    session = await _loop_session.get_session()
+    async with session.get(f"{server.url}/status") as response:
+        await response.read()
+
+    assert server.connections == 1
+
+
 def test_background_loop_calls_share_one_connection(server):
     """the sync .remote() bridge runs every call on one long-lived loop."""
 
@@ -177,7 +189,7 @@ def test_forked_child_forgets_the_parents_sessions(server):
         server,
         """
         import asyncio, os
-        from runpod import loop_session
+        from runpod import _loop_session as loop_session
 
         async def main():
             await loop_session.get_session()

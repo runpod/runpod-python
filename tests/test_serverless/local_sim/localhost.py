@@ -1,15 +1,15 @@
 import random
-import uvicorn
-from fastapi import FastAPI, Request
-from typing import Dict, Any
-from faker import Faker
+from typing import Any
 
+import uvicorn
+from faker import Faker
+from fastapi import FastAPI, Request
 
 fake = Faker()
 app = FastAPI()
 
 
-def generate_fake_job() -> Dict[str, Any]:
+def generate_fake_job() -> dict[str, Any]:
     delay = fake.random_digit_above_two()
     return {
         "id": fake.uuid4(),

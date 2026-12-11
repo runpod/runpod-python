@@ -15,7 +15,6 @@ from pathlib import Path
 
 import click
 
-
 # commands whose output would be polluted by (or that manage) the
 # update notice
 _UPDATE_CHECK_EXCLUDED = frozenset({"completion", "flash", "update"})
@@ -395,7 +394,7 @@ def dev(target, once, entrypoint_selector):
     import queue as _queue
     import threading
 
-    stdin_lines: "_queue.Queue[str]" = _queue.Queue()
+    stdin_lines: _queue.Queue[str] = _queue.Queue()
 
     def _stdin_reader() -> None:
         for line in sys.stdin:
