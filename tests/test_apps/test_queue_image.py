@@ -20,7 +20,7 @@ from runpod.apps.dev import DevSession, _endpoint_input
 from runpod.apps.discovery_state import DISCOVERY_ENV, DiscoveryInvocationError
 from runpod.apps.errors import InvalidResourceError
 from runpod.apps.spec import ResourceKind, ResourceSpec
-from runpod.apps.targets import LiveTarget, SentinelTarget
+from runpod.apps.targets import EMPTY_INPUT_PLACEHOLDER, LiveTarget, SentinelTarget
 from runpod.apps.utils.names import dev_endpoint_name
 
 IMAGE = "runpod/mock-worker:latest"
@@ -52,6 +52,9 @@ class FakeTarget:
     async def submit(self, payload):
         self.payloads.append(payload)
         return {"id": "job-1", "status": "IN_QUEUE"}
+
+    async def stream_job(self, job_id):
+        yield {"job": job_id}
 
 
 class TestRegistration:
@@ -382,6 +385,51 @@ class TestInvocation:
         assert target.payloads == [
             {"input": {"prompt": "hi"}, "policy": {"executionTimeout": 30}}
         ]
+
+    async def test_remote_without_arguments_sends_the_placeholder(self, monkeypatch):
+        app = App("e2e")
+        worker = Queue(app=app, name="mock", image=IMAGE)
+        target = FakeTarget()
+        monkeypatch.setattr(app, "_resolve", AsyncMock(return_value=target))
+
+        await worker.remote.aio()
+
+        assert target.payloads == [{"input": {"__empty": True}}]
+
+    async def test_spawn_without_arguments_sends_the_placeholder(self, monkeypatch):
+        app = App("e2e")
+        worker = Queue(app=app, name="mock", image=IMAGE)
+        target = FakeTarget()
+        monkeypatch.setattr(app, "_resolve", AsyncMock(return_value=target))
+
+        job = await worker.spawn.aio()
+
+        assert job.id == "job-1"
+        assert target.payloads == [{"input": {"__empty": True}}]
+
+    async def test_stream_without_arguments_sends_the_placeholder(self, monkeypatch):
+        app = App("e2e")
+        worker = Queue(app=app, name="mock", image=IMAGE)
+        target = FakeTarget()
+        monkeypatch.setattr(app, "_resolve", AsyncMock(return_value=target))
+
+        chunks = [chunk async for chunk in worker.stream.aio()]
+
+        assert chunks == [{"job": "job-1"}]
+        assert target.payloads == [{"input": {"__empty": True}}]
+
+    async def test_placeholder_input_is_a_fresh_dict_per_call(self, monkeypatch):
+        app = App("e2e")
+        worker = Queue(app=app, name="mock", image=IMAGE)
+        target = FakeTarget()
+        monkeypatch.setattr(app, "_resolve", AsyncMock(return_value=target))
+
+        await worker.remote.aio()
+        target.payloads[0]["input"]["mutated"] = True
+        await worker.remote.aio()
+
+        assert target.payloads[1] == {"input": {"__empty": True}}
+        assert EMPTY_INPUT_PLACEHOLDER == {"__empty": True}
 
     def test_options_do_not_register_another_resource(self):
         app = App("e2e")

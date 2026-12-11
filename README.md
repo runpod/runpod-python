@@ -108,6 +108,13 @@ echo = runpod.Queue(
 echo.remote(mock_return="hello")
 ```
 
+A call with no keyword arguments sends `{"__empty": true}` as the job input,
+not `{}`. The job queue drops an empty input object, and released `runpod`
+workers reject a job that arrives without input. The worker-side fix is
+[#801](https://github.com/runpod/runpod-python/pull/801); once the first
+release containing it is out, a no-argument call on an image queue sends
+plain `{}`, and the image must run that `runpod` version or later.
+
 `rp flash dev`, `rp flash deploy` and `rp flash undeploy` manage it like any
 other queue resource.
 
