@@ -3,10 +3,14 @@
 import asyncio
 import html
 import json
+from typing import TYPE_CHECKING
 from urllib.parse import quote, quote_plus
 
 from ..._lazy import LazyModule
 from ..errors import AppHTTPError, JobStatusError, sanitize_url
+
+if TYPE_CHECKING:
+    from aiohttp import ClientResponse
 
 # deferred: aiohttp is only needed once a request is made
 aiohttp = LazyModule("aiohttp")
@@ -16,7 +20,7 @@ BODY_EXCERPT_LIMIT = 1024
 
 
 async def raise_for_status(
-    response: "aiohttp.ClientResponse", *, job_id: str | None = None
+    response: "ClientResponse", *, job_id: str | None = None
 ) -> None:
     if response.status < 400:
         return
