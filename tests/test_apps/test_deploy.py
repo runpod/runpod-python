@@ -102,15 +102,17 @@ class TestManifest:
         assert resource["dependencies"] == ["numpy"]
         assert resource["qualname"]
 
-    def test_schedule_blocked_until_backend_support(self, tmp_path):
+    @pytest.mark.parametrize("kind", ["queue", "task", "api"])
+    def test_schedule_blocked_until_backend_support(self, tmp_path, kind):
         app = App("s-app")
 
-        @app.task(name="t")
-        @runpod.schedule(cron="0 * * * *")
+        @getattr(app, kind)(name="scheduled")
         def t():
             pass
 
-        with pytest.raises(ScheduleNotSupported):
+        t.spec.schedule = "0 * * * *"
+
+        with pytest.raises(ScheduleNotSupported, match="recurring schedules"):
             build_manifest(app, tmp_path)
 
 
@@ -196,6 +198,7 @@ class TestPackaging:
                 assert f"src/{name}" in tar.getnames()
 
     def test_excluded_paths_are_logged_without_contents(self, tmp_path, caplog):
+        caplog.set_level("DEBUG", logger="runpod.apps.source")
         for name in (".env", "private.key", "private.pem", "local.txt", ".aws/config"):
             path = tmp_path / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -208,6 +211,14 @@ class TestPackaging:
             assert (
                 f"excluded source path {name!r} from deployment artifact" in caplog.text
             )
+        assert "sensitive-file-contents" not in caplog.text
+
+    def test_excluded_paths_are_quiet_at_normal_log_levels(self, tmp_path, caplog):
+        (tmp_path / "__pycache__").mkdir()
+        (tmp_path / ".env").write_text("sensitive-file-contents")
+        with tarfile.open(package_project(tmp_path, {})) as tar:
+            assert set(tar.getnames()) == {"runpod_manifest.json"}
+        assert "excluded source path" not in caplog.text
         assert "sensitive-file-contents" not in caplog.text
 
     def test_vendored_env_included_under_env(self, tmp_path):
@@ -292,6 +303,12 @@ class TestDeployPipeline:
         api.get_app_by_name.return_value = None
         api.create_app.return_value = {"id": "app-1", "flashEnvironments": []}
         api.create_environment.return_value = {"id": "env-1", "name": "default"}
+        api.get_environment_by_name.return_value = {
+            "id": "env-1",
+            "name": "default",
+            "activeBuildId": None,
+            "endpoints": [],
+        }
         api.prepare_artifact_upload.return_value = {
             "uploadUrl": "https://upload",
             "objectKey": "key-1",
@@ -320,6 +337,12 @@ class TestDeployPipeline:
             "id": "app-1",
             "flashEnvironments": [{"id": "env-1", "name": "default"}],
         }
+        api.get_environment_by_name.return_value = {
+            "id": "env-1",
+            "name": "default",
+            "activeBuildId": None,
+            "endpoints": [],
+        }
         api.prepare_artifact_upload.return_value = {
             "uploadUrl": "https://upload",
             "objectKey": "key-1",
@@ -346,6 +369,12 @@ class TestDeployPipeline:
         api.get_app_by_name.return_value = {
             "id": "app-1",
             "flashEnvironments": [{"id": "env-prod", "name": "prod"}],
+        }
+        api.get_environment_by_name.return_value = {
+            "id": "env-prod",
+            "name": "prod",
+            "activeBuildId": None,
+            "endpoints": [],
         }
         api.prepare_artifact_upload.return_value = {
             "uploadUrl": "https://upload",

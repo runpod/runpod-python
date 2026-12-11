@@ -11,8 +11,8 @@ import asyncio
 import json
 import logging
 import re
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from datetime import UTC, datetime
+from typing import Any
 
 from .utils.events import emit
 
@@ -29,7 +29,7 @@ _TS_PREFIX = re.compile(
 )
 
 
-def _worker_frame(line: str) -> Optional[Dict[str, Any]]:
+def _worker_frame(line: str) -> dict[str, Any] | None:
     """parse the serverless sdk's structured json log lines."""
     if not line.startswith("{"):
         return None
@@ -42,7 +42,7 @@ def _worker_frame(line: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _filter_line(line: str) -> Optional[str]:
+def _filter_line(line: str) -> str | None:
     """what to show from a raw container log line.
 
     the serverless sdk's own frames (fitness checks, queue counts,
@@ -75,14 +75,14 @@ class PodLogStream:
         resource_name: str,
         events: object,
         *,
-        endpoint_id: Optional[str] = None,
+        endpoint_id: str | None = None,
     ):
         self.pod_id = pod_id
         self.name = resource_name
         self.events = events
         self.endpoint_id = endpoint_id
-        self._task: Optional[asyncio.Task] = None
-        self._since = datetime.now(timezone.utc).isoformat()
+        self._task: asyncio.Task | None = None
+        self._since = datetime.now(UTC).isoformat()
         self._lines_emitted = 0
         # (ts, line) pairs already shown; reconnect backfill overlaps
         # the previous window and must not replay lines
@@ -163,7 +163,7 @@ class PodLogStream:
             if streamed:
                 # the server closed a healthy stream (1h cap or worker
                 # teardown); resume immediately from where we left off
-                self._since = datetime.now(timezone.utc).isoformat()
+                self._since = datetime.now(UTC).isoformat()
                 continue
             attempt += 1
             # attach latency is the product: retry aggressively while
@@ -196,14 +196,14 @@ class WorkerMonitor:
         from .utils.client import default_client
 
         self.api = default_client(api)
-        self._tasks: List[asyncio.Task] = []
-        self._streams: Dict[str, PodLogStream] = {}
-        self._last_counts: Optional[Dict[str, int]] = None
+        self._tasks: list[asyncio.Task] = []
+        self._streams: dict[str, PodLogStream] = {}
+        self._last_counts: dict[str, int] | None = None
 
     async def start(self) -> None:
         self._tasks.append(asyncio.ensure_future(self._poll_metrics()))
 
-    def on_status(self, data: Dict[str, Any]) -> None:
+    def on_status(self, data: dict[str, Any]) -> None:
         """inspect a job-status payload for the assigned worker."""
         worker_id = data.get("workerId")
         if worker_id and worker_id not in self._streams:
@@ -238,7 +238,7 @@ class WorkerMonitor:
             self._report_counts(data)
             await asyncio.sleep(METRICS_POLL_INTERVAL)
 
-    def _report_counts(self, data: Dict[str, Any]) -> None:
+    def _report_counts(self, data: dict[str, Any]) -> None:
         # once a worker picked the job up, pool churn is noise
         if self._streams:
             return
@@ -278,7 +278,7 @@ def _line_before(raw: str, since_iso: str) -> bool:
     return line_ts <= since
 
 
-def format_worker_counts(counts: Dict[str, int]) -> str:
+def format_worker_counts(counts: dict[str, int]) -> str:
     """human summary like '1 initializing, 2 ready'."""
     parts = [f"{count} {state}" for state, count in counts.items() if count]
     return ", ".join(parts) if parts else "no workers"

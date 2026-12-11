@@ -33,8 +33,8 @@ class TestSSHFunctions(unittest.TestCase):
     )
     @patch("runpod.cli.groups.ssh.functions.run_rest_request")
     def test_get_user_pub_keys(self, rest, graphql):
-        dummy_data1 = base64.b64encode("test data 1".encode("utf-8")).decode("utf-8")
-        dummy_data2 = base64.b64encode("test data 2".encode("utf-8")).decode("utf-8")
+        dummy_data1 = base64.b64encode(b"test data 1").decode("utf-8")
+        dummy_data2 = base64.b64encode(b"test data 2").decode("utf-8")
         named = f"ssh-rsa {dummy_data1} key1"
         unnamed = f"ssh-ed25519 {dummy_data2}"
         rest.return_value = {"keys": [named, unnamed, "", "invalid"]}

@@ -24,7 +24,7 @@ pip install runpod    # or: uv add runpod
 rp login              # authenticate once
 ```
 
-Requires Python 3.10+. Installing the package also installs the `rp` CLI.
+Requires Python 3.11+. Installing the package also installs the `rp` CLI.
 
 ## Example
 
@@ -87,6 +87,9 @@ rp secret add hf-token  # store your Hugging Face token once
 rp flash dev main.py    # live dev session: edit, re-run, logs stream back
 rp flash deploy         # deploy production endpoints
 ```
+
+Recurring schedules are not supported by `runpod.apps`. For periodic jobs, use
+an external scheduler to invoke a deployed queue function with `.spawn()`.
 
 ## Contributing
 

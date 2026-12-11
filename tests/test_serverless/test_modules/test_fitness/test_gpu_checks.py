@@ -8,19 +8,19 @@ and health check logic with various GPU scenarios.
 import asyncio
 import os
 import subprocess
-import pytest
 from pathlib import Path
-from unittest.mock import patch, MagicMock, AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
+from runpod.serverless.modules.rp_fitness import _fitness_checks
 from runpod.serverless.modules.rp_gpu_fitness import (
-    _parse_gpu_test_output,
-    _get_gpu_test_binary_path,
-    _run_gpu_test_binary,
     _check_gpu_health,
+    _get_gpu_test_binary_path,
+    _parse_gpu_test_output,
+    _run_gpu_test_binary,
     auto_register_gpu_check,
 )
-from runpod.serverless.modules.rp_fitness import _fitness_checks
-
 
 # ============================================================================
 # Output Parsing Tests
@@ -228,14 +228,20 @@ GPU 0 memory allocation test passed.
              patch("os.access", return_value=True):
 
             mock_path.return_value = Path("/fake/gpu_test")
-            mock_process = AsyncMock()
+            # kill() is synchronous on a real Process; only communicate() and
+            # wait() are coroutines.
+            mock_process = MagicMock()
             mock_process.communicate = AsyncMock(
-                side_effect=asyncio.TimeoutError()
+                side_effect=TimeoutError()
             )
+            mock_process.wait = AsyncMock()
             mock_exec.return_value = mock_process
 
             with pytest.raises(RuntimeError, match="timed out"):
                 await _run_gpu_test_binary()
+
+            mock_process.kill.assert_called_once_with()
+            mock_process.wait.assert_awaited_once_with()
 
     @pytest.mark.asyncio
     async def test_binary_failure_output(self):

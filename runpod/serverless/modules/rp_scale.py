@@ -239,7 +239,7 @@ class JobScaler:
                                 ),
                                 timeout=self.prestart_failure_report_timeout,
                             )
-                        except asyncio.TimeoutError:
+                        except TimeoutError:
                             log.warn("Timed out delivering prestart failure; exiting.")
                     else:
                         await request_loops_future
@@ -385,7 +385,7 @@ class JobScaler:
             except asyncio.CancelledError:
                 log.debug("JobScaler.get_jobs | Request was cancelled.")
                 raise  # CancelledError is a BaseException
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 log.debug("JobScaler.get_jobs | Job acquisition timed out. Retrying.")
             except TypeError as error:
                 log.debug(f"JobScaler.get_jobs | Unexpected error: {error}.")
@@ -536,7 +536,7 @@ class JobScaler:
             except asyncio.CancelledError:
                 log.debug("JobScaler.monitor_stop_signals | Request was cancelled.")
                 raise  # CancelledError is a BaseException
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 log.debug(
                     "JobScaler.monitor_stop_signals | Stop poll timed out. Retrying."
                 )

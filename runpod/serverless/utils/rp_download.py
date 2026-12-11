@@ -2,8 +2,9 @@
 PodWorker | modules | download.py
 
 Called when inputs are images or zip files.
-Downloads them into a temporary directory called "input_objects".
-This directory is cleaned up after the job is complete.
+download_files_from_urls saves files under "jobs/<job_id>/downloaded_files";
+file() saves under "job_files" (zips are extracted into "job_files/<uuid>").
+rp_cleanup.clean() removes these directories after the job is complete.
 """
 
 import os
@@ -11,7 +12,6 @@ import shutil
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from typing import List, Union, Dict
 from urllib.parse import urlparse
 
 import backoff
@@ -33,7 +33,7 @@ class UnsafeZipError(ValueError):
     """Raised when a downloaded zip exceeds extraction limits or escapes its target."""
 
 
-def _count_filesystem_entries(members: List[zipfile.ZipInfo]) -> int:
+def _count_filesystem_entries(members: list[zipfile.ZipInfo]) -> int:
     """
     Count the distinct paths extraction creates. A record such as
     "a/b/c/d.txt" also creates "a", "a/b" and "a/b/c", even when the archive
@@ -119,7 +119,7 @@ def parse_content_length(headers) -> int:
         return 0
 
 
-def extract_disposition_params(content_disposition: str) -> Dict[str, str]:
+def extract_disposition_params(content_disposition: str) -> dict[str, str]:
     parts = (p.strip() for p in content_disposition.split(";"))
 
     params = {
@@ -132,7 +132,7 @@ def extract_disposition_params(content_disposition: str) -> Dict[str, str]:
     return params
 
 
-def download_files_from_urls(job_id: str, urls: Union[str, List[str]]) -> List[str]:
+def download_files_from_urls(job_id: str, urls: str | list[str]) -> list[str]:
     """
     Accepts a single URL or a list of URLs and downloads the files.
     Returns the list of downloaded file absolute paths.

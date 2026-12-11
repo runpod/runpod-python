@@ -253,7 +253,7 @@ class TestCursorPagination:
                 },
                 aiohttp.ClientError("reset"),
                 OSError("dns"),
-                asyncio.TimeoutError(),
+                TimeoutError(),
                 {"items": [second], "pagination": {"hasNextPage": False}},
             ]
         )
@@ -271,9 +271,9 @@ class TestCursorPagination:
         ]
         session = rest.await_args_list[0].kwargs["session"]
         assert all(item.kwargs["session"] is session for item in rest.await_args_list)
-        assert session.closed
+        assert not session.closed
 
-    async def test_exhausted_retries_close_session(self):
+    async def test_exhausted_retries_leave_shared_session_open(self):
         rest = AsyncMock(side_effect=aiohttp.ClientError("down"))
         with (
             patch("runpod.api.rest.run_rest_request_async", rest),
@@ -283,7 +283,7 @@ class TestCursorPagination:
                 await run_rest_paginated_request_async("/v2/items", "items")
         assert rest.await_count == 4
         assert sleep.await_args_list == [call(1), call(2), call(4)]
-        assert rest.await_args.kwargs["session"].closed
+        assert not rest.await_args.kwargs["session"].closed
 
     @pytest.mark.parametrize(
         "failure",
@@ -299,7 +299,7 @@ class TestCursorPagination:
             with pytest.raises(type(failure)):
                 await run_rest_paginated_request_async("/v2/items", "items")
         rest.assert_awaited_once()
-        assert rest.await_args.kwargs["session"].closed
+        assert not rest.await_args.kwargs["session"].closed
 
     @pytest.mark.parametrize(
         "data",
@@ -325,7 +325,7 @@ class TestCursorPagination:
                 await run_rest_paginated_request_async("/v2/items", "items")
         assert raised.value.query == "GET /v2/items"
         rest.assert_awaited_once()
-        assert rest.await_args.kwargs["session"].closed
+        assert not rest.await_args.kwargs["session"].closed
 
     @pytest.mark.parametrize(
         "pagination",
@@ -359,4 +359,4 @@ class TestCursorPagination:
             with pytest.raises(QueryError, match="repeated a cursor"):
                 await run_rest_paginated_request_async("/v2/items", "items")
         assert rest.await_count == len(cursors)
-        assert rest.await_args.kwargs["session"].closed
+        assert not rest.await_args.kwargs["session"].closed

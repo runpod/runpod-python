@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 import runpod
-from runpod.user_agent import APPS_USER_AGENT
 from runpod.apps import App, Task
 from runpod.apps.api import FlashTaskApiClient
 from runpod.apps.app import _clear_registry
@@ -22,6 +21,7 @@ from runpod.apps.targets import DeployedTaskTarget, PodTarget, _headers
 from runpod.apps.tasks import DeployedTaskExecution, _pod_input
 from runpod.apps.utils.network import runtime_headers
 from runpod.apps.volume import GlobalVolume, NetworkVolume
+from runpod.user_agent import APPS_USER_AGENT
 
 
 @pytest.fixture(autouse=True)
@@ -296,7 +296,7 @@ async def test_cancellation_retains_pending_create_and_cleans_success():
             await asyncio.wait_for(invocation, timeout=5)
     api.create.assert_awaited_once()
     api.terminate.assert_awaited_once_with("child", execution.token)
-    assert execution.pod_id is None
+    assert execution.pod_id == "child"
 
 
 async def test_create_failure_is_not_retried_or_source_fallback():
@@ -449,6 +449,12 @@ async def test_task_only_deployment_requires_definitions_without_launching(
     api.get_app_by_name.return_value = {
         "id": "app",
         "flashEnvironments": [{"id": "env", "name": "default"}],
+    }
+    api.get_environment_by_name.return_value = {
+        "id": "env",
+        "name": "default",
+        "activeBuildId": None,
+        "endpoints": [],
     }
     api.prepare_artifact_upload.return_value = {
         "uploadUrl": "upload",

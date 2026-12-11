@@ -30,7 +30,7 @@ model_type = "default"
 model_name = "None"
 
 [runtime]
-python_version = "3.10"
+python_version = "3.11"
 handler_path = "handler.py"
 requirements_path = "requirements.txt"
 ```

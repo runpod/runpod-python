@@ -18,7 +18,6 @@ Example:
 """
 
 import os
-from typing import Union
 
 DEFAULT_CONSOLE_URL = "https://console.runpod.io"
 DEFAULT_PROXY_DOMAIN = "proxy.runpod.net"
@@ -35,7 +34,7 @@ def console_url() -> str:
     return _env("RUNPOD_CONSOLE_URL", DEFAULT_CONSOLE_URL).rstrip("/")
 
 
-def proxy_url(pod_id: str, port: Union[int, str]) -> str:
+def proxy_url(pod_id: str, port: int | str) -> str:
     """Public HTTP proxy URL for ``port`` on ``pod_id``."""
     domain = _env("RUNPOD_PROXY_DOMAIN", DEFAULT_PROXY_DOMAIN).strip("/")
     return f"https://{pod_id}-{port}.{domain}"

@@ -2,10 +2,11 @@
     This module is used to handle HTTP requests.
 """
 
+import asyncio
 import json
 import os
 
-from aiohttp import ClientError
+from aiohttp import ClientConnectionError, ClientError
 from aiohttp_retry import FibonacciRetry, RetryClient
 
 from runpod._serialization import validate_json
@@ -26,12 +27,23 @@ JOB_STREAM_URL = JOB_STREAM_URL_TEMPLATE.replace("$RUNPOD_POD_ID", WORKER_ID)
 
 log = RunPodLogger()
 
+TRANSMIT_ATTEMPTS = 3
 
-async def _transmit(client_session: ClientSession, url, job_data):
+# aiohttp-retry only retries on exceptions it is told about. Without this set a
+# single connection reset or timeout drops the job result.
+TRANSIENT_NETWORK_ERRORS = (ClientConnectionError, asyncio.TimeoutError)
+
+
+async def _transmit(client_session: ClientSession, url, job_data, request_id):
     """
     Wrapper for transmitting results via POST.
+
+    The request id is sent per request: the session is shared with job polling
+    and other jobs, so it must not carry any one job's id in its headers.
     """
-    retry_options = FibonacciRetry(attempts=3)
+    retry_options = FibonacciRetry(
+        attempts=TRANSMIT_ATTEMPTS, exceptions=TRANSIENT_NETWORK_ERRORS
+    )
     retry_client = RetryClient(
         client_session=client_session, retry_options=retry_options
     )
@@ -40,6 +52,7 @@ async def _transmit(client_session: ClientSession, url, job_data):
         "data": job_data,
         "headers": {
             "charset": "utf-8",
+            "X-Request-ID": request_id,
             "Content-Type": "application/x-www-form-urlencoded",
         },
         "raise_for_status": True,
@@ -56,8 +69,6 @@ async def _handle_result(
     A helper function to handle the result, either for sending or streaming.
     """
     try:
-        session.headers["X-Request-ID"] = job["id"]
-
         try:
             validate_json(job_data, "job result")
             serialized_job_data = json.dumps(
@@ -75,10 +86,10 @@ async def _handle_result(
         is_stream = "true" if is_stream else "false"
         url = url_template.replace("$ID", job["id"]) + f"&isStream={is_stream}"
 
-        await _transmit(session, url, serialized_job_data)
+        await _transmit(session, url, serialized_job_data, job["id"])
         log.debug(f"{log_message}", job["id"])
 
-    except ClientError as err:
+    except (TimeoutError, ClientError) as err:
         log.error(f"Failed to return job results. | {err}", job["id"])
 
     except (TypeError, ValueError, RuntimeError) as err:

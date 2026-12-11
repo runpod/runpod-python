@@ -132,7 +132,8 @@ async def test_http_serialization_failure_sends_terminal_error(monkeypatch, stre
     send = rp_http.stream_result if stream else rp_http.send_result
     await send(session, {"output": b"bytes"}, {"id": "test"})
     transmit.assert_awaited_once()
-    _, url, body = transmit.await_args.args
+    _, url, body, request_id = transmit.await_args.args
+    assert request_id == "test"
     assert url == rp_http.JOB_DONE_URL.replace("$ID", "test") + "&isStream=false"
     error = json.loads(json.loads(body)["error"])
     assert error["error_type"] == "SerializationError"

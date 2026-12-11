@@ -3,7 +3,8 @@
 # pylint: disable=too-many-arguments,too-many-locals
 
 import re
-from typing import Any, Iterable, Optional
+from collections.abc import Iterable
+from typing import Any
 from urllib.parse import quote
 
 from runpod import error
@@ -19,7 +20,7 @@ def _path_segment(value: str) -> str:
     return quote(value, safe="")
 
 
-def _split_values(value: Optional[Iterable[Any] | str]) -> list[str]:
+def _split_values(value: Iterable[Any] | str | None) -> list[str]:
     if value is None:
         return []
     if isinstance(value, str):
@@ -29,11 +30,11 @@ def _split_values(value: Optional[Iterable[Any] | str]) -> list[str]:
     return [str(item).strip() for item in values if str(item).strip()]
 
 
-def _environment(env: Optional[dict]) -> dict[str, str]:
+def _environment(env: dict | None) -> dict[str, str]:
     return {str(key): str(value) for key, value in (env or {}).items()}
 
 
-def _cpu_config(instance_id: Optional[str]) -> dict[str, Any]:
+def _cpu_config(instance_id: str | None) -> dict[str, Any]:
     if not instance_id:
         raise ValueError("instance_id must be provided for CPU pods")
 
@@ -46,13 +47,13 @@ def _cpu_config(instance_id: Optional[str]) -> dict[str, Any]:
     return {"id": match[1], "vcpuCount": int(match[2])}
 
 
-def get_user(api_key: Optional[str] = None) -> dict:
+def get_user(api_key: str | None = None) -> dict:
     """Get the current user."""
     raw_response = run_graphql_query(user_queries.QUERY_USER, api_key=api_key)
     return raw_response["data"]["myself"]
 
 
-def update_user_settings(pubkey: str, api_key: Optional[str] = None) -> dict:
+def update_user_settings(pubkey: str, api_key: str | None = None) -> dict:
     """Replace the current user's SSH public keys."""
     keys = [key.strip() for key in pubkey.splitlines() if key.strip()]
     run_rest_request(
@@ -65,7 +66,7 @@ def update_user_settings(pubkey: str, api_key: Optional[str] = None) -> dict:
 
 
 def get_gpus(
-    api_key: Optional[str] = None, *, user_agent: str = USER_AGENT
+    api_key: str | None = None, *, user_agent: str = USER_AGENT
 ) -> list[dict]:
     """Get all GPU types."""
     response = run_rest_request(
@@ -74,7 +75,7 @@ def get_gpus(
     return response["gpus"]
 
 
-def get_gpu(gpu_id: str, gpu_quantity: int = 1, api_key: Optional[str] = None) -> dict:
+def get_gpu(gpu_id: str, gpu_quantity: int = 1, api_key: str | None = None) -> dict:
     """Get a GPU type and its pod availability."""
     try:
         return run_rest_request(
@@ -96,13 +97,13 @@ def get_gpu(gpu_id: str, gpu_quantity: int = 1, api_key: Optional[str] = None) -
         raise
 
 
-def get_pods(api_key: Optional[str] = None) -> list[dict]:
+def get_pods(api_key: str | None = None) -> list[dict]:
     """Get all standalone pods."""
     response = run_rest_request("GET", "/v2/pods", api_key=api_key)
     return response["pods"]
 
 
-def get_pod(pod_id: str, api_key: Optional[str] = None) -> Optional[dict]:
+def get_pod(pod_id: str, api_key: str | None = None) -> dict | None:
     """Get a pod by ID."""
     try:
         return run_rest_request(
@@ -116,28 +117,28 @@ def get_pod(pod_id: str, api_key: Optional[str] = None) -> Optional[dict]:
 
 def create_pod(
     name: str,
-    image_name: Optional[str] = "",
-    gpu_type_id: Optional[str] = None,
+    image_name: str | None = "",
+    gpu_type_id: str | None = None,
     cloud_type: str = "ALL",
     support_public_ip: bool = False,
     start_ssh: bool = True,
-    data_center_id: Optional[str] = None,
-    country_code: Optional[str] = None,
+    data_center_id: str | None = None,
+    country_code: str | None = None,
     gpu_count: int = 1,
     volume_in_gb: int = 0,
-    container_disk_in_gb: Optional[int] = None,
+    container_disk_in_gb: int | None = None,
     min_vcpu_count: int = 1,
     min_memory_in_gb: int = 1,
-    docker_args: Optional[str] = None,
-    ports: Optional[str] = None,
-    volume_mount_path: Optional[str] = None,
-    env: Optional[dict] = None,
-    template_id: Optional[str] = None,
-    network_volume_id: Optional[str] = None,
-    allowed_cuda_versions: Optional[list] = None,
+    docker_args: str | None = None,
+    ports: str | None = None,
+    volume_mount_path: str | None = None,
+    env: dict | None = None,
+    template_id: str | None = None,
+    network_volume_id: str | None = None,
+    allowed_cuda_versions: list | None = None,
     min_download=None,
     min_upload=None,
-    instance_id: Optional[str] = None,
+    instance_id: str | None = None,
 ) -> dict:
     """Create a GPU or CPU pod."""
     if not image_name and not template_id:
@@ -228,7 +229,7 @@ def stop_pod(pod_id: str) -> dict:
     )
 
 
-def resume_pod(pod_id: str, gpu_count: Optional[int] = None) -> dict:
+def resume_pod(pod_id: str, gpu_count: int | None = None) -> dict:
     """Start a stopped pod without changing its GPU allocation."""
     if gpu_count is not None:
         raise ValueError("REST API v2 does not support gpu_count when resuming a pod")
@@ -294,7 +295,7 @@ def create_endpoint(
     gpu_ids: str = "AMPERE_16",
     network_volume_id: str = None,
     locations: str = None,
-    idle_timeout: Optional[int] = None,
+    idle_timeout: int | None = None,
     scaler_type: str = "QUEUE_DELAY",
     scaler_value: int = 4,
     workers_min: int = 0,

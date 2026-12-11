@@ -4,10 +4,10 @@ Example of calling an endpoint using asyncio.
 
 import asyncio
 
-import runpod
 from runpod import AsyncioEndpoint, AsyncioJob, http_client
 
-# Run `rp login` once to store your API key, or uncomment the line below:
+# Run `rp login` once to store your API key, or uncomment the two lines below:
+# import runpod
 # runpod.api_key = "YOUR_RUNPOD_API_KEY"
 
 JOB_TIMEOUT = 120  # seconds

@@ -6,7 +6,8 @@ import inspect
 import json
 import os
 import traceback
-from typing import Any, AsyncGenerator, Awaitable, Callable, Dict, Optional, Union, List
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from typing import Any
 
 import aiohttp
 
@@ -20,7 +21,7 @@ from .rp_capture import capture, handler_capture_enabled
 from .rp_handler import is_generator
 from .rp_http import send_result, stream_result
 from .rp_tips import check_return_size
-from .worker_state import WORKER_ID, REF_COUNT_ZERO, JobsProgress
+from .worker_state import REF_COUNT_ZERO, WORKER_ID, JobsProgress
 
 JOB_GET_URL = str(os.environ.get("RUNPOD_WEBHOOK_GET_JOB")).replace("$ID", WORKER_ID)
 
@@ -28,7 +29,7 @@ log = RunPodLogger()
 job_progress = JobsProgress()
 
 
-def _job_stop_url() -> Optional[str]:
+def _job_stop_url() -> str | None:
     """
     Prepare the URL for the worker's dedicated stop channel.
 
@@ -41,7 +42,7 @@ def _job_stop_url() -> Optional[str]:
     return JOB_GET_URL.replace("/job-take/", "/job-stop/")
 
 
-async def get_stop_signals(session: ClientSession) -> List[str]:
+async def get_stop_signals(session: ClientSession) -> list[str]:
     """
     Long-poll the dedicated stop channel for request ids the worker should stop.
 
@@ -129,7 +130,7 @@ def _job_get_url(batch_size: int = 1):
 
 async def get_job(
     session: ClientSession, num_jobs: int = 1
-) -> Optional[List[Dict[str, Any]]]:
+) -> list[dict[str, Any]] | None:
     """
     Get a job from the job-take API.
 
@@ -185,22 +186,33 @@ async def get_job(
 
         # legacy job-take API
         if isinstance(jobs, dict):
-            if "id" not in jobs or "input" not in jobs:
-                raise Exception("Job has missing field(s): id or input.")
-            return [jobs]
+            if "id" not in jobs:
+                raise Exception("Job has missing field(s): id.")
+            return [_with_default_input(jobs)]
 
         # batch job-take API
         if isinstance(jobs, list):
-            return jobs
+            return [_with_default_input(job) for job in jobs]
+
+
+def _with_default_input(job: Any) -> Any:
+    """Give a job that arrived without an input an empty one.
+
+    The job queue omits an empty input object when it hands out a job, so a
+    job submitted with {} arrives with an id and no input key. Rejecting it
+    would leave the job unacknowledged until it times out and is retried.
+    """
+    if not isinstance(job, dict) or "id" not in job or "input" in job:
+        return job
+    log.warn("Job arrived without an input; running it with {}.", job["id"])
+    return {**job, "input": {}}
 
 
 async def handle_job(
     session: ClientSession,
-    config: Dict[str, Any],
+    config: dict[str, Any],
     job,
-    on_result_ready: Optional[
-        Callable[[Dict[str, Any]], Optional[Awaitable[None]]]
-    ] = None,
+    on_result_ready: Callable[[dict[str, Any]], Awaitable[None] | None] | None = None,
 ) -> dict:
     """Run a job and send its result.
 
@@ -263,7 +275,7 @@ async def handle_job(
     return job_result
 
 
-async def run_job(handler: Callable, job: Dict[str, Any]) -> Dict[str, Any]:
+async def run_job(handler: Callable, job: dict[str, Any]) -> dict[str, Any]:
     """
     Run the job using the handler.
 
@@ -337,8 +349,8 @@ async def run_job(handler: Callable, job: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def run_job_generator(
-    handler: Callable, job: Dict[str, Any]
-) -> AsyncGenerator[Dict[str, Union[str, Any]], None]:
+    handler: Callable, job: dict[str, Any]
+) -> AsyncGenerator[dict[str, str | Any], None]:
     """
     Run generator job used to stream output.
     Yields output partials from the generator.

@@ -9,11 +9,12 @@ import unittest
 import zipfile
 from unittest.mock import mock_open, patch
 
+import pytest
 from requests import RequestException
 
 from runpod.serverless.utils.rp_download import (
-    calculate_chunk_size,
     UnsafeZipError,
+    calculate_chunk_size,
     download_files_from_urls,
     file,
 )
@@ -69,6 +70,12 @@ def _called_urls(mock):
     return {call.args[0] for call in mock.call_args_list}
 
 
+# backoff (third-party, latest release) calls asyncio.iscoroutinefunction when it
+# decorates the per-call download function. Python 3.14 deprecates that API, so
+# scope the ignore to this class instead of widening the global filters.
+@pytest.mark.filterwarnings(
+    "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning"
+)
 class TestDownloadFilesFromUrls(unittest.TestCase):
     """Tests for download_files_from_urls"""
 

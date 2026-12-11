@@ -3,8 +3,8 @@ import os
 import signal
 import threading
 import time
-from unittest.mock import AsyncMock, Mock, patch
 from dataclasses import dataclass
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 

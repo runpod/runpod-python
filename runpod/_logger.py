@@ -10,17 +10,17 @@ WARN - 3 - An indication that something unexpected happened.
 ERROR - 4 - Serious problem, the software has not been able to perform some function.
 """
 
-from contextvars import ContextVar, Token
 import json
 import os
-from typing import Optional
+from contextvars import ContextVar, Token
 
 MAX_MESSAGE_LENGTH = 4096
+TIP_LEVEL = "TIP"
 LOG_LEVELS = ["NOTSET", "TRACE", "DEBUG", "INFO", "WARN", "ERROR"]
-_batch_id: ContextVar[Optional[str]] = ContextVar("runpod_batch_id", default=None)
+_batch_id: ContextVar[str | None] = ContextVar("runpod_batch_id", default=None)
 
 
-def _set_batch_id(batch_id: Optional[str]) -> Token:
+def _set_batch_id(batch_id: str | None) -> Token:
     """Set the batch ID associated with the current job task."""
     return _batch_id.set(batch_id)
 
@@ -81,9 +81,12 @@ class RunPodLogger:
         if self.level == "NOTSET":
             return
 
-        level_index = LOG_LEVELS.index(self.level)
-        if level_index > LOG_LEVELS.index(message_level) and message_level != "TIP":
-            return
+        # Tips are not a severity: they are always shown unless logging is off,
+        # and "TIP" is intentionally absent from LOG_LEVELS.
+        if message_level != TIP_LEVEL:
+            level_index = LOG_LEVELS.index(self.level)
+            if level_index > LOG_LEVELS.index(message_level):
+                return
 
         message = str(message)
         if batch_id := _batch_id.get():
@@ -124,25 +127,25 @@ class RunPodLogger:
         # str(secret): custom objects may reveal sensitive data or raise.
         self.info(f"{name}: [REDACTED]")
 
-    def debug(self, message, request_id: Optional[str] = None):
+    def debug(self, message, request_id: str | None = None):
         """
         debug log
         """
         self.log(message, "DEBUG", request_id)
 
-    def info(self, message, request_id: Optional[str] = None):
+    def info(self, message, request_id: str | None = None):
         """
         info log
         """
         self.log(message, "INFO", request_id)
 
-    def warn(self, message, request_id: Optional[str] = None):
+    def warn(self, message, request_id: str | None = None):
         """
         warn log
         """
         self.log(message, "WARN", request_id)
 
-    def error(self, message, request_id: Optional[str] = None):
+    def error(self, message, request_id: str | None = None):
         """
         error log
         """
@@ -152,9 +155,9 @@ class RunPodLogger:
         """
         tip log
         """
-        self.log(message, "TIP")
+        self.log(message, TIP_LEVEL)
 
-    def trace(self, message, request_id: Optional[str] = None):
+    def trace(self, message, request_id: str | None = None):
         """
         trace log (buffered until flushed)
         """

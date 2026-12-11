@@ -2,8 +2,8 @@
 
 import logging
 import os
+from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Iterable, Iterator, List, Tuple
 
 from pathspec import GitIgnoreSpec
 
@@ -94,7 +94,7 @@ def _load_ignores(path: Path) -> GitIgnoreSpec:
     return GitIgnoreSpec.from_lines(path.read_text(encoding="utf-8").splitlines())
 
 
-def _is_ignored(rel_path: str, patterns: List[Tuple[str, GitIgnoreSpec]]) -> bool:
+def _is_ignored(rel_path: str, patterns: list[tuple[str, GitIgnoreSpec]]) -> bool:
     ignored = False
     for prefix, spec in patterns:
         result = spec.check_file(rel_path[len(prefix) :])
@@ -132,7 +132,7 @@ def iter_source_files(
                 or (discovery and is_discovery_skipped_dir(path))
             ):
                 if not discovery:
-                    log.warning("excluded source path %r from deployment artifact", rel)
+                    log.debug("excluded source path %r from deployment artifact", rel)
                 continue
             kept_dirs.append(name)
         dirs[:] = kept_dirs
@@ -148,6 +148,6 @@ def iter_source_files(
                 or (discovery and (path.suffix != ".py" or name == "setup.py"))
             ):
                 if not discovery:
-                    log.warning("excluded source path %r from deployment artifact", rel)
+                    log.debug("excluded source path %r from deployment artifact", rel)
                 continue
             yield path

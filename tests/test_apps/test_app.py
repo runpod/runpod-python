@@ -1,11 +1,12 @@
 """tests for the App registry and decorators."""
 
+import importlib
 from unittest.mock import patch
 
 import pytest
 
 import runpod
-from runpod.apps import App, ApiHandle, FunctionHandle, ResourceKind
+from runpod.apps import ApiHandle, App, FunctionHandle, ResourceKind
 from runpod.apps.app import _REGISTRY, _clear_registry
 from runpod.apps.errors import InvalidResourceError
 from runpod.apps.gpu import live_pool_members as _real_live_pool_members
@@ -264,26 +265,45 @@ def test_api_reserved_path_rejected():
         post("/execute")
 
 
-def test_schedule_below_app_decorator():
+@pytest.mark.parametrize("namespace", [runpod, runpod.apps])
+def test_schedule_not_exported(namespace):
+    assert "schedule" not in namespace.__all__
+    assert not hasattr(namespace, "schedule")
+    with pytest.raises(AttributeError) as exc:
+        _ = namespace.schedule
+    assert str(exc.value) == (
+        "recurring schedules are not supported by the runpod api. "
+        "use an external scheduler to invoke a deployed queue function with .spawn()."
+    )
+    with pytest.raises(ImportError, match="schedule"):
+        exec(f"from {namespace.__name__} import schedule", {})
+
+
+@pytest.mark.parametrize("namespace", [runpod, runpod.apps])
+def test_unknown_attribute(namespace):
+    with pytest.raises(AttributeError) as exc:
+        _ = namespace.unknown_attribute
+    assert str(exc.value) == (
+        f"module '{namespace.__name__}' has no attribute 'unknown_attribute'"
+    )
+
+
+def test_schedule_module_not_importable():
+    with pytest.raises(ModuleNotFoundError, match="runpod.apps.schedule"):
+        importlib.import_module("runpod.apps.schedule")
+
+
+@pytest.mark.parametrize("decorator", ["queue", "task"])
+def test_function_schedule_attribute_is_not_adopted(decorator):
     app = App("a")
 
-    @app.task(name="cron")
-    @runpod.schedule(cron="0 * * * *")
-    async def cron():
-        pass
+    def scheduled():
+        return "ok"
 
-    assert cron.spec.schedule == "0 * * * *"
+    scheduled.__runpod_schedule__ = "0 * * * *"
+    handle = getattr(app, decorator)()(scheduled)
 
-
-def test_schedule_above_app_decorator():
-    app = App("a")
-
-    @runpod.schedule(cron="*/5 * * * *")
-    @app.task(name="cron")
-    async def cron():
-        pass
-
-    assert cron.spec.schedule == "*/5 * * * *"
+    assert handle.spec.schedule is None
 
 
 def test_handle_direct_call_raises():
@@ -562,8 +582,10 @@ class TestGpuStringResolution:
     def test_live_pool_members_parses_catalog_and_fails_soft(self, monkeypatch):
         from unittest.mock import MagicMock
 
+        from runpod.api._session import shared_requests_session
         from runpod.apps import gpu as gpu_mod
 
+        session = shared_requests_session()
         monkeypatch.setattr(runpod, "api_key", "k")
         resp = MagicMock()
         resp.status_code = 200
@@ -575,11 +597,11 @@ class TestGpuStringResolution:
         }
         fetch = _real_live_pool_members
         gpu_mod._clear_catalog_cache()
-        with patch("requests.request", return_value=resp) as get:
+        with patch.object(session, "request", return_value=resp) as get:
             assert fetch() == {"AMPERE_24": {"NVIDIA L4"}}
             assert get.call_args.kwargs["headers"]["Authorization"] == "Bearer k"
         gpu_mod._clear_catalog_cache()
-        with patch("requests.request", side_effect=OSError("offline")) as get:
+        with patch.object(session, "request", side_effect=OSError("offline")) as get:
             assert fetch() is None
             # a failure is not retried on every lookup
             assert fetch() is None
@@ -587,7 +609,7 @@ class TestGpuStringResolution:
         # it is retried once the window passes
         cache = next(iter(gpu_mod._catalog_caches.values()))
         cache.failed_at -= gpu_mod.CATALOG_RETRY_SECONDS
-        with patch("requests.request", return_value=resp):
+        with patch.object(session, "request", return_value=resp):
             assert fetch() == {"AMPERE_24": {"NVIDIA L4"}}
         gpu_mod._clear_catalog_cache()
 

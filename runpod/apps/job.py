@@ -1,9 +1,10 @@
 """submitted queue jobs shared by decorated handles and Queue stubs."""
 
-from typing import Any, AsyncIterator, Dict, TYPE_CHECKING
+from collections.abc import AsyncIterator
+from typing import TYPE_CHECKING, Any
 
-from .invoker import Invoker, StreamInvoker
-from .targets import FINAL_STATUSES, DEFAULT_TIMEOUT_SECONDS
+from .invoker import Invoker, StreamInvoker, close_iterator
+from .targets import DEFAULT_TIMEOUT_SECONDS, FINAL_STATUSES
 
 if TYPE_CHECKING:
     from .targets import InvocationTarget
@@ -27,7 +28,7 @@ class Job:
         async for chunk in job.stream.aio(): ...
     """
 
-    def __init__(self, data: Dict[str, Any], target: "InvocationTarget"):
+    def __init__(self, data: dict[str, Any], target: "InvocationTarget"):
         self._data = dict(data)
         self._target = target
         self.status = Invoker(self._status_async)
@@ -45,7 +46,7 @@ class Job:
     def done(self) -> bool:
         return self._data.get("status", "UNKNOWN") in FINAL_STATUSES
 
-    def _update(self, data: Dict[str, Any]) -> None:
+    def _update(self, data: dict[str, Any]) -> None:
         self._data.update(data)
 
     async def _status_async(self) -> str:
@@ -72,8 +73,12 @@ class Job:
     async def _stream_async(
         self, timeout: float = DEFAULT_TIMEOUT_SECONDS
     ) -> AsyncIterator[Any]:
-        async for chunk in self._target.stream_job(self.id, timeout=timeout):
-            yield chunk
+        stream = self._target.stream_job(self.id, timeout=timeout)
+        try:
+            async for chunk in stream:
+                yield chunk
+        finally:
+            await close_iterator(stream)
 
     def __repr__(self) -> str:
         status = self._data.get("status", "UNKNOWN")

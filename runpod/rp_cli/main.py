@@ -15,7 +15,6 @@ from pathlib import Path
 
 import click
 
-
 # commands whose output would be polluted by (or that manage) the
 # update notice
 _UPDATE_CHECK_EXCLUDED = frozenset({"completion", "flash", "update"})
@@ -165,7 +164,7 @@ def update(version_opt):
 @click.option(
     "--python-version",
     default=None,
-    help="Worker python version for dependency wheels (3.10-3.14). "
+    help="Worker python version for dependency wheels (3.11-3.14). "
     "Defaults to the python running the cli.",
 )
 @click.option(
@@ -225,6 +224,7 @@ def deploy(target, env, python_version, exclude, build_only):
         for found in apps:
             ui.set_name_width(list(found.resources))
             events = ui.DeployEvents()
+            succeeded = False
             try:
                 artifact = build_artifact(
                     found,
@@ -234,10 +234,11 @@ def deploy(target, env, python_version, exclude, build_only):
                     events=events,
                     output=Path.cwd() / f"{found.name}-artifact.tar.gz",
                 )
+                succeeded = True
             except Exception as exc:  # noqa: BLE001 - surface engine errors cleanly
                 raise click.ClickException(str(exc)) from exc
             finally:
-                events.close()
+                events.close(failed=not succeeded)
             size_mb = artifact.stat().st_size / (1024 * 1024)
             ui.success(
                 f"built [white]{found.name}[/white] "
@@ -268,6 +269,7 @@ def deploy(target, env, python_version, exclude, build_only):
             source=_app_source(found, project_root),
         )
         events = ui.DeployEvents()
+        succeeded = False
         with ui.Timer() as t:
             try:
                 result = asyncio.run(
@@ -280,10 +282,11 @@ def deploy(target, env, python_version, exclude, build_only):
                         events=events,
                     )
                 )
+                succeeded = True
             except Exception as exc:  # noqa: BLE001 - surface engine errors cleanly
                 raise click.ClickException(str(exc)) from exc
             finally:
-                events.close()
+                events.close(failed=not succeeded)
         ui.success(
             f"[bold white]{result.app_name}/{env or found.env}[/bold white] "
             f"is live [dim]{t.elapsed:.1f}s[/dim]"
@@ -338,6 +341,7 @@ def dev(target, once, entrypoint_selector):
     )
     from runpod.apps.utils.names import dev_endpoint_name
     from runpod.apps.watch import FileWatcher
+    from runpod.error import AuthenticationError, auth_hint
     from runpod.rp_cli import console as ui
 
     logging.getLogger("runpod.apps").setLevel(logging.WARNING)
@@ -390,7 +394,7 @@ def dev(target, once, entrypoint_selector):
     import queue as _queue
     import threading
 
-    stdin_lines: "_queue.Queue[str]" = _queue.Queue()
+    stdin_lines: _queue.Queue[str] = _queue.Queue()
 
     def _stdin_reader() -> None:
         for line in sys.stdin:
@@ -570,6 +574,8 @@ def dev(target, once, entrypoint_selector):
         sys.exit(asyncio.run(_session()))
     except (KeyboardInterrupt, EOFError, asyncio.CancelledError):
         ui.console.print()
+    except AuthenticationError as exc:
+        raise click.ClickException(auth_hint()) from exc
     except Exception as exc:  # noqa: BLE001 - surface engine errors cleanly
         raise click.ClickException(str(exc)) from exc
 
@@ -1217,12 +1223,17 @@ def undeploy(app_name, env_name, yes):
 def _mount_groups() -> None:
     from runpod.cli.groups.ssh.commands import ssh_cli
     from runpod.rp_cli.catalog import catalog
+    from runpod.rp_cli.datacenter import datacenter
     from runpod.rp_cli.endpoint import endpoint
     from runpod.rp_cli.pod import pod
+    from runpod.rp_cli.template import template
+    from runpod.rp_cli.user import user
     from runpod.rp_cli.volume import volume
 
-    for command in (ssh_cli, pod, catalog, volume, endpoint):
+    for command in (ssh_cli, pod, catalog, volume, endpoint, template, user, datacenter):
         cli.add_command(command)
+    cli.add_command(user, name="account")
+    cli.add_command(user, name="me")
 
 
 _mount_groups()

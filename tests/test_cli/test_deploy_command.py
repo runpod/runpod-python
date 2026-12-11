@@ -7,8 +7,8 @@ import pytest
 from click.testing import CliRunner
 
 from runpod.apps.deploy import DeployResult
-from runpod.rp_cli.main import cli
 from runpod.apps.utils.names import dev_endpoint_name
+from runpod.rp_cli.main import cli
 
 
 @pytest.fixture(autouse=True)
@@ -544,3 +544,14 @@ class TestDev:
         monkeypatch.chdir(tmp_path)
         result = _runner().invoke(cli, ["flash", "dev", "missing.py", "--once"])
         assert result.exit_code == 2
+
+
+def test_python_version_help_matches_supported_runtime_versions():
+    from runpod.apps.images import SUPPORTED_PYTHON_VERSIONS
+
+    result = _runner().invoke(cli, ["flash", "deploy", "--help"])
+
+    assert result.exit_code == 0, result.output
+    help_text = " ".join(result.output.split())
+    expected = f"({SUPPORTED_PYTHON_VERSIONS[0]}-{SUPPORTED_PYTHON_VERSIONS[-1]})"
+    assert expected in help_text

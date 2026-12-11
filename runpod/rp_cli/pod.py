@@ -1,7 +1,6 @@
 import posixpath
 import time
 from operator import itemgetter
-from typing import Optional
 
 import click
 
@@ -10,8 +9,7 @@ from runpod.api.rest import run_rest_request
 from runpod.cli.groups.pod.commands import sync_pods
 from runpod.rp_cli import compute
 from runpod.rp_cli.api import api_errors, list_all
-from runpod.rp_cli.options import container_fields
-from runpod.rp_cli.volume import _choices as volume_choices, _get_volume
+from runpod.rp_cli.options import DEFAULT_MOUNT_PATH, container_fields
 from runpod.rp_cli.output import (
     completer,
     confirm,
@@ -22,14 +20,15 @@ from runpod.rp_cli.output import (
     print_json,
     print_table,
 )
+from runpod.rp_cli.volume import _choices as volume_choices
+from runpod.rp_cli.volume import _get_volume
 
 STATUSES = ["PROVISIONING", "STARTING", "RUNNING", "EXITED", "ERROR", "TERMINATED"]
-DEFAULT_MOUNT_PATH = "/workspace"
 WAIT_TIMEOUT = 600
 WAIT_INTERVAL = 5
 
 
-def _pod_choices(action: Optional[str] = None) -> list[tuple[str, str]]:
+def _pod_choices(action: str | None = None) -> list[tuple[str, str]]:
     return [
         (pod["id"], f"{pod['name']}  {pod['status'].lower()}")
         for pod in list_all("/v2/pods", "pods")
@@ -37,7 +36,7 @@ def _pod_choices(action: Optional[str] = None) -> list[tuple[str, str]]:
     ]
 
 
-def _resolve_pod_id(pod_id: Optional[str], action: Optional[str] = None) -> str:
+def _resolve_pod_id(pod_id: str | None, action: str | None = None) -> str:
     if pod_id:
         return pod_id
     choices = []
@@ -162,7 +161,7 @@ def _show(pod: dict, as_json: bool) -> None:
     print_fields(fields, [(label, itemgetter(label)) for label in fields])
 
 
-def _wait_running(pod_id: str, since: float, previous: Optional[dict] = None) -> dict:
+def _wait_running(pod_id: str, since: float, previous: dict | None = None) -> dict:
     from runpod.rp_cli import console as ui
 
     deadline = time.monotonic() + WAIT_TIMEOUT
@@ -195,7 +194,7 @@ def _wait_running(pod_id: str, since: float, previous: Optional[dict] = None) ->
 
 
 def _container_body(
-    options: dict, current: Optional[dict] = None, unset_env=(), network_centers=None
+    options: dict, current: dict | None = None, unset_env=(), network_centers=None
 ) -> dict:
     """build container settings, preserving existing environment and mount paths."""
     current = current or {}
@@ -349,12 +348,12 @@ def _container_options(command):
 
 def _gpu_body(
     spec: str,
-    count: Optional[int],
+    count: int | None,
     cloud: str,
     cuda: tuple[str, ...],
     datacenter_ids: list[str],
-    min_ram: Optional[int],
-    min_vcpu: Optional[int],
+    min_ram: int | None,
+    min_vcpu: int | None,
     as_json: bool,
 ) -> dict:
     """resolve a GPU specification by stock and price, then build its request."""
@@ -718,7 +717,7 @@ def update(pod_id, name, unset_env, locked, as_json, **container):
 
 
 def _act(
-    pod_id: Optional[str], action: str, done: str, as_json: bool, wait: bool = False
+    pod_id: str | None, action: str, done: str, as_json: bool, wait: bool = False
 ):
     pod_id = _resolve_pod_id(pod_id, action)
     with api_errors():
