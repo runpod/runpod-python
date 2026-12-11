@@ -207,6 +207,9 @@ class _Transfer:
         progress: Progress | None = None,
         state_dir: Path | None = None,
         force: bool = False,
+        explain: Callable[
+            [BaseException], NetworkVolumeTransferError | None
+        ] = _explained,
     ):
         self.client = client
         self.bucket = bucket
@@ -215,6 +218,8 @@ class _Transfer:
         self.state_dir = state_dir or Path.home() / ".runpod" / "transfers"
         # transfer every file, even ones the skip rule calls unchanged
         self.force = force
+        # words a refused credential for the kind of volume being transferred
+        self._explain = explain
         self.summary = {
             "files_transferred": 0,
             "files_skipped": 0,
@@ -237,7 +242,7 @@ class _Transfer:
             try:
                 return work()
             except Exception as exc:
-                explained = _explained(exc)
+                explained = self._explain(exc)
                 if explained is None:
                     raise
                 raise explained from exc
@@ -844,8 +849,11 @@ class _Download:
 # ---------------------------------------------------------------- client
 
 
-def _list_volumes(*, user_agent: str = USER_AGENT) -> list[dict[str, Any]]:
-    """every network volume of the account."""
+def _list_volumes(
+    kind: str = "network", *, user_agent: str = USER_AGENT
+) -> list[dict[str, Any]]:
+    """every network volume of the account, or every global volume when
+    `kind` is "global"."""
     from runpod.api.rest import (  # pylint: disable=import-outside-toplevel
         run_rest_paginated_request_async,
     )
@@ -854,7 +862,7 @@ def _list_volumes(*, user_agent: str = USER_AGENT) -> list[dict[str, Any]]:
     try:
         return block(
             run_rest_paginated_request_async(
-                "/v2/network-volumes", "networkVolumes", user_agent=user_agent
+                f"/v2/{kind}-volumes", f"{kind}Volumes", user_agent=user_agent
             )
         )
     except error.AuthenticationError as exc:

@@ -4,6 +4,7 @@ runpod | error.py
 This file contains the error classes for the runpod package.
 """
 
+from typing import Any
 
 NOT_LOGGED_IN = "not logged in: run `rp login` or set RUNPOD_API_KEY"
 API_KEY_REJECTED = (
@@ -50,7 +51,7 @@ class QueryError(RunPodError):
         message: str | None = None,
         query: str | None = None,
         status_code: int | None = None,
-        errors: list[str] | None = None,
+        errors: list[Any] | None = None,
     ):
         super().__init__(message)
         self.query = query
