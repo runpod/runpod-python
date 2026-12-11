@@ -10,8 +10,9 @@ import inspect
 import json
 import math
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Callable
-from typing import Any
+from collections.abc import AsyncIterator, Callable, Mapping
+from types import MappingProxyType
+from typing import Any, Final
 
 from .._hosts import endpoint_domain
 from .._lazy import LazyModule
@@ -33,6 +34,21 @@ from .utils.network import endpoint_url_base as _endpoint_url_base
 
 # deferred: aiohttp is only needed once a request is made
 aiohttp = LazyModule("aiohttp")
+
+# job input sent for a call with no arguments. the job queue drops an empty
+# input object before a worker takes the job, and released runpod workers
+# then reject the job for a missing input, so it times out and retries.
+# runpod/runpod-python#801 makes the worker accept a job without input.
+# once a runpod release containing #801 is out, a no-argument call on an
+# image queue sends plain {} instead, and image queues need that runpod
+# version or later.
+EMPTY_INPUT_PLACEHOLDER: Final[Mapping[str, bool]] = MappingProxyType({"__empty": True})
+
+
+def empty_input() -> dict[str, Any]:
+    """a fresh copy of the no-argument job input, safe for callers to mutate."""
+    return dict(EMPTY_INPUT_PLACEHOLDER)
+
 
 # the sentinel pseudo-endpoint id; ai-api resolves the real endpoint from
 # the X-Flash-App / X-Flash-Environment / X-Flash-Endpoint headers.
@@ -83,10 +99,8 @@ def args_to_input(fn: Callable, args: tuple, kwargs: dict) -> dict[str, Any]:
             )
         body[params[i]] = arg
     body.update(kwargs)
-    # the platform strips empty input dicts from jobs; keep one field so
-    # the worker's job polling never sees a missing input
     if not body:
-        body = {"__empty": True}
+        return empty_input()
     return body
 
 

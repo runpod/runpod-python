@@ -39,7 +39,7 @@ from .gpu import GpuLike
 from .invoker import Invoker, StreamInvoker, close_iterator
 from .job import Job
 from .spec import ResourceKind, ResourceSpec
-from .targets import SentinelTarget
+from .targets import SentinelTarget, empty_input
 from .volume import Volume
 
 DEFAULT_ENV = "default"
@@ -238,7 +238,8 @@ class Queue(_StubBase):
         return await self._app._resolve(self.spec)
 
     def _payload(self, kwargs: dict) -> dict:
-        payload = {"input": kwargs or {"__empty": True}}
+        # no arguments sends the placeholder; see EMPTY_INPUT_PLACEHOLDER
+        payload = {"input": kwargs or empty_input()}
         if self._job_options:
             payload.update(self._job_options)
         return payload
