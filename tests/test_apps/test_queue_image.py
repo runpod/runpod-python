@@ -409,7 +409,7 @@ class TestInvocation:
             {"input": {"prompt": "hi"}, "policy": {"executionTimeout": 30}}
         ]
 
-    async def test_remote_without_arguments_sends_the_placeholder(self, monkeypatch):
+    async def test_remote_without_arguments_sends_empty_input(self, monkeypatch):
         app = App("e2e")
         worker = Queue(app=app, name="mock", image=IMAGE)
         target = FakeTarget()
@@ -417,9 +417,9 @@ class TestInvocation:
 
         await worker.remote.aio()
 
-        assert target.payloads == [{"input": {"__empty": True}}]
+        assert target.payloads == [{"input": {}}]
 
-    async def test_spawn_without_arguments_sends_the_placeholder(self, monkeypatch):
+    async def test_spawn_without_arguments_sends_empty_input(self, monkeypatch):
         app = App("e2e")
         worker = Queue(app=app, name="mock", image=IMAGE)
         target = FakeTarget()
@@ -428,9 +428,9 @@ class TestInvocation:
         job = await worker.spawn.aio()
 
         assert job.id == "job-1"
-        assert target.payloads == [{"input": {"__empty": True}}]
+        assert target.payloads == [{"input": {}}]
 
-    async def test_stream_without_arguments_sends_the_placeholder(self, monkeypatch):
+    async def test_stream_without_arguments_sends_empty_input(self, monkeypatch):
         app = App("e2e")
         worker = Queue(app=app, name="mock", image=IMAGE)
         target = FakeTarget()
@@ -439,9 +439,9 @@ class TestInvocation:
         chunks = [chunk async for chunk in worker.stream.aio()]
 
         assert chunks == [{"job": "job-1"}]
-        assert target.payloads == [{"input": {"__empty": True}}]
+        assert target.payloads == [{"input": {}}]
 
-    async def test_placeholder_input_is_a_fresh_dict_per_call(self, monkeypatch):
+    async def test_empty_input_is_a_fresh_dict_per_call(self, monkeypatch):
         app = App("e2e")
         worker = Queue(app=app, name="mock", image=IMAGE)
         target = FakeTarget()
@@ -451,8 +451,15 @@ class TestInvocation:
         target.payloads[0]["input"]["mutated"] = True
         await worker.remote.aio()
 
-        assert target.payloads[1] == {"input": {"__empty": True}}
-        assert EMPTY_INPUT_PLACEHOLDER == {"__empty": True}
+        assert target.payloads[1] == {"input": {}}
+
+    async def test_plain_stub_without_arguments_keeps_the_placeholder(self):
+        stub = Queue(app="other-app", name="q")
+
+        with patch.object(SentinelTarget, "invoke", new_callable=AsyncMock) as invoke:
+            await stub.remote.aio()
+
+        invoke.assert_awaited_once_with({"input": dict(EMPTY_INPUT_PLACEHOLDER)})
 
     def test_options_do_not_register_another_resource(self):
         app = App("e2e")
@@ -492,6 +499,8 @@ class TestInvocation:
 
 APPS_PACKAGE = "runpod.apps"
 APP_MODULE = f"{APPS_PACKAGE}.app"
+# the package re-exports App from app, so importing it runs app as well
+APP_IMPORT_NAMES = frozenset({APP_MODULE, f"{APPS_PACKAGE}.App"})
 
 
 def _runtime_imported_modules(source: str, package: str = APPS_PACKAGE) -> set[str]:
@@ -528,7 +537,7 @@ def _runtime_imported_modules(source: str, package: str = APPS_PACKAGE) -> set[s
 
 
 def _imports_app_at_runtime(source: str) -> bool:
-    return APP_MODULE in _runtime_imported_modules(source)
+    return not APP_IMPORT_NAMES.isdisjoint(_runtime_imported_modules(source))
 
 
 class TestImports:
@@ -549,6 +558,9 @@ class TestImports:
             "import runpod.apps.app as app_module",
             "from runpod.apps import app",
             "from runpod.apps.app import App",
+            "from runpod.apps import App",
+            "from runpod.apps import App as DeclaringApp",
+            "from . import App",
         ],
     )
     def test_every_runtime_form_of_an_app_import_is_found(self, statement):

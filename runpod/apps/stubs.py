@@ -238,8 +238,14 @@ class Queue(_StubBase):
         return await self._app._resolve(self.spec)
 
     def _payload(self, kwargs: dict) -> dict:
-        # no arguments sends the placeholder; see EMPTY_INPUT_PLACEHOLDER
-        payload = {"input": kwargs or empty_input()}
+        # an image queue's worker must run runpod 2.5.0 or later, which
+        # accepts a job without input, so no arguments sends plain {}.
+        # a plain stub keeps the placeholder; see EMPTY_INPUT_PLACEHOLDER
+        if kwargs or self._app is not None:
+            job_input = dict(kwargs)
+        else:
+            job_input = empty_input()
+        payload = {"input": job_input}
         if self._job_options:
             payload.update(self._job_options)
         return payload
