@@ -4,6 +4,7 @@ import os
 from typing import Any
 
 from ..._lazy import LazyModule
+from ..._loop_session import get_session
 from ...error import NOT_LOGGED_IN
 from ...user_agent import APPS_USER_AGENT
 from .http import raise_for_status
@@ -63,9 +64,11 @@ def endpoint_url_base() -> str:
 
 async def get_json(url: str, headers: dict[str, str], timeout: float) -> dict[str, Any]:
     client_timeout = aiohttp.ClientTimeout(total=timeout)
-    async with aiohttp.ClientSession(timeout=client_timeout) as session:
-        async with session.get(
-            url, headers={**headers, "User-Agent": APPS_USER_AGENT}
-        ) as response:
-            await raise_for_status(response)
-            return await response.json()
+    session = await get_session()
+    async with session.get(
+        url,
+        headers={**headers, "User-Agent": APPS_USER_AGENT},
+        timeout=client_timeout,
+    ) as response:
+        await raise_for_status(response)
+        return await response.json()

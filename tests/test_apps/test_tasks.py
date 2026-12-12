@@ -525,9 +525,8 @@ class TestTaskTimeoutTransport:
             return_value={"timeout": 60} if acknowledged else {"status": "RUNNING"}
         )
         session = MagicMock()
-        session.__aenter__.return_value = session
         session.post.return_value.__aenter__.return_value = response
-        with patch("runpod.apps.tasks.aiohttp.ClientSession", return_value=session):
+        with patch("runpod.apps.tasks.get_session", AsyncMock(return_value=session)):
             argument = {"timeout": 60} if method == "submit" else 60
             if acknowledged:
                 await getattr(execution, method)(argument)
@@ -544,7 +543,7 @@ class TestTaskTimeoutTransport:
         execution = TaskExecution(
             ResourceSpec(kind=ResourceKind.TASK, name="t"), api=MagicMock()
         )
-        with patch("runpod.apps.tasks.aiohttp.ClientSession") as session:
+        with patch("runpod.apps.tasks.get_session", new_callable=AsyncMock) as session:
             with pytest.raises(ValueError, match="finite non-negative"):
                 await execution.set_timeout(timeout)
         session.assert_not_called()
