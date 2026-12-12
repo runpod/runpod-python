@@ -13,7 +13,7 @@ from runpod.user_agent import USER_AGENT
 from .graphql import run_graphql_query
 from .mutations import container_register_auth as container_register_auth_mutations
 from .queries import user as user_queries
-from .rest import HTTP_STATUS_NOT_FOUND, run_rest_request
+from .rest import HTTP_STATUS_NOT_FOUND, run_rest_paginated_request, run_rest_request
 
 
 def _path_segment(value: str) -> str:
@@ -99,8 +99,7 @@ def get_gpu(gpu_id: str, gpu_quantity: int = 1, api_key: str | None = None) -> d
 
 def get_pods(api_key: str | None = None) -> list[dict]:
     """Get all standalone pods."""
-    response = run_rest_request("GET", "/v2/pods", api_key=api_key)
-    return response["pods"]
+    return run_rest_paginated_request("/v2/pods", "pods", api_key=api_key)
 
 
 def get_pod(pod_id: str, api_key: str | None = None) -> dict | None:
@@ -285,8 +284,7 @@ def create_template(
 
 def get_endpoints() -> list[dict]:
     """Get all serverless endpoints."""
-    response = run_rest_request("GET", "/v2/serverless")
-    return response["endpoints"]
+    return run_rest_paginated_request("/v2/serverless", "endpoints")
 
 
 def create_endpoint(
