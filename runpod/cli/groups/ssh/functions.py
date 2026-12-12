@@ -6,10 +6,12 @@ import base64
 import hashlib
 import os
 
-import paramiko
-
+from runpod._lazy import LazyModule
 from runpod.api.ctl_commands import get_user, update_user_settings
 from runpod.api.rest import run_rest_request
+
+# deferred: paramiko pulls in cryptography and costs ~70 ms of import time
+paramiko = LazyModule("paramiko")
 
 SSH_FILES = os.path.expanduser("~/.runpod/ssh")
 
