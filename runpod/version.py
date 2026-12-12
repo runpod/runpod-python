@@ -17,6 +17,13 @@ UNKNOWN_VERSION = "unknown"
 
 _METADATA_NAMES = ("PackageNotFoundError", "version")
 
+# importlib.reload re-runs this module in the same namespace; drop names that
+# __getattr__ cached so they rebind from importlib.metadata, as the former
+# eager import did on reload
+for _name in _METADATA_NAMES:
+    globals().pop(_name, None)
+del _name
+
 # the public names this module exported before the metadata names went lazy
 __all__ = ["PackageNotFoundError", "UNKNOWN_VERSION", "get_version", "version"]
 

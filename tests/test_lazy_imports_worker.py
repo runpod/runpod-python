@@ -335,6 +335,27 @@ def test_version_metadata_names_are_stable_after_first_read():
     assert result.stdout.strip() == "ok"
 
 
+def test_version_reload_rebinds_metadata_names():
+    result = _run_isolated(
+        """
+        import importlib
+        import importlib.metadata
+        import runpod.version as v
+        v.version
+        v.PackageNotFoundError
+        patched = lambda _name: "patched"
+        importlib.metadata.version = patched
+        importlib.metadata.PackageNotFoundError = LookupError
+        importlib.reload(v)
+        assert v.version is patched
+        assert v.PackageNotFoundError is LookupError
+        print("ok")
+        """
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
 def test_version_dir_and_wildcard_expose_metadata_names():
     result = _run_isolated(
         """
