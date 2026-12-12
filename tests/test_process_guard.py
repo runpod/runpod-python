@@ -362,35 +362,51 @@ LEAKY_TEST = textwrap.dedent(
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+CRASHING_TEST = textwrap.dedent(
+    """
+    import os
+
+
+    def test_kills_its_worker():
+        os._exit(1)
+    """
+)
+
+
+def _run_pytest(tmp_path, workers):
+    """Run pytest on tmp_path with the suite's conftest loaded as a plugin."""
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    env = {**os.environ, "PYTHONPATH": REPO_ROOT}
+    env.pop(SESSION_MARKER_ENV, None)
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "tests.conftest",
+            "-p",
+            "no:cacheprovider",
+            "-n",
+            workers,
+            str(tmp_path),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
 @pytest.mark.parametrize("workers", ["0", "1"])
 def test_session_fails_when_a_test_leaks_a_process(tmp_path, workers):
     """The guard fails the run whether the suite runs in one process or in
     xdist workers, whose exit status does not reach the controller."""
     pid_file = tmp_path / "sleeper.pid"
-    (tmp_path / "pytest.ini").write_text("[pytest]\n")
     (tmp_path / "test_leak.py").write_text(LEAKY_TEST.format(pid_file=str(pid_file)))
-    env = {**os.environ, "PYTHONPATH": REPO_ROOT}
-    env.pop(SESSION_MARKER_ENV, None)
     try:
-        run = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "-p",
-                "tests.conftest",
-                "-p",
-                "no:cacheprovider",
-                "-n",
-                workers,
-                str(tmp_path),
-            ],
-            cwd=tmp_path,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
+        run = _run_pytest(tmp_path, workers)
     finally:
         if pid_file.exists():
             # The leaked process may already have exited; nothing left to kill.
@@ -399,3 +415,16 @@ def test_session_fails_when_a_test_leaks_a_process(tmp_path, workers):
 
     assert run.returncode == pytest.ExitCode.TESTS_FAILED, run.stdout + run.stderr
     assert "processes left running after the test session" in run.stdout
+
+
+def test_crashed_xdist_worker_is_reported_as_a_test_failure(tmp_path):
+    """A crashed worker sends no workeroutput; the guard must not turn the
+    crash into an internal error that hides which test killed the worker."""
+    (tmp_path / "test_crash.py").write_text(CRASHING_TEST)
+
+    run = _run_pytest(tmp_path, "1")
+
+    output = run.stdout + run.stderr
+    assert "INTERNALERROR" not in output, output
+    assert run.returncode == pytest.ExitCode.TESTS_FAILED, output
+    assert "test_kills_its_worker" in run.stdout

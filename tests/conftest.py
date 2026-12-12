@@ -34,8 +34,13 @@ def pytest_sessionstart(session):
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_testnodedown(node, error):
-    """xdist controller: collect the leaks a finished worker reported."""
-    _worker_leaks.extend(node.workeroutput.get(WORKER_LEAKS_KEY, []))
+    """xdist controller: collect the leaks a finished worker reported.
+
+    A worker that crashed never sends workeroutput; xdist reports the crash
+    itself, so there is nothing to collect.
+    """
+    workeroutput = getattr(node, "workeroutput", {})
+    _worker_leaks.extend(workeroutput.get(WORKER_LEAKS_KEY, []))
 
 
 def pytest_sessionfinish(session, exitstatus):
