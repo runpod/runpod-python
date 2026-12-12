@@ -560,7 +560,8 @@ def test_idle_dispatcher_exits_promptly_on_os_signal(job_scaler: PatchScaler):
         # Stop the timer before restoring the handler: a late SIGUSR1 under
         # the default action would kill the test process.
         signal_timer.cancel()
-        signal_timer.join()
+        if signal_timer.ident is not None:  # join() raises on an unstarted thread
+            signal_timer.join()
         signal.signal(signal.SIGUSR1, previous)
 
     assert finished_at - signalled_at[0] < DISPATCH_DEADLINE
