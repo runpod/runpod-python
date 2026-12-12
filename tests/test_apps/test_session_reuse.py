@@ -5,8 +5,7 @@ import os
 import subprocess
 import sys
 import textwrap
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 import pytest
 
@@ -16,22 +15,15 @@ from runpod.apps import tasks as apps_tasks
 from runpod.apps.context import block
 from runpod.apps.targets import _request_json
 from runpod.apps.utils.network import get_json
+from tests.counting_server import CountingServer, running_server
 
 CALLS = 5
 
 
-class _CountingServer(ThreadingHTTPServer):
-    daemon_threads = True
-
+class _FlakyServer(CountingServer):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.connections = 0
         self.failures_left = 0
-
-    def get_request(self):
-        request = super().get_request()
-        self.connections += 1
-        return request
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -58,16 +50,8 @@ class _Handler(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def server():
-    srv = _CountingServer(("127.0.0.1", 0), _Handler)
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
-    thread.start()
-    srv.url = f"http://127.0.0.1:{srv.server_port}"
-    try:
+    with running_server(_Handler, _FlakyServer) as srv:
         yield srv
-    finally:
-        srv.shutdown()
-        srv.server_close()
-        thread.join()
 
 
 async def test_sequential_requests_share_one_connection(server):
@@ -128,10 +112,13 @@ def test_background_loop_calls_share_one_connection(server):
     assert server.connections == 1
 
 
-def _run_script(server, script):
+def _run_script(script, url=None):
+    env = {"PATH": ""}
+    if url is not None:
+        env["URL"] = url
     return subprocess.run(
         [sys.executable, "-X", "dev", "-W", "error", "-c", textwrap.dedent(script)],
-        env={"URL": server.url, "PATH": ""},
+        env=env,
         capture_output=True,
         text=True,
         timeout=60,
@@ -142,7 +129,6 @@ def _run_script(server, script):
 def test_each_loop_gets_its_own_session_and_closes_it_cleanly(server):
     """asyncio.run loops come and go; none may leak an unclosed session."""
     result = _run_script(
-        server,
         """
         import asyncio, os
         from runpod.apps.targets import _request_json
@@ -154,6 +140,7 @@ def test_each_loop_gets_its_own_session_and_closes_it_cleanly(server):
         for _ in range(4):
             asyncio.run(main())
         """,
+        url=server.url,
     )
 
     assert result.returncode == 0, result.stderr
@@ -164,7 +151,6 @@ def test_each_loop_gets_its_own_session_and_closes_it_cleanly(server):
 
 def test_background_loop_session_is_closed_at_exit(server):
     result = _run_script(
-        server,
         """
         import asyncio, os
         from runpod.apps.context import block
@@ -176,6 +162,7 @@ def test_background_loop_session_is_closed_at_exit(server):
         for _ in range(3):
             block(call())
         """,
+        url=server.url,
     )
 
     assert result.returncode == 0, result.stderr
@@ -184,10 +171,9 @@ def test_background_loop_session_is_closed_at_exit(server):
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
-def test_forked_child_forgets_the_parents_sessions(server):
+def test_forked_child_forgets_the_parents_sessions():
     """a child must not close or reuse pooled sockets it shares with the parent."""
     result = _run_script(
-        server,
         """
         import asyncio, os
         from runpod import _loop_session as loop_session

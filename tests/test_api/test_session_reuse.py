@@ -9,7 +9,7 @@ import textwrap
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 import pytest
 
@@ -17,6 +17,7 @@ import runpod
 from runpod.api._session import shared_requests_session
 from runpod.api.graphql import run_graphql_query, run_graphql_query_async
 from runpod.api.rest import run_rest_request, run_rest_request_async
+from tests.counting_server import CountingServer, running_server
 
 CALLS = 5
 THREADS = 30
@@ -25,22 +26,15 @@ SLOW_RESPONSE_SECONDS = 0.05
 LB_COOKIE = "lb=1"
 
 
-class _CountingServer(ThreadingHTTPServer):
-    daemon_threads = True
-    # the default backlog of 5 makes macOS reset concurrent connects
-    request_queue_size = THREADS
+class _ApiServer(CountingServer):
+    # every concurrent connect must fit in the listen backlog
+    request_queue_size = max(THREADS, CountingServer.request_queue_size)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.connections = 0
         self.authorizations = []
         self.cookies = []
         self.response_delay = 0.0
-
-    def get_request(self):
-        request = super().get_request()
-        self.connections += 1
-        return request
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -67,17 +61,10 @@ class _Handler(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def api_server(monkeypatch):
-    server = _CountingServer(("127.0.0.1", 0), _Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    monkeypatch.setenv("RUNPOD_API_BASE_URL", f"http://127.0.0.1:{server.server_port}")
-    monkeypatch.setattr(runpod, "api_key", "key")
-    try:
+    with running_server(_Handler, _ApiServer) as server:
+        monkeypatch.setenv("RUNPOD_API_BASE_URL", server.url)
+        monkeypatch.setattr(runpod, "api_key", "key")
         yield server
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
 
 
 def test_sync_graphql_calls_share_one_connection(api_server):
@@ -186,7 +173,7 @@ def test_async_sessions_close_with_their_loop_without_warnings(api_server):
     result = subprocess.run(
         [sys.executable, "-X", "dev", "-W", "error", "-c", script],
         env={
-            "RUNPOD_API_BASE_URL": f"http://127.0.0.1:{api_server.server_port}",
+            "RUNPOD_API_BASE_URL": api_server.url,
             "RUNPOD_API_KEY": "key",
             "PATH": "",
         },
