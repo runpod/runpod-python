@@ -60,6 +60,22 @@ class TestPodInput:
 
         assert pod["imageName"] == f"runpod/task-gpu:py{local_python_version()}-latest"
 
+    def test_image_follows_non_default_local_python(self, monkeypatch):
+        # the autouse pin returns the default, so a builder that ignored the
+        # local version would still match; override it with another version
+        from runpod.apps import images
+
+        version = next(
+            v
+            for v in images.SUPPORTED_PYTHON_VERSIONS
+            if v != images.DEFAULT_PYTHON_VERSION
+        )
+        monkeypatch.setattr(images, "local_python_version", lambda: version)
+
+        pod = _pod_input(self._spec(cpu=["cpu3c-1-2"]), "tok", "t")
+
+        assert pod["imageName"] == f"runpod/task:py{version}-latest"
+
     def test_any_gpu_selects_all_supported_devices(self):
         from runpod.apps.gpu import GpuType
 
