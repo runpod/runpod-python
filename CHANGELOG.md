@@ -23,6 +23,20 @@
 * Deployment artifacts apply project ignore rules and mandatory secret-file exclusions while preserving vendored dependency assets.
 * Synchronous calls wait across polling timeouts on Python 3.10 and propagate operation timeouts.
 
+## [2.5.1](https://github.com/runpod/runpod-python/compare/v2.5.0...v2.5.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **apps:** drop stale bytecode on rescan under Python 3.15 ([#779](https://github.com/runpod/runpod-python/issues/779)) ([a3d8a91](https://github.com/runpod/runpod-python/commit/a3d8a91cf6e1a6a6f6ee68113856f8d186942d07))
+
+
+### Performance Improvements
+
+* **apps:** share one aiohttp session per event loop ([#776](https://github.com/runpod/runpod-python/issues/776)) ([81383bd](https://github.com/runpod/runpod-python/commit/81383bdafd7860754e171a5754fdb9a8075d1532))
+* **cli:** load command groups and paramiko lazily ([#774](https://github.com/runpod/runpod-python/issues/774)) ([3cc3145](https://github.com/runpod/runpod-python/commit/3cc314556af0e62ca1a2487bd6e0225ee916585e))
+* **serverless:** defer heavy imports until first use ([#772](https://github.com/runpod/runpod-python/issues/772)) ([7a88d4b](https://github.com/runpod/runpod-python/commit/7a88d4b14ce46b329b7fa3c9149030afd91baa56))
+
 ## [2.5.0](https://github.com/runpod/runpod-python/compare/v2.4.1...v2.5.0) (2026-12-11)
 
 
