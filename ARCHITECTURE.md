@@ -536,6 +536,10 @@ FastAPI application wrapping user handler.
 python worker.py --rp_serve_api --rp_api_port 8000 --rp_api_host localhost
 ```
 
+For local development, add `--rp-serve-reload` to restart the server when Python
+files under the worker script's directory change. Reload requires one worker
+and clears in-memory jobs on restart.
+
 **Request Format**:
 ```json
 {

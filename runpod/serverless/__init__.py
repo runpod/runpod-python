@@ -95,6 +95,13 @@ parser.add_argument(
     help="Flag to start the API server.",
 )
 parser.add_argument(
+    "--rp-serve-reload",
+    "--rp_serve_reload",
+    dest="rp_serve_reload",
+    action="store_true",
+    help="Restart the local API server when Python files change.",
+)
+parser.add_argument(
     "--rp_api_port", type=int, default=8000, help="Port to start the FastAPI server on."
 )
 parser.add_argument(
@@ -218,6 +225,17 @@ def start(config: dict[str, Any]):
 
     config["reference_counter_start"] = time.perf_counter()
     config = _set_config_args(config)
+
+    if config["rp_args"].get("rp_serve_reload"):
+        if not config["rp_args"]["rp_serve_api"]:
+            parser.error("--rp-serve-reload requires --rp_serve_api")
+        if config["rp_args"]["rp_api_concurrency"] != 1:
+            parser.error("--rp-serve-reload requires --rp_api_concurrency=1")
+        from .modules.rp_reload import run_reload
+
+        if not os.environ.pop("RUNPOD_LOCAL_RELOAD_CHILD", None):
+            run_reload()
+            return
 
     realtime_port = _get_realtime_port()
     realtime_concurrency = _get_realtime_concurrency()
