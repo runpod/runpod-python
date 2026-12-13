@@ -29,5 +29,6 @@ class TestAPIKey(unittest.TestCase):
         with patch.dict(os.environ):
             os.environ.pop("RUNPOD_API_KEY", None)
             importlib.reload(runpod)
-        self.assertEqual(runpod.api_key, "RUNPOD_API_KEY")
+            # api_key resolves on first read; read it while the env is cleared
+            self.assertEqual(runpod.api_key, "RUNPOD_API_KEY")
         assert mock_file.called

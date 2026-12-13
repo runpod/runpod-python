@@ -141,7 +141,24 @@ def _child_read(mirror, queue):
     queue.put(mirror.get())
 
 
-@pytest.mark.parametrize("method", ["fork", "spawn"])
+# pytest-timeout's thread method keeps a timer thread alive during each test.
+# from 3.15 a multiprocessing fork with any live thread warns, and the suite
+# turns warnings into errors, so the harness thread alone would fail the case.
+_HARNESS_THREAD_FORK_WARNING = (
+    r"ignore:This process \(pid=\d+\) is multi-threaded, use of fork\(\)"
+    r":DeprecationWarning"
+)
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        pytest.param(
+            "fork", marks=pytest.mark.filterwarnings(_HARNESS_THREAD_FORK_WARNING)
+        ),
+        "spawn",
+    ],
+)
 def test_mirror_roundtrip_across_process(method):
     if method not in multiprocessing.get_all_start_methods():
         pytest.skip(f"start method {method} not available on this platform")

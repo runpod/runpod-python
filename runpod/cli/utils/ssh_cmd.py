@@ -10,22 +10,42 @@ import subprocess
 import sys
 import threading
 
-import colorama
-import paramiko
-
 from runpod import SSH_KEY_PATH
+from runpod._lazy import LazyModule
 from runpod.cli import STOP_EVENT
 
 from .rp_info import get_pod_ssh_ip_port
-from .rp_known_hosts import apply_host_key_policy, ssh_host_key_options
 from .rp_runpodignore import get_ignore_list
 from .rp_userspace import find_ssh_key_file
 
-colorama.init(autoreset=True)  # Initialize colorama
+# deferred: paramiko (with cryptography) and colorama are only needed once a
+# connection is opened, not to list or describe the ssh commands
+colorama = LazyModule("colorama")
+paramiko = LazyModule("paramiko")
+# rp_known_hosts subclasses a paramiko class at import time, so defer it too
+rp_known_hosts = LazyModule("runpod.cli.utils.rp_known_hosts")
+
+_colorama_ready = False
 
 
-class SSHKeyNotFoundError(paramiko.SSHException):
-    """No local SSH key could authenticate to the pod."""
+def _init_colorama() -> None:
+    """wrap stdout/stderr for ansi colors once, when first needed.
+
+    colorama.init() replaces sys.stdout/sys.stderr, so it must not run as an
+    import side effect of every `rp` invocation, and must not stack wrappers.
+    """
+    global _colorama_ready  # pylint: disable=global-statement
+    if _colorama_ready:
+        return
+    colorama.init(autoreset=True)
+    _colorama_ready = True
+
+
+class SSHKeyNotFoundError(Exception):
+    """No local SSH key could authenticate to the pod.
+
+    Not a paramiko.SSHException subclass, so defining it does not import paramiko.
+    """
 
 
 class SSHConnection:
@@ -33,6 +53,7 @@ class SSHConnection:
 
     def __init__(self, pod_id):
         self.pod_id = pod_id
+        _init_colorama()
 
         try:
             self.pod_ip, self.pod_port = get_pod_ssh_ip_port(pod_id)
@@ -45,14 +66,14 @@ class SSHConnection:
                 )
 
             self.ssh = paramiko.SSHClient()
-            apply_host_key_policy(self.ssh)
+            rp_known_hosts.apply_host_key_policy(self.ssh)
             self.ssh.connect(
                 self.pod_ip,
                 port=self.pod_port,
                 username="root",
                 key_filename=self.key_file,
             )
-        except paramiko.SSHException as err:
+        except (SSHKeyNotFoundError, paramiko.SSHException) as err:
             print(colorama.Fore.RED + f"[{pod_id}]", err)
             sys.exit(1)
 
@@ -68,7 +89,7 @@ class SSHConnection:
     def _get_ssh_options(self):
         """Get the SSH options for connecting to the pod."""
         return [
-            *ssh_host_key_options(),
+            *rp_known_hosts.ssh_host_key_options(),
             "-o",
             "LogLevel=ERROR",
             "-p",

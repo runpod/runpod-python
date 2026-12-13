@@ -5,11 +5,14 @@ setup:
 	uv sync --group test --group dev
 
 # --- Testing ---
+# pytest-xdist worker count; PYTEST_WORKERS=0 runs the suite in one process.
+PYTEST_WORKERS ?= auto
+
 test:
-	uv run pytest
+	uv run pytest -n $(PYTEST_WORKERS)
 
 test-coverage:
-	uv run pytest --cov=runpod --cov-report=term-missing --cov-report=xml
+	uv run pytest -n $(PYTEST_WORKERS) --cov=runpod --cov-report=term-missing --cov-report=xml
 
 # --- Typecheck ---
 typecheck:

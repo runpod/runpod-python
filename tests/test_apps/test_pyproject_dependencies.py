@@ -637,3 +637,26 @@ def test_gpu_only_image_dependencies_do_not_need_global_index_resolution(
         requirement not in vendor.call_args.args[1] for requirement in requirements
     )
     assert result.excluded == excluded
+
+
+def test_pyproject_read_without_tomli(tmp_path):
+    """Builds read pyproject.toml with the standard library, not the tomli backport."""
+    import subprocess
+    import sys
+
+    write_dependencies(tmp_path, ["pyfiglet==1.0.2"])
+    script = (
+        "import sys; sys.modules['tomli'] = None\n"
+        "from pathlib import Path\n"
+        "from runpod.apps.build import _pyproject_requirements\n"
+        "print(_pyproject_requirements(Path(sys.argv[1])))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        env={"HOME": str(tmp_path), "PATH": ""},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["['pyfiglet==1.0.2']"]

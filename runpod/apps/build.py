@@ -9,13 +9,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from email.parser import HeaderParser
 from pathlib import Path
 
-import tomli
 from packaging.markers import Marker
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import (
@@ -59,7 +59,6 @@ RUNTIME_REQUIREMENTS = (
     "backoff",
     "py-cpuinfo",
     "requests",
-    "tomli",
     "tomlkit",
     "tqdm-loggable",
 )
@@ -164,7 +163,7 @@ def _pyproject_requirements(
         return []
     try:
         with config.open("rb") as file:
-            document = tomli.load(file)
+            document = tomllib.load(file)
     except (OSError, ValueError) as exc:
         raise BuildError(f"cannot read {config}: {exc}") from exc
 

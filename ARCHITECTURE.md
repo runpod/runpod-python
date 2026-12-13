@@ -1,8 +1,8 @@
 # Runpod Serverless Module Architecture
 
-**Last Updated**: 2026-06-18
+**Last Updated**: 2026-12-11
 **Module**: `runpod/serverless/`
-**Python Support**: 3.11-3.14
+**Python Support**: 3.11-3.15
 
 ---
 
@@ -1467,4 +1467,4 @@ stateDiagram-v2
 ---
 
 **Document Version**: 1.0
-**Last Updated**: 2026-06-18
+**Last Updated**: 2026-12-11

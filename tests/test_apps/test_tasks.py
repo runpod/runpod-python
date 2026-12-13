@@ -60,6 +60,22 @@ class TestPodInput:
 
         assert pod["imageName"] == f"runpod/task-gpu:py{local_python_version()}-latest"
 
+    def test_image_follows_non_default_local_python(self, monkeypatch):
+        # the autouse pin returns the default, so a builder that ignored the
+        # local version would still match; override it with another version
+        from runpod.apps import images
+
+        version = next(
+            v
+            for v in images.SUPPORTED_PYTHON_VERSIONS
+            if v != images.DEFAULT_PYTHON_VERSION
+        )
+        monkeypatch.setattr(images, "local_python_version", lambda: version)
+
+        pod = _pod_input(self._spec(cpu=["cpu3c-1-2"]), "tok", "t")
+
+        assert pod["imageName"] == f"runpod/task:py{version}-latest"
+
     def test_any_gpu_selects_all_supported_devices(self):
         from runpod.apps.gpu import GpuType
 
@@ -509,9 +525,8 @@ class TestTaskTimeoutTransport:
             return_value={"timeout": 60} if acknowledged else {"status": "RUNNING"}
         )
         session = MagicMock()
-        session.__aenter__.return_value = session
         session.post.return_value.__aenter__.return_value = response
-        with patch("runpod.apps.tasks.aiohttp.ClientSession", return_value=session):
+        with patch("runpod.apps.tasks.get_session", AsyncMock(return_value=session)):
             argument = {"timeout": 60} if method == "submit" else 60
             if acknowledged:
                 await getattr(execution, method)(argument)
@@ -528,7 +543,7 @@ class TestTaskTimeoutTransport:
         execution = TaskExecution(
             ResourceSpec(kind=ResourceKind.TASK, name="t"), api=MagicMock()
         )
-        with patch("runpod.apps.tasks.aiohttp.ClientSession") as session:
+        with patch("runpod.apps.tasks.get_session", new_callable=AsyncMock) as session:
             with pytest.raises(ValueError, match="finite non-negative"):
                 await execution.set_timeout(timeout)
         session.assert_not_called()

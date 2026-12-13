@@ -23,6 +23,35 @@
 * Deployment artifacts apply project ignore rules and mandatory secret-file exclusions while preserving vendored dependency assets.
 * Synchronous calls wait across polling timeouts on Python 3.10 and propagate operation timeouts.
 
+## [2.5.0](https://github.com/runpod/runpod-python/compare/v2.4.1...v2.5.0) (2026-12-11)
+
+
+### Features
+
+* **cli:** manage templates and inspect accounts and datacenters ([#802](https://github.com/runpod/runpod-python/issues/802)) ([602b931](https://github.com/runpod/runpod-python/commit/602b9311da470133688fc52aeec45521591f9966))
+* **cli:** upload, download, list and delete files on global volumes ([#814](https://github.com/runpod/runpod-python/issues/814)) ([13476a9](https://github.com/runpod/runpod-python/commit/13476a9f83142bb9ea2a2657bf1af5432d9a5148))
+* drop Python 3.10, require 3.11 or newer ([#769](https://github.com/runpod/runpod-python/issues/769)) ([5a1dfad](https://github.com/runpod/runpod-python/commit/5a1dfada46851dc9c07cfff109daa9cfbc85fce1))
+
+
+### Bug Fixes
+
+* **apps:** accept endpoint volume mounts from Windows ([#793](https://github.com/runpod/runpod-python/issues/793)) ([a9d0d46](https://github.com/runpod/runpod-python/commit/a9d0d4628f8ba7e2af2dccec4d8c1616a1ea646b))
+* **apps:** give each dev session its own template names ([#683](https://github.com/runpod/runpod-python/issues/683)) ([98c90bd](https://github.com/runpod/runpod-python/commit/98c90bd626c4b372875e205ffdea022ce3970977))
+* **apps:** install dependencies declared in pyproject.toml ([#794](https://github.com/runpod/runpod-python/issues/794)) ([c03a818](https://github.com/runpod/runpod-python/commit/c03a81889fbcda511301a50e36ad49760e7048c3))
+* **apps:** let task jobs wait and cancel synchronously ([#795](https://github.com/runpod/runpod-python/issues/795)) ([0418a62](https://github.com/runpod/runpod-python/commit/0418a62c27c1ca5b96b97b0e4e0cbb55014d7c1b))
+* **apps:** roll back endpoint changes when deployment fails ([#724](https://github.com/runpod/runpod-python/issues/724)) ([1093488](https://github.com/runpod/runpod-python/commit/1093488b6531a31f68bbea1b805b66c59b07bb75))
+* **apps:** stop exposing unsupported schedule decorators ([#796](https://github.com/runpod/runpod-python/issues/796)) ([991c86b](https://github.com/runpod/runpod-python/commit/991c86b2c83003a400ee50560de5e500367293f2))
+* **cli:** suggest rp login when dev credentials are missing ([#797](https://github.com/runpod/runpod-python/issues/797)) ([0311c1f](https://github.com/runpod/runpod-python/commit/0311c1fbeeb7b2c3244aac6091a27b7fe63463be))
+* keep opentelemetry-api below 1.46 for fastapi ([#806](https://github.com/runpod/runpod-python/issues/806)) ([c0b3c6a](https://github.com/runpod/runpod-python/commit/c0b3c6ae92225ed3e5ca3f9260e110811e5b9103))
+* **serverless:** run jobs that arrive without an input ([#801](https://github.com/runpod/runpod-python/issues/801)) ([7033cf3](https://github.com/runpod/runpod-python/commit/7033cf3d6725ef02825527ca6509a8e540749e45))
+* **serverless:** stop the heartbeat process when its worker dies ([#807](https://github.com/runpod/runpod-python/issues/807)) ([cb8dde2](https://github.com/runpod/runpod-python/commit/cb8dde216ae590df03b77f9418bd1f1abced3923))
+
+
+### Performance Improvements
+
+* **api:** reuse one connection for management API calls ([#775](https://github.com/runpod/runpod-python/issues/775)) ([2f024fc](https://github.com/runpod/runpod-python/commit/2f024fcba0a7a4fc8634be4e943c18358d30a71f))
+* **apps:** import aiohttp and yarl on first request ([#773](https://github.com/runpod/runpod-python/issues/773)) ([4f51af5](https://github.com/runpod/runpod-python/commit/4f51af54c593f94240e229b8f934a1eb39bf9b85))
+
 ## [2.4.1](https://github.com/runpod/runpod-python/compare/v2.4.0...v2.4.1) (2026-12-01)
 
 

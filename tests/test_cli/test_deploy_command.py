@@ -10,6 +10,9 @@ from runpod.apps.deploy import DeployResult
 from runpod.apps.utils.names import dev_endpoint_name
 from runpod.rp_cli.main import cli
 
+# seconds between the two stop signals, so the first is handled on its own
+SECOND_SIGNAL_DELAY = 0.2
+
 
 @pytest.fixture(autouse=True)
 def clean_entrypoints():
@@ -426,12 +429,18 @@ class TestDev:
         import os
         import signal
         import threading
+        import time
 
         release = threading.Event()
 
         def entrypoint(events):
             os.kill(os.getpid(), signal.SIGTERM)
-            threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGTERM)).start()
+            # Send the second signal from this thread rather than a timer: the
+            # session waits for this entrypoint, so its handlers are still
+            # installed. A timer could fire after the loop closed and reset
+            # SIGTERM to the default action, killing the test process.
+            time.sleep(SECOND_SIGNAL_DELAY)
+            os.kill(os.getpid(), signal.SIGTERM)
             # a long remote call that outlives the stop request
             release.wait(5)
             events.append("finished")

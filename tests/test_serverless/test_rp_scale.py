@@ -542,12 +542,14 @@ def test_idle_dispatcher_exits_promptly_on_os_signal(job_scaler: PatchScaler):
         signalled_at.append(time.monotonic())
         scaler.handle_shutdown(signum, frame)
 
+    # Deliver the signal once the loop is blocked in the selector.
+    signal_timer = threading.Timer(
+        SIGNAL_DELAY, os.kill, (os.getpid(), signal.SIGUSR1)
+    )
+
     async def run_until_signalled():
         run_task = asyncio.create_task(scaler.run_jobs(None))
-        # Deliver the signal once the loop is blocked in the selector.
-        threading.Timer(
-            SIGNAL_DELAY, os.kill, (os.getpid(), signal.SIGUSR1)
-        ).start()
+        signal_timer.start()
         await asyncio.wait_for(run_task, timeout=SIGNAL_WAKE_TIMEOUT)
         return time.monotonic()
 
@@ -555,6 +557,11 @@ def test_idle_dispatcher_exits_promptly_on_os_signal(job_scaler: PatchScaler):
     try:
         finished_at = asyncio.run(run_until_signalled())
     finally:
+        # Stop the timer before restoring the handler: a late SIGUSR1 under
+        # the default action would kill the test process.
+        signal_timer.cancel()
+        if signal_timer.ident is not None:  # join() raises on an unstarted thread
+            signal_timer.join()
         signal.signal(signal.SIGUSR1, previous)
 
     assert finished_at - signalled_at[0] < DISPATCH_DEADLINE

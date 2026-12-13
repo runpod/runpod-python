@@ -4,11 +4,13 @@ Runpod | CLI | Utils | Userspace
 
 import os
 
-import paramiko
-
 from runpod import SSH_KEY_PATH
+from runpod._lazy import LazyModule
 
-from .rp_known_hosts import apply_host_key_policy
+# deferred: paramiko pulls in cryptography and costs ~70 ms of import time
+paramiko = LazyModule("paramiko")
+# rp_known_hosts subclasses a paramiko class at import time, so defer it too
+rp_known_hosts = LazyModule("runpod.cli.utils.rp_known_hosts")
 
 
 def find_ssh_key_file(pod_ip, pod_port):
@@ -20,7 +22,7 @@ def find_ssh_key_file(pod_ip, pod_port):
     - Returns the path to the key file
     """
     ssh = paramiko.SSHClient()
-    apply_host_key_policy(ssh)
+    rp_known_hosts.apply_host_key_policy(ssh)
 
     try:
         key_files = os.listdir(SSH_KEY_PATH)

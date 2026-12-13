@@ -1,6 +1,7 @@
 """execution and loop ownership for local entrypoints."""
 
 import asyncio
+import gc
 import subprocess
 import sys
 import textwrap
@@ -26,6 +27,9 @@ def test_sync_entrypoint_returning_awaitable():
 def test_async_entrypoint_closes_its_loop_and_pending_tasks(fails):
     loops = []
     cleaned = []
+    # asyncio holds tasks weakly; keep a reference so the garbage collector
+    # cannot destroy a pending task before the loop cancels it.
+    tasks = []
 
     async def pending(started):
         try:
@@ -38,8 +42,10 @@ def test_async_entrypoint_closes_its_loop_and_pending_tasks(fails):
     async def main():
         loops.append(asyncio.get_running_loop())
         started = asyncio.Event()
-        asyncio.create_task(pending(started))
+        tasks.append(asyncio.create_task(pending(started)))
         await started.wait()
+        # Collecting here must not change the outcome.
+        gc.collect()
         if fails:
             raise ValueError("entrypoint failed")
         return "done"
@@ -59,7 +65,8 @@ def test_async_entrypoint_closes_its_loop_and_pending_tasks(fails):
 @pytest.mark.parametrize("via_cli", [False, True])
 def test_async_entrypoint_allows_sync_sdk_calls(via_cli, tmp_path):
     module = tmp_path / "main.py"
-    module.write_text(textwrap.dedent('''\
+    module.write_text(
+        textwrap.dedent("""\
         import asyncio
         import runpod
         from runpod.apps.context import block
@@ -84,8 +91,9 @@ def test_async_entrypoint_allows_sync_sdk_calls(via_cli, tmp_path):
             assert asyncio.get_running_loop() is loop
             print("entrypoint completed")
             return "done"
-        '''))
-    script = '''
+        """)
+    )
+    script = """
 import importlib.util
 import sys
 from unittest.mock import AsyncMock, patch
@@ -116,7 +124,7 @@ with (
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         assert run_entrypoint(module.main) == "done"
-'''
+"""
     result = subprocess.run(
         [sys.executable, "-c", f"VIA_CLI = {via_cli!r}\n" + script, str(module)],
         capture_output=True,

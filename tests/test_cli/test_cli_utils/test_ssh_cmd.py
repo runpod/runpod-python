@@ -100,6 +100,17 @@ class TestSSHConnection(unittest.TestCase):
         self.ssh_connection.rsync("local_path", "remote_path", quiet=True)
         mock_subprocess.assert_called_once()
 
+    def test_colorama_initialized_once_across_connections(self):
+        """colorama.init wraps stdout/stderr, so repeat calls would stack wrappers."""
+        with (
+            patch("runpod.cli.utils.ssh_cmd._colorama_ready", False),
+            patch("runpod.cli.utils.ssh_cmd.colorama") as mock_colorama,
+        ):
+            SSHConnection("pod_id_mock")
+            SSHConnection("pod_id_mock")
+
+        mock_colorama.init.assert_called_once_with(autoreset=True)
+
     # Test that the signal handler closes the connection.
     @patch("runpod.cli.utils.ssh_cmd.SSHConnection.close")
     def test_signal_handler(self, mock_close):

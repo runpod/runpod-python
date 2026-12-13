@@ -59,8 +59,16 @@ class TestImageForSpec:
 
 
 class TestLocalPythonVersion:
-    def test_returns_supported_version(self):
-        assert local_python_version() in SUPPORTED_PYTHON_VERSIONS
+    @pytest.mark.parametrize("version", SUPPORTED_PYTHON_VERSIONS)
+    def test_returns_supported_version(self, monkeypatch, version):
+        major, minor = (int(part) for part in version.split("."))
+
+        class FakeVersion:
+            pass
+
+        FakeVersion.major, FakeVersion.minor = major, minor
+        monkeypatch.setattr(sys, "version_info", FakeVersion)
+        assert local_python_version() == version
 
     def test_unsupported_local_python_fails_loudly(self, monkeypatch):
         # cloudpickle payloads are version-bound; a silent fallback

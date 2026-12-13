@@ -92,11 +92,20 @@ def _project_modules(root: Path) -> dict[str, ModuleType]:
     return modules
 
 
+def _bytecode_path(module: ModuleType) -> str | None:
+    """the module's cached bytecode file, if it has one.
+
+    read from the spec: python 3.15 no longer sets module.__cached__.
+    """
+    spec = getattr(module, "__spec__", None)
+    return getattr(spec, "cached", None)
+
+
 def _remove_modules(modules: dict[str, ModuleType]) -> None:
     for name, module in modules.items():
         if sys.modules.get(name) is not module:
             continue
-        if cached := getattr(module, "__cached__", None):
+        if cached := _bytecode_path(module):
             Path(cached).unlink(missing_ok=True)
         sys.modules.pop(name, None)
         parent_name, _, child_name = name.rpartition(".")
