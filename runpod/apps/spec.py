@@ -144,8 +144,7 @@ def normalize_scaler_type(scaler_type: str | None) -> str | None:
     normalized = str(scaler_type).strip().upper()
     if normalized not in SCALER_TYPES:
         raise InvalidResourceError(
-            f"scaler_type must be one of {sorted(SCALER_TYPES)}, "
-            f"got {scaler_type!r}"
+            f"scaler_type must be one of {sorted(SCALER_TYPES)}, got {scaler_type!r}"
         )
     return normalized
 
@@ -435,8 +434,9 @@ class ResourceSpec:
             ]
         if self.asgi_factory:
             data["asgiFactory"] = self.asgi_factory
+        # docker_args is left out: every endpoint in the environment receives
+        # this manifest, so a credential in one image's start command would
+        # reach its siblings. the owning endpoint gets it through its template.
         if self.image_only:
             data["imageOnly"] = True
-        if self.docker_args:
-            data["dockerArgs"] = self.docker_args
         return data

@@ -27,7 +27,12 @@ from runpod.apps.dev import DevSession, _endpoint_input
 from runpod.apps.discovery_state import DISCOVERY_ENV, DiscoveryInvocationError
 from runpod.apps.errors import InvalidResourceError
 from runpod.apps.spec import ResourceKind, ResourceSpec
-from runpod.apps.targets import EMPTY_INPUT_PLACEHOLDER, LiveTarget, SentinelTarget
+from runpod.apps.targets import (
+    EMPTY_INPUT_PLACEHOLDER,
+    LiveTarget,
+    SentinelTarget,
+    empty_input,
+)
 from runpod.apps.utils.names import dev_endpoint_name
 
 IMAGE = "runpod/mock-worker:latest"
@@ -262,7 +267,6 @@ class TestDeployPayload:
 
         (entry,) = manifest["resources"]
         assert entry["imageOnly"] is True
-        assert entry["dockerArgs"] == START_COMMAND
         assert "module" not in entry
 
 
@@ -441,17 +445,23 @@ class TestInvocation:
         assert chunks == [{"job": "job-1"}]
         assert target.payloads == [{"input": {}}]
 
-    async def test_empty_input_is_a_fresh_dict_per_call(self, monkeypatch):
-        app = App("e2e")
-        worker = Queue(app=app, name="mock", image=IMAGE)
-        target = FakeTarget()
-        monkeypatch.setattr(app, "_resolve", AsyncMock(return_value=target))
+    def test_empty_input_is_a_fresh_dict_per_call(self):
+        first = empty_input()
+        first["mutated"] = True
 
-        await worker.remote.aio()
-        target.payloads[0]["input"]["mutated"] = True
-        await worker.remote.aio()
+        assert empty_input() == dict(EMPTY_INPUT_PLACEHOLDER)
 
-        assert target.payloads[1] == {"input": {}}
+    async def test_plain_stub_placeholder_is_a_fresh_dict_per_call(self):
+        stub = Queue(app="other-app", name="q")
+
+        with patch.object(SentinelTarget, "invoke", new_callable=AsyncMock) as invoke:
+            await stub.remote.aio()
+            invoke.await_args_list[0].args[0]["input"]["mutated"] = True
+            await stub.remote.aio()
+
+        assert invoke.await_args_list[1].args[0] == {
+            "input": dict(EMPTY_INPUT_PLACEHOLDER)
+        }
 
     async def test_plain_stub_without_arguments_keeps_the_placeholder(self):
         stub = Queue(app="other-app", name="q")
@@ -599,6 +609,8 @@ class TestBuild:
 
 MANIFEST_MEMBER = "runpod_manifest.json"
 CREDENTIALED_REQUIREMENT = "private-pkg @ https://user:token@pypi.example.com/p.whl\n"
+CREDENTIAL = "sk-live-not-a-real-key"
+CREDENTIALED_ARGS = f"python /handler.py --api-key {CREDENTIAL}"
 
 
 def _write_private_project(root: Path) -> None:
@@ -646,6 +658,22 @@ class TestArtifactContents:
         artifact = build_artifact(app, tmp_path, output=tmp_path / "out.tar.gz")
 
         assert _artifact_members(artifact) == [MANIFEST_MEMBER]
+
+    def test_shared_artifact_omits_each_image_start_command(self, tmp_path):
+        # every endpoint in the environment receives the same artifact, so a
+        # credential in one queue's args must not reach a sibling image
+        app = App("e2e")
+        owner = Queue(app=app, name="owner", image=IMAGE, args=CREDENTIALED_ARGS)
+        Queue(app=app, name="sibling", image="third/party:1")
+
+        artifact = build_artifact(app, tmp_path, output=tmp_path / "out.tar.gz")
+
+        with tarfile.open(artifact) as tar:
+            manifest_text = tar.extractfile(MANIFEST_MEMBER).read().decode()
+        assert CREDENTIAL not in manifest_text
+        assert "dockerArgs" not in manifest_text
+        payload = _deployed_endpoint_input(app, owner.spec, "env-1", "b-1", "3.12")
+        assert payload["template"]["dockerArgs"] == CREDENTIALED_ARGS
 
     async def test_image_only_app_deploy_uploads_only_the_manifest(self, tmp_path):
         _write_private_project(tmp_path)
