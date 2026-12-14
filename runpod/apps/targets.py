@@ -189,7 +189,9 @@ class InvocationTarget(ABC):
         return unwrap_job_output(data)
 
     @abstractmethod
-    async def invoke(self, payload: dict[str, Any], *, timeout: float) -> Any:
+    async def invoke(
+        self, payload: dict[str, Any], *, timeout: float = DEFAULT_TIMEOUT_SECONDS
+    ) -> Any:
         """submit and wait for the result."""
 
     @abstractmethod
@@ -210,7 +212,9 @@ class InvocationTarget(ABC):
         """retry a failed or timed-out job."""
         raise NotImplementedError(f"{type(self).__name__} does not support job retries")
 
-    def stream_job(self, job_id: str, *, timeout: float) -> AsyncIterator[Any]:
+    def stream_job(
+        self, job_id: str, *, timeout: float = DEFAULT_TIMEOUT_SECONDS
+    ) -> AsyncIterator[Any]:
         """yield partial outputs of a generator job as they arrive."""
         raise NotImplementedError(
             f"{type(self).__name__} does not support job streaming"

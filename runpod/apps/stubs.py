@@ -230,7 +230,7 @@ class Queue(_StubBase):
         clone._bind_invokers()
         return clone
 
-    async def _resolve_target(self):
+    async def _resolve_target(self) -> InvocationTarget:
         if self._app is None:
             return self._target()
         if in_discovery():

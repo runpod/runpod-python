@@ -88,6 +88,14 @@ class TestRegistration:
 
         assert worker.spec.docker_args == START_COMMAND
 
+    def test_rejects_a_non_string_start_command(self):
+        app = App("e2e")
+
+        with pytest.raises(InvalidResourceError, match="args must be a string"):
+            Queue(app=app, name="mock", image=IMAGE, args=42)
+
+        assert "mock" not in app.resources
+
     def test_passes_scaling_settings_through(self):
         app = App("e2e")
 
