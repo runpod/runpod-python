@@ -55,6 +55,7 @@ class FakeTarget:
 
     def __init__(self, output=None):
         self.payloads = []
+        self.status_requests = []
         self.output = output if output is not None else {"ok": True}
 
     async def invoke(self, payload, *, timeout=None):
@@ -67,6 +68,10 @@ class FakeTarget:
 
     async def stream_job(self, job_id):
         yield {"job": job_id}
+
+    async def job_status(self, job_id):
+        self.status_requests.append(job_id)
+        return {"id": job_id, "status": "COMPLETED"}
 
 
 class TestRegistration:
@@ -497,6 +502,20 @@ class TestInvocation:
         await worker.remote.aio(prompt="hi")
 
         resolve.assert_awaited_once_with(worker.spec)
+
+    async def test_job_resolves_through_the_app(self, monkeypatch):
+        app = App("e2e")
+        worker = Queue(app=app, name="mock", image=IMAGE)
+        target = FakeTarget()
+        resolve = AsyncMock(return_value=target)
+        monkeypatch.setattr(app, "_resolve", resolve)
+
+        job = await worker.job.aio("job-1")
+        status = await job.status.aio()
+
+        resolve.assert_awaited_once_with(worker.spec)
+        assert status == "COMPLETED"
+        assert target.status_requests == ["job-1"]
 
     async def test_refuses_calls_during_a_discovery_scan(self, monkeypatch):
         app = App("e2e")
