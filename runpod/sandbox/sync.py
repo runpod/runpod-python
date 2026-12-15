@@ -4,6 +4,7 @@ import asyncio
 import threading
 from concurrent.futures import Future
 from datetime import datetime
+from os import PathLike
 from typing import (
     Any,
     Callable,
@@ -370,6 +371,7 @@ class Sandbox:
         cls,
         sandbox_id: str,
         *,
+        sandbox_token: str | None = None,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
         request_timeout: float = 30,
@@ -383,6 +385,7 @@ class Sandbox:
             nonlocal sandbox
             sandbox = await AsyncioSandbox.get(
                 sandbox_id,
+                sandbox_token=sandbox_token,
                 api_key=api_key,
                 base_url=base_url,
                 request_timeout=request_timeout,
@@ -440,6 +443,10 @@ class Sandbox:
         return self._sandbox.id
 
     @property
+    def sandbox_token(self) -> str | None:
+        return self._sandbox.sandbox_token
+
+    @property
     def state(self) -> SandboxState:
         return self._sandbox.state
 
@@ -473,6 +480,34 @@ class Sandbox:
         """add to the current total lifetime; not atomic across separate clients."""
         return self._runner.run(self._sandbox.extend(seconds=seconds))
 
+    def upload_file(
+        self,
+        local_path: str | PathLike[str],
+        remote_path: str,
+        *,
+        startup_timeout: float | None = None,
+    ) -> None:
+        """Stream a local file into the sandbox, creating parent directories."""
+        self._runner.run(
+            self._sandbox.upload_file(
+                local_path, remote_path, startup_timeout=startup_timeout
+            )
+        )
+
+    def download_file(
+        self,
+        remote_path: str,
+        local_path: str | PathLike[str],
+        *,
+        startup_timeout: float | None = None,
+    ) -> None:
+        """Stream a sandbox file to disk and publish it after verification."""
+        self._runner.run(
+            self._sandbox.download_file(
+                remote_path, local_path, startup_timeout=startup_timeout
+            )
+        )
+
     def exec(
         self,
         command: Sequence[str],
@@ -481,8 +516,11 @@ class Sandbox:
         startup_timeout: Optional[float] = None,
         timeout_seconds: Optional[int] = None,
         background: bool = False,
+        work_dir: str | None = None,
+        env: Mapping[str, str] | None = None,
+        stdin: str | None = None,
     ) -> ExecResult:
-        """Execute argv, waiting only for explicit startup rejections."""
+        """Run argv directly with a sandbox token, or use REST for detached or tokenless calls."""
         return self._runner.run(
             self._sandbox.exec(
                 command,
@@ -490,6 +528,9 @@ class Sandbox:
                 startup_timeout=startup_timeout,
                 timeout_seconds=timeout_seconds,
                 background=background,
+                work_dir=work_dir,
+                env=env,
+                stdin=stdin,
             )
         )
 
@@ -567,9 +608,7 @@ class Sandbox:
 
     def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
         try:
-            self._runner.stop(
-                lambda: self._sandbox.__aexit__(exc_type, exc, traceback)
-            )
+            self._runner.stop(lambda: self._sandbox.__aexit__(exc_type, exc, traceback))
             return False
         finally:
             with self._context_lock:

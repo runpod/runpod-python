@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import hashlib
 import json
 import math
+import os
 import re
 from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -15,6 +20,7 @@ import aiohttp
 from yarl import URL
 
 from runpod import error
+from runpod.api._rate_limit import _retry_after
 from runpod.api.rest import (
     _build_url,
     _open_rest_response_async,
@@ -73,9 +79,7 @@ async def _raise_response_error(
     if not isinstance(payload, dict):
         payload = {}
     sandbox_id = (
-        payload.get("sandboxId")
-        if method == "POST" and path == _SANDBOX_PATH
-        else None
+        payload.get("sandboxId") if method == "POST" and path == _SANDBOX_PATH else None
     )
     if not isinstance(sandbox_id, str) or not sandbox_id:
         sandbox_id = None
@@ -274,6 +278,151 @@ class AsyncSandboxLogStream:
         # Per SSE, EOF does not dispatch an event lacking its blank-line boundary.
 
 
+class SandboxFileAPI:
+    """Authenticated operations on one sandbox's file server."""
+
+    def __init__(self, session: aiohttp.ClientSession, url: str, token: str):
+        base = URL(url)
+        if (
+            not base.host
+            or base.user is not None
+            or base.query_string
+            or base.fragment
+            or base.path != "/"
+            or not (
+                base.scheme == "https"
+                or (base.scheme == "http" and base.host in ("127.0.0.1", "::1"))
+            )
+        ):
+            raise ValueError("Expected an HTTPS sandbox file API origin")
+        self._session = session
+        self._base = base
+        self._token = token
+
+    async def ready(self) -> bool:
+        try:
+            response = await self._session.get(
+                self._base / "health", allow_redirects=False
+            )
+        except (aiohttp.ServerDisconnectedError, aiohttp.ClientConnectionResetError):
+            return False
+        async with response:
+            if response.status in (404, 502, 503, 504):
+                return False
+            await _raise_response_error(response, "GET", "/health")
+            health = await response.json()
+            return (
+                isinstance(health, dict)
+                and health.get("service") == "runpod-fileserver"
+                and health.get("status") == "ok"
+            )
+
+    @asynccontextmanager
+    async def _request(
+        self, method: str, path: str, **kwargs: Any
+    ) -> AsyncIterator[aiohttp.ClientResponse]:
+        headers = {
+            "Authorization": f"Bearer {self._token}",
+            "Accept-Encoding": "identity",
+        }
+        if method == "PUT":
+            headers["Content-Type"] = "application/octet-stream"
+        async with self._session.request(
+            method,
+            self._base.with_path(path),
+            headers=headers,
+            allow_redirects=False,
+            **kwargs,
+        ) as response:
+            if response.status == 401:
+                raise error.AuthenticationError("Sandbox token was rejected")
+            await _raise_response_error(
+                response,
+                method,
+                path,
+                _retry_after(response.headers.get("Retry-After")),
+            )
+            if response.status != 200:
+                raise error.QueryError(
+                    "Unexpected sandbox response", f"{method} {path}", response.status
+                )
+            yield response
+
+    async def exec(
+        self,
+        command: Sequence[str],
+        *,
+        timeout_seconds: int | None,
+        work_dir: str | None,
+        env: Mapping[str, str] | None,
+        stdin: str | None,
+    ) -> dict[str, Any]:
+        body = {
+            "command": list(command),
+            "timeout_seconds": timeout_seconds,
+            "work_dir": work_dir,
+            "env": dict(env) if env is not None else None,
+            "stdin": stdin,
+        }
+        async with self._request(
+            "POST",
+            "/exec",
+            json={k: v for k, v in body.items() if v is not None},
+            timeout=aiohttp.ClientTimeout(
+                total=(timeout_seconds or 20) + (self._session.timeout.total or 0)
+            ),
+        ) as response:
+            try:
+                return await response.json(content_type=None)
+            except ValueError as cause:
+                raise error.QueryError(
+                    "Invalid sandbox execution response", "POST /exec"
+                ) from cause
+
+    async def upload_file(
+        self, local_path: str | os.PathLike[str], remote_path: str
+    ) -> None:
+        with await asyncio.to_thread(open, local_path, "rb") as source:
+            size = os.fstat(source.fileno()).st_size
+            async with self._request(
+                "PUT", "/files", params={"path": remote_path}, data=source
+            ) as response:
+                receipt = await response.json()
+                if not isinstance(receipt, dict) or receipt.get("size") != size:
+                    raise error.QueryError("Incomplete sandbox upload", "PUT /files")
+
+    async def download_file(
+        self, remote_path: str, local_path: str | os.PathLike[str]
+    ) -> None:
+        target = Path(local_path)
+        async with self._request(
+            "GET", "/files", params={"path": remote_path}
+        ) as response:
+            expected = response.headers.get("X-Content-SHA256")
+            digest = hashlib.sha256()
+            staged = None
+            try:
+                with NamedTemporaryFile(dir=target.parent, delete=False) as temp:
+                    staged = Path(temp.name)
+                    async for chunk in response.content.iter_chunked(256 * 1024):
+                        if expected:
+                            digest.update(chunk)
+                        await asyncio.to_thread(temp.write, chunk)
+                    if response.content_length != temp.tell():
+                        raise error.QueryError(
+                            "Incomplete sandbox download", "GET /files"
+                        )
+                    if expected and expected.lower() != digest.hexdigest():
+                        raise error.QueryError(
+                            "Sandbox download checksum mismatch", "GET /files"
+                        )
+                staged.replace(target)
+            except BaseException:
+                if staged is not None:
+                    staged.unlink(missing_ok=True)
+                raise
+
+
 class AsyncSandboxAPI:
     """Lazy, owned aiohttp transport. Each operation makes one HTTP request.
 
@@ -316,6 +465,9 @@ class AsyncSandboxAPI:
             if hasattr(self._session, "_retry_connection"):
                 self._session._retry_connection = False
         return self._session
+
+    def file_api(self, url: str, token: str) -> SandboxFileAPI:
+        return SandboxFileAPI(self._get_session(), url, token)
 
     async def _open_response(
         self,

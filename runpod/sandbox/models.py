@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, Mapping, Optional
 
-from runpod.error import RunPodError
+from runpod.error import QueryError, RunPodError
 
 SandboxState = Literal["CREATING", "RUNNING", "TERMINATED", "FAILED"]
 LogSource = Literal["container", "system"]
@@ -127,6 +127,40 @@ class ExecResult:
     exit_code: Optional[int] = None
     duration_ms: Optional[int] = None
     truncated: Optional[bool] = None
+    timed_out: bool | None = None
+
+    @classmethod
+    def from_file_api(cls, data: Mapping[str, Any]) -> "ExecResult":
+        if not (
+            isinstance(data, dict)
+            and isinstance(data.get("stdout"), str)
+            and isinstance(data.get("stderr"), str)
+            and isinstance(data.get("timed_out"), bool)
+            and isinstance(data.get("truncated"), bool)
+            and type(data.get("duration_ms")) is int
+            and "exit_code" in data
+            and (
+                data["exit_code"] is None
+                if data["timed_out"]
+                else type(data["exit_code"]) is int
+            )
+        ):
+            raise QueryError("Invalid sandbox execution result", "POST /exec")
+        error = None
+        if data["timed_out"]:
+            error = "Sandbox command timed out"
+        elif data["exit_code"] != 0:
+            error = f"Sandbox command exited with status {data['exit_code']}"
+        return cls(
+            output=data["stdout"] + data["stderr"],
+            error=error,
+            stdout=data["stdout"],
+            stderr=data["stderr"],
+            exit_code=data["exit_code"],
+            timed_out=data["timed_out"],
+            truncated=data["truncated"],
+            duration_ms=data["duration_ms"],
+        )
 
 
 @dataclass(frozen=True)
