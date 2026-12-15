@@ -370,6 +370,24 @@ class TestRunJob(IsolatedAsyncioTestCase):
 
         assert job_result == {"error": "test"}
 
+    async def test_reused_handler_result_keeps_control_fields(self):
+        """Reading error and refresh_worker must not consume the handler's result."""
+        result = {"error": "model unavailable", "refresh_worker": True, "attempt": 1}
+        handler = Mock(return_value=result)
+        expected = {
+            "error": "model unavailable",
+            "stopPod": True,
+            "output": {"attempt": 1},
+        }
+
+        assert await rp_job.run_job(handler, self.sample_job) == expected
+        assert await rp_job.run_job(handler, self.sample_job) == expected
+        assert result == {
+            "error": "model unavailable",
+            "refresh_worker": True,
+            "attempt": 1,
+        }
+
     async def test_job_with_raised_exception(self):
         """
         Tests the run_job function with a raised exception

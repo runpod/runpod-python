@@ -303,6 +303,9 @@ async def run_job(handler: Callable, job: dict[str, Any]) -> dict[str, Any]:
             log.debug(f"Handler output: {job_output}", job["id"])
 
             if isinstance(job_output, dict):
+                # A handler can return the same dictionary on later calls.
+                if "error" in job_output or "refresh_worker" in job_output:
+                    job_output = job_output.copy()
                 error_msg = job_output.pop("error", None)
                 refresh_worker = job_output.pop("refresh_worker", None)
                 run_result["output"] = job_output
