@@ -3,6 +3,9 @@
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+import requests
+from urllib3.connectionpool import HTTPConnectionPool
+from urllib3.exceptions import ReadTimeoutError
 
 import runpod
 from runpod.endpoint.asyncio.asyncio_runner import Job as AsyncJob
@@ -250,6 +253,38 @@ def test_output_bounds_each_status_request_by_the_remaining_budget():
     request_timeouts = [call.kwargs["timeout"] for call in client.get.call_args_list]
     assert request_timeouts[0] <= 3
     assert all(timeout <= 3 for timeout in request_timeouts)
+
+
+def test_output_does_not_retry_a_read_that_exhausted_the_deadline(endpoint):
+    clock = FakeClock()
+    client = endpoint.rp_client
+    client.endpoint_url_base = "http://localhost"
+    client.rp_session.trust_env = False
+    job = Job("ENDPOINT_ID", "job-1", client)
+
+    def slow_read(*args, **kwargs):
+        clock.sleep(4)
+        raise ReadTimeoutError(None, "/status/job-1", "read timed out")
+
+    # Exercise the real requests adapter and urllib3 retry loop without a socket.
+    with (
+        patch("runpod.endpoint.runner.time", clock),
+        patch("urllib3.util.retry.time", clock),
+        patch.object(
+            HTTPConnectionPool, "_make_request", side_effect=slow_read
+        ) as poll,
+    ):
+        with pytest.raises(TimeoutError, match="Job timed out"):
+            job.output(timeout=4)
+
+        assert poll.call_count == 1
+        assert clock.now == 4
+
+        # A subsequent untimed request on the same client still retries.
+        poll.reset_mock()
+        with pytest.raises(requests.ConnectionError):
+            job.status()
+        assert poll.call_count > 1
 
 
 def test_run_sync_rejects_a_completed_response_after_the_deadline(endpoint):
