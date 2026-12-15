@@ -7,6 +7,7 @@ from datetime import datetime
 from os import PathLike
 from typing import (
     Any,
+    BinaryIO,
     Callable,
     Coroutine,
     Iterator,
@@ -15,6 +16,7 @@ from typing import (
     Optional,
     Sequence,
     TypeVar,
+    overload,
 )
 
 from runpod.apps.volume import Volume
@@ -482,27 +484,48 @@ class Sandbox:
 
     def upload_file(
         self,
-        local_path: str | PathLike[str],
+        local_path: str | PathLike[str] | bytes | BinaryIO,
         remote_path: str,
         *,
         startup_timeout: float | None = None,
     ) -> None:
-        """Stream a local file into the sandbox, creating parent directories."""
+        """Upload a path, raw bytes, or an open binary stream.
+
+        Strings are paths. Streams are read from their current position and left open.
+        """
         self._runner.run(
             self._sandbox.upload_file(
                 local_path, remote_path, startup_timeout=startup_timeout
             )
         )
 
+    @overload
+    def download_file(
+        self,
+        remote_path: str,
+        local_path: None = None,
+        *,
+        startup_timeout: float | None = None,
+    ) -> bytes: ...
+
+    @overload
     def download_file(
         self,
         remote_path: str,
         local_path: str | PathLike[str],
         *,
         startup_timeout: float | None = None,
-    ) -> None:
-        """Stream a sandbox file to disk and publish it after verification."""
-        self._runner.run(
+    ) -> None: ...
+
+    def download_file(
+        self,
+        remote_path: str,
+        local_path: str | PathLike[str] | None = None,
+        *,
+        startup_timeout: float | None = None,
+    ) -> bytes | None:
+        """Return the file as bytes, or stream it to a local path and return None."""
+        return self._runner.run(
             self._sandbox.download_file(
                 remote_path, local_path, startup_timeout=startup_timeout
             )

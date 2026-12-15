@@ -10,10 +10,11 @@ import math
 import os
 import re
 from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
+from io import BytesIO, TextIOBase
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any
+from typing import IO, Any, BinaryIO
 from urllib.parse import quote, urlencode
 
 import aiohttp
@@ -28,6 +29,7 @@ from runpod.api.rest import (
 )
 
 _SANDBOX_PATH = "/v2/sandboxes"
+_TRANSFER_CHUNK_SIZE = 256 * 1024
 _LINE_END = re.compile(r"\r\n|\r|\n")
 
 
@@ -380,43 +382,85 @@ class SandboxFileAPI:
                 ) from cause
 
     async def upload_file(
-        self, local_path: str | os.PathLike[str], remote_path: str
+        self, local_path: str | os.PathLike[str] | bytes | BinaryIO, remote_path: str
     ) -> None:
-        with await asyncio.to_thread(open, local_path, "rb") as source:
-            size = os.fstat(source.fileno()).st_size
+        body: IO[bytes] | bytes | AsyncIterator[bytes]
+        with ExitStack() as stack:
+            if isinstance(local_path, (str, os.PathLike)):
+                source = stack.enter_context(
+                    await asyncio.to_thread(open, local_path, "rb")
+                )
+                size = os.fstat(source.fileno()).st_size
+                body = source
+            elif isinstance(local_path, bytes):
+                size = len(local_path)
+                body = local_path
+            else:
+                if isinstance(local_path, TextIOBase) or not callable(
+                    getattr(local_path, "read", None)
+                ):
+                    raise TypeError("Expected a path, bytes, or a binary file object")
+                size = 0
+
+                async def chunks() -> AsyncIterator[bytes]:
+                    nonlocal size
+                    while True:
+                        chunk = await asyncio.to_thread(
+                            local_path.read, _TRANSFER_CHUNK_SIZE
+                        )
+                        if not isinstance(chunk, bytes):
+                            raise TypeError(
+                                "A binary file must return bytes from read()"
+                            )
+                        if not chunk:
+                            break
+                        size += len(chunk)
+                        yield chunk
+
+                body = chunks()
             async with self._request(
-                "PUT", "/files", params={"path": remote_path}, data=source
+                "PUT", "/files", params={"path": remote_path}, data=body
             ) as response:
                 receipt = await response.json()
                 if not isinstance(receipt, dict) or receipt.get("size") != size:
                     raise error.QueryError("Incomplete sandbox upload", "PUT /files")
 
-    async def download_file(
-        self, remote_path: str, local_path: str | os.PathLike[str]
+    @staticmethod
+    async def _read_download(
+        response: aiohttp.ClientResponse, destination: IO[bytes]
     ) -> None:
-        target = Path(local_path)
+        expected = response.headers.get("X-Content-SHA256")
+        digest = hashlib.sha256()
+        async for chunk in response.content.iter_chunked(_TRANSFER_CHUNK_SIZE):
+            if expected:
+                digest.update(chunk)
+            if isinstance(destination, BytesIO):
+                destination.write(chunk)
+            else:
+                await asyncio.to_thread(destination.write, chunk)
+        if response.content_length != destination.tell():
+            raise error.QueryError("Incomplete sandbox download", "GET /files")
+        if expected and expected.lower() != digest.hexdigest():
+            raise error.QueryError("Sandbox download checksum mismatch", "GET /files")
+
+    async def download_file(
+        self, remote_path: str, local_path: str | os.PathLike[str] | None = None
+    ) -> bytes | None:
         async with self._request(
             "GET", "/files", params={"path": remote_path}
         ) as response:
-            expected = response.headers.get("X-Content-SHA256")
-            digest = hashlib.sha256()
+            if local_path is None:
+                with BytesIO() as buffer:
+                    await self._read_download(response, buffer)
+                    return buffer.getvalue()
+            target = Path(local_path)
             staged = None
             try:
                 with NamedTemporaryFile(dir=target.parent, delete=False) as temp:
                     staged = Path(temp.name)
-                    async for chunk in response.content.iter_chunked(256 * 1024):
-                        if expected:
-                            digest.update(chunk)
-                        await asyncio.to_thread(temp.write, chunk)
-                    if response.content_length != temp.tell():
-                        raise error.QueryError(
-                            "Incomplete sandbox download", "GET /files"
-                        )
-                    if expected and expected.lower() != digest.hexdigest():
-                        raise error.QueryError(
-                            "Sandbox download checksum mismatch", "GET /files"
-                        )
+                    await self._read_download(response, temp.file)
                 staged.replace(target)
+                return None
             except BaseException:
                 if staged is not None:
                     staged.unlink(missing_ok=True)

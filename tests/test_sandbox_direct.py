@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 from collections import deque
+from io import BytesIO, StringIO
 from types import SimpleNamespace
 
 import pytest
@@ -272,6 +273,75 @@ async def test_direct_failures_never_redirect_retry_or_fall_back(direct):
                 assert caught.value.retry_after == 1
         assert not direct.control.executed
         assert [path for _, path, *_ in direct.requests] == ["/health"] + ["/exec"] * 6
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [b"", b"\x00\xff\n", bytes(range(256)) * 2200],
+    ids=["empty", "binary", "multichunk"],
+)
+async def test_in_memory_transfers(direct, payload):
+    async with AsyncioSandbox(**direct.control.options) as sandbox:
+        await sandbox.upload_file(payload, "/bytes")
+        assert await sandbox.download_file("/bytes") == payload
+        with BytesIO(b"skip" + payload) as stream:
+            stream.seek(4)
+            await sandbox.upload_file(stream, "/stream")
+            assert not stream.closed
+            assert stream.tell() == 4 + len(payload)
+            assert await sandbox.download_file("/stream") == payload
+
+
+@pytest.mark.asyncio
+async def test_sync_transfer_paths_and_open_file(direct, tmp_path):
+    source, target = tmp_path / "in", tmp_path / "out"
+    source.write_bytes(b"prefix\x00data")
+
+    def run():
+        with Sandbox(**direct.control.options) as sandbox:
+            sandbox.upload_file(local_path=str(source), remote_path="/path")
+            assert sandbox.download_file("/path") == source.read_bytes()
+            with source.open("rb") as file:
+                file.seek(6)
+                sandbox.upload_file(file, "/stream")
+                assert not file.closed
+                assert file.tell() == len(source.read_bytes())
+            assert sandbox.download_file("/stream", str(target)) is None
+            assert target.read_bytes() == b"\x00data"
+            sandbox.upload_file(b"raw", "/raw")
+            assert sandbox.download_file("/raw", None) == b"raw"
+
+    await asyncio.to_thread(run)
+
+
+@pytest.mark.asyncio
+async def test_stream_ownership_on_failure_and_text_rejection(direct):
+    async with AsyncioSandbox(**direct.control.options) as sandbox:
+        with StringIO("text") as text:
+            with pytest.raises(TypeError, match="binary"):
+                await sandbox.upload_file(text, "/text")
+            assert not text.closed
+        assert not direct.files
+        direct.replies.append(web.Response(status=403))
+        with BytesIO(b"input") as stream:
+            with pytest.raises(QueryError):
+                await sandbox.upload_file(stream, "/stream")
+            assert not stream.closed
+
+
+@pytest.mark.asyncio
+async def test_bytes_download_checks_digest_when_present(direct):
+    direct.replies.extend(
+        [
+            web.Response(body=b"broken", headers={"X-Content-SHA256": "bad"}),
+            web.Response(body=b"no digest"),
+        ]
+    )
+    async with AsyncioSandbox(**direct.control.options) as sandbox:
+        with pytest.raises(QueryError, match="checksum"):
+            await sandbox.download_file("/broken")
+        assert await sandbox.download_file("/large") == b"no digest"
 
 
 @pytest.mark.asyncio
