@@ -5,17 +5,19 @@ import math
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
+from os import PathLike
 from types import TracebackType
-from typing import Any, Literal, Optional, TypeVar
+from typing import Any, BinaryIO, Literal, Optional, TypeVar, overload
 
 from runpod.api.sandboxes import (
     AsyncSandboxAPI,
     SandboxConflictError,
     SandboxCreationError,
+    SandboxFileAPI,
 )
 from runpod.apps.registry import resolve_registry_auth
 from runpod.apps.volume import Volume, VolumeResolver, normalize_mounts, validate_mounts
-from runpod.error import QueryError
+from runpod.error import AuthenticationError, QueryError
 from runpod.sandbox.models import (
     ExecResult,
     LogEvent,
@@ -68,6 +70,8 @@ def _ports(
             or not 1 <= port <= 65535
         ):
             raise ValueError("port numbers must be integers from 1 to 65535")
+        if port == 19124:
+            raise ValueError("Port 19124 is reserved for the sandbox file API")
         if isinstance(protocols, str):
             protocols = (protocols,)
         if not isinstance(protocols, tuple) or not protocols:
@@ -207,6 +211,8 @@ class AsyncioSandbox:
         self._api = AsyncSandboxAPI(api_key, base_url, request_timeout)
         self._info: Optional[SandboxInfo] = None
         self._sandbox_id: Optional[str] = None
+        self._sandbox_token: str | None = None
+        self._ready_url: str | None = None
         self._create_body: Optional[dict[str, Any]] = None
         self._mounts: Optional[dict[str, Volume]] = None
         self._registry_auth: Optional[str] = None
@@ -228,6 +234,7 @@ class AsyncioSandbox:
         cls,
         sandbox_id: str,
         *,
+        sandbox_token: str | None = None,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
         request_timeout: float = 30,
@@ -237,6 +244,7 @@ class AsyncioSandbox:
         sandbox = cls.__new__(cls)
         sandbox._initialize(api_key, base_url, request_timeout, startup_timeout)
         sandbox._sandbox_id = sandbox_id
+        sandbox._sandbox_token = sandbox_token
         try:
             await sandbox.refresh()
         except BaseException as error:
@@ -287,6 +295,11 @@ class AsyncioSandbox:
     def id(self) -> str:
         """The cached sandbox identifier."""
         return self.info.id
+
+    @property
+    def sandbox_token(self) -> str | None:
+        """The private file API credential from create or supplied to get()."""
+        return self._sandbox_token
 
     @property
     def state(self) -> SandboxState:
@@ -351,6 +364,7 @@ class AsyncioSandbox:
                 raise ValueError("Create response has no valid sandbox id")
             self._sandbox_id = sandbox_id
             self._owned = True
+            self._sandbox_token = data.get("sandboxToken")
             self._info = SandboxInfo.from_dict(data)
 
         task = asyncio.create_task(create_remote())
@@ -510,6 +524,84 @@ class AsyncioSandbox:
                 if loop.time() >= deadline:
                     raise SandboxStartupTimeout(sandbox_id, timeout) from error
 
+    async def _file_api(self, startup_timeout: float | None) -> SandboxFileAPI:
+        token = self._sandbox_token
+        if not token:
+            raise AuthenticationError(
+                "Direct sandbox access requires the sandbox_token from creation. "
+                "Use the creating handle or pass sandbox_token to get()."
+            )
+
+        async def connect() -> SandboxFileAPI:
+            if self.state in ("FAILED", "TERMINATED"):
+                raise SandboxStateError(self.info)
+            ports = self.info.ports or []
+            marked = any("fileApi" in port for port in ports)
+            for port in ports:
+                if port.get("protocol") != "http":
+                    continue
+                if marked and port.get("fileApi") is not True:
+                    continue
+                if not marked and port.get("port") != 19124:
+                    continue
+                url = port.get("url")
+                if url:
+                    api = self._api.file_api(url, token)
+                    if url == self._ready_url or await api.ready():
+                        self._ready_url = url
+                        return api
+                break
+            raise SandboxConflictError(
+                {"code": "sandbox_starting", "detail": "Sandbox file API is not ready"},
+                "GET",
+                "/health",
+            )
+
+        return await self._ready_operation(connect, startup_timeout, handshake=True)
+
+    async def upload_file(
+        self,
+        local_path: str | PathLike[str] | bytes | BinaryIO,
+        remote_path: str,
+        *,
+        startup_timeout: float | None = None,
+    ) -> None:
+        """Upload a path, raw bytes, or an open binary stream.
+
+        Strings are paths. Streams are read from their current position and left open.
+        """
+        api = await self._file_api(startup_timeout)
+        await api.upload_file(local_path, remote_path)
+
+    @overload
+    async def download_file(
+        self,
+        remote_path: str,
+        local_path: None = None,
+        *,
+        startup_timeout: float | None = None,
+    ) -> bytes: ...
+
+    @overload
+    async def download_file(
+        self,
+        remote_path: str,
+        local_path: str | PathLike[str],
+        *,
+        startup_timeout: float | None = None,
+    ) -> None: ...
+
+    async def download_file(
+        self,
+        remote_path: str,
+        local_path: str | PathLike[str] | None = None,
+        *,
+        startup_timeout: float | None = None,
+    ) -> bytes | None:
+        """Return the file as bytes, or stream it to a local path and return None."""
+        api = await self._file_api(startup_timeout)
+        return await api.download_file(remote_path, local_path)
+
     async def exec(
         self,
         command: Sequence[str],
@@ -518,20 +610,16 @@ class AsyncioSandbox:
         startup_timeout: Optional[float] = None,
         timeout_seconds: Optional[int] = None,
         background: bool = False,
+        work_dir: str | None = None,
+        env: Mapping[str, str] | None = None,
+        stdin: str | None = None,
     ) -> ExecResult:
-        """execute argv, retrying only explicit 409 startup rejections.
+        """Run argv directly with a sandbox token. The command gets 1 to 100
+        seconds (default 20) plus request_timeout for transport. check=True
+        raises SandboxExecutionError with partial output on failure.
 
-        the startup deadline limits retries, not execution of an accepted
-        command. each request retains its request timeout. transport errors,
-        timeouts, and other HTTP errors are never retried because the command
-        might already have executed. ``check=False`` returns command failures
-        in ``ExecResult.error``, matching ``subprocess.run``. use ``check=True``
-        to raise ``SandboxExecutionError`` with partial output on failure.
-
-        ``timeout_seconds`` (1–50) requests a command limit; the backend may
-        impose a shorter cap. ``request_timeout`` bounds the client http wait.
-        ``background=True`` returns after starting a detached command, not its
-        completion; redirect its output to a file and poll for results.
+        Detached commands and handles without a token use REST (1 to 50
+        seconds). A detached result acknowledges startup, not completion.
         """
         if isinstance(command, (str, bytes)) or not isinstance(command, Sequence):
             raise TypeError(
@@ -539,15 +627,34 @@ class AsyncioSandbox:
             )
         if not command or any(not isinstance(argument, str) for argument in command):
             raise ValueError("command must be a nonempty sequence of strings")
+        if not isinstance(background, bool):
+            raise TypeError("background must be a bool")
+        direct = bool(self._sandbox_token) and not background
+        limit = 100 if direct else 50
         if timeout_seconds is not None and (
             isinstance(timeout_seconds, bool)
             or not isinstance(timeout_seconds, int)
-            or not 1 <= timeout_seconds <= 50
+            or not 1 <= timeout_seconds <= limit
         ):
-            raise ValueError("timeout_seconds must be an integer from 1 to 50")
-        if not isinstance(background, bool):
-            raise TypeError("background must be a bool")
+            raise ValueError(f"timeout_seconds must be an integer from 1 to {limit}")
         argv = tuple(command)
+        if direct:
+            api = await self._file_api(startup_timeout)
+            data = await api.exec(
+                argv,
+                timeout_seconds=timeout_seconds,
+                work_dir=work_dir,
+                env=env,
+                stdin=stdin,
+            )
+            result = ExecResult.from_file_api(data)
+            if check and result.error is not None:
+                raise SandboxExecutionError(self.id, result)
+            return result
+        if work_dir is not None or env is not None or stdin is not None:
+            raise ValueError(
+                "work_dir, env and stdin require foreground exec with a sandbox_token"
+            )
         data = await self._ready_operation(
             lambda: self._api.exec(
                 self.id,
