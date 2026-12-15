@@ -24,17 +24,17 @@ jobs:
         run: uv sync
 
       # runpod --help
-      - uses: charmbracelet/vhs-action@v2
+      - uses: charmbracelet/vhs-action@v3
         with:
           path: ".github/tape_collection/cli_help.tape"
 
       # runpod config
-      - uses: charmbracelet/vhs-action@v2
+      - uses: charmbracelet/vhs-action@v3
         with:
           path: ".github/tape_collection/cli_config.tape"
 
       # runpod ssh
-      - uses: charmbracelet/vhs-action@v2
+      - uses: charmbracelet/vhs-action@v3
         with:
           path: ".github/tape_collection/cli_ssh.tape"
 
