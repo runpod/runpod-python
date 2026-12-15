@@ -94,11 +94,13 @@ def test_get_gpu_propagates_other_api_errors():
 def test_get_pods_unwraps_response():
     pods = [{"id": "pod"}]
     with patch(
-        "runpod.api.ctl_commands.run_rest_request", return_value={"pods": pods}
+        "runpod.api.rest.run_rest_request",
+        return_value={"pods": pods, "pagination": {"hasNextPage": False}},
     ) as request:
         assert ctl_commands.get_pods(api_key="key") == pods
 
-    request.assert_called_once_with("GET", "/v2/pods", api_key="key")
+    assert request.call_args.args == ("GET", "/v2/pods")
+    assert request.call_args.kwargs["api_key"] == "key"
 
 
 def test_get_pod_escapes_id():
@@ -348,12 +350,12 @@ def test_create_template_persistent_storage_boundary(
 def test_get_endpoints_unwraps_response():
     endpoints = [{"id": "endpoint"}]
     with patch(
-        "runpod.api.ctl_commands.run_rest_request",
-        return_value={"endpoints": endpoints},
+        "runpod.api.rest.run_rest_request",
+        return_value={"endpoints": endpoints, "pagination": {"hasNextPage": False}},
     ) as request:
         assert ctl_commands.get_endpoints() == endpoints
 
-    request.assert_called_once_with("GET", "/v2/serverless")
+    assert request.call_args.args == ("GET", "/v2/serverless")
 
 
 @pytest.fixture
