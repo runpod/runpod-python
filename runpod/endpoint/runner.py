@@ -3,6 +3,7 @@ Runpod | Python | Endpoint Runner
 """
 
 import time
+from contextvars import ContextVar
 from typing import Any
 
 import requests
@@ -19,6 +20,24 @@ from runpod.endpoint.helpers import (
 POLL_INTERVAL_SECONDS = 1
 # Per-request cap on a status poll; the caller's remaining budget can be lower.
 STATUS_REQUEST_TIMEOUT_SECONDS = 10
+
+# A client can be shared by several jobs. Keep each poll's deadline local to
+# the call instead of changing the retry settings on the shared HTTP adapter.
+_poll_deadline: ContextVar[float | None] = ContextVar("poll_deadline", default=None)
+
+
+class _PollExpired(Exception):
+    """Internal signal: requests wraps a built-in TimeoutError as ConnectionError."""
+
+
+class _EndpointRetry(Retry):
+    def increment(self, *args, **kwargs):
+        # urllib3 reuses the original request timeout on every attempt. Stop
+        # before it schedules another attempt or sleeps through a backoff.
+        deadline = _poll_deadline.get()
+        if deadline is not None and time.monotonic() >= deadline:
+            raise _PollExpired
+        return super().increment(*args, **kwargs)
 
 
 # ---------------------------------------------------------------------------- #
@@ -51,7 +70,7 @@ class RunPodClient:
             raise RuntimeError(API_KEY_NOT_SET_MSG)
 
         self.rp_session = requests.Session()
-        retries = Retry(total=5, backoff_factor=1, status_forcelist=[408, 429])
+        retries = _EndpointRetry(total=5, backoff_factor=1, status_forcelist=[408, 429])
         adapter = HTTPAdapter(max_retries=retries)
         # Endpoint URLs are https in production; mount both schemes.
         self.rp_session.mount("http://", adapter)
@@ -196,7 +215,13 @@ class Job:
             raise TimeoutError("Job timed out.")
 
         request_timeout = min(STATUS_REQUEST_TIMEOUT_SECONDS, remaining)
-        return self._fetch_job(timeout=request_timeout)["status"]
+        token = _poll_deadline.set(deadline)
+        try:
+            return self._fetch_job(timeout=request_timeout)["status"]
+        except _PollExpired:
+            raise TimeoutError("Job timed out.") from None
+        finally:
+            _poll_deadline.reset(token)
 
     def stream(self) -> Any:
         """Returns a generator that yields the output of the job request."""
