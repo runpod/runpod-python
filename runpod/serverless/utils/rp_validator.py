@@ -79,10 +79,16 @@ def _validate_input_against_schema(schema, validated_input, error_list):
                     error_list,
                     f"{key} should be {rules['type']} type, not {type(validated_input[key])}.",
                 )
+                # Constraints are written for the declared type, so a value
+                # of another type is reported once and not passed to them.
+                continue
 
-        # Check lambda constraints.
-        if "constraints" in rules and not rules["constraints"](
-            validated_input.get(key)
+        # Check lambda constraints. A missing input has no value to check and
+        # was already reported as required or as a schema error.
+        if (
+            key in validated_input
+            and "constraints" in rules
+            and not rules["constraints"](validated_input[key])
         ):
             _add_error(error_list, CONSTRAINTS_ERROR.format(key))
 
