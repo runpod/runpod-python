@@ -17,6 +17,7 @@ extras_require = {
     "test": [
         "asynctest",
         "faker",
+        "httpx",
         "nest_asyncio",
         "pytest",
         "pytest-cov",

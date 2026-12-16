@@ -75,6 +75,7 @@ dev = [
 test = [
     "asynctest",
     "faker",
+    "httpx",
     "pytest-asyncio",
     "pytest-cov",
     "pytest-timeout",
