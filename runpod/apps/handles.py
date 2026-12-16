@@ -467,3 +467,4 @@ class ApiHandle:
             f"<ApiHandle api:{self.spec.name} routes={n_routes} "
             f"app={self._app.name!r}>"
         )
+

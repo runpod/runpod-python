@@ -147,9 +147,11 @@ def _endpoint_input(
                 # nested .remote() calls from inside a dev worker need
                 # credentials and the dev-session marker to resolve
                 # sibling dev endpoints by name
+                # prebuilt worker images run third-party handlers that
+                # make no nested calls, so they never get the account key
                 *(
                     [{"key": "RUNPOD_API_KEY", "value": key}]
-                    if (key := _client_api_key())
+                    if not spec.image_only and (key := _client_api_key())
                     else []
                 ),
                 {"key": "RUNPOD_DEV_APP", "value": app.name},
@@ -173,7 +175,10 @@ def _endpoint_input(
     if spec.flashboot:
         payload["flashBootType"] = "FLASHBOOT"
 
-    if spec.image:
+    if spec.image_only:
+        # a prebuilt worker image runs its own handler, not the runtime
+        payload["template"]["dockerArgs"] = spec.docker_args or ""
+    elif spec.image:
         # custom images install and start the independently released runtime
         payload["template"]["env"].append(
             {"key": "RUNPOD_RUNTIME_KIND", "value": spec.kind.value}
@@ -339,6 +344,7 @@ class DevSession:
                     spec.name,
                     events=self.events,
                     api=self.api,
+                    raw=spec.image_only,
                 )
 
         self._emit("session_started")
@@ -428,6 +434,7 @@ class DevSession:
                 handle.spec.name,
                 events=self.events,
                 api=self.api,
+                raw=handle.spec.image_only,
             )
 
             spec = handle.spec

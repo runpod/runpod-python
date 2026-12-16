@@ -29,8 +29,12 @@ from .spec import (
     ResourceKind,
     ResourceSpec,
 )
+from .stubs import Queue
 from .targets import InvocationTarget, PodTarget, SentinelTarget
 from .volume import Volume
+
+# image queues register themselves: Queue(app=app, image=...)
+Handle = FunctionHandle | ApiHandle | Queue
 
 DEFAULT_ENV = "default"
 
@@ -61,16 +65,16 @@ class App:
         self.name = name
         self.env = env
         self._source_file = Path(sys._getframe(1).f_code.co_filename).resolve()
-        self._resources: dict[str, FunctionHandle | ApiHandle] = {}
+        self._resources: dict[str, Handle] = {}
         self._dev_events: object | None = None
         self._dev_targets: dict[str, InvocationTarget] = {}
         _REGISTRY.append(self)
 
     @property
-    def resources(self) -> dict[str, FunctionHandle | ApiHandle]:
+    def resources(self) -> dict[str, Handle]:
         return dict(self._resources)
 
-    def _register(self, name: str, handle: FunctionHandle | ApiHandle) -> None:
+    def _register(self, name: str, handle: Handle) -> None:
         if name in self._resources:
             raise InvalidResourceError(
                 f"duplicate resource name '{name}' in app '{self.name}'"
@@ -330,7 +334,9 @@ class App:
         endpoints = await AppsApiClient().list_my_endpoints()
         for endpoint in endpoints:
             if endpoint["name"] == wanted:
-                target = LiveTarget(endpoint["id"], spec.name)
+                # image queues run their own handler, so their output is
+                # returned as the worker produced it
+                target = LiveTarget(endpoint["id"], spec.name, raw=spec.image_only)
                 self._dev_targets[spec.name] = target
                 return target
         raise EndpointNotFound(self.name, spec.name)
