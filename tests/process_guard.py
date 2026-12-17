@@ -20,12 +20,17 @@ MULTIPROCESSING_HELPERS = (
     "from multiprocessing.resource_tracker import main",
     "from multiprocessing.forkserver import main",
 )
+# Errors from reading another process's environment or command line. On
+# macOS psutil reads both through sysctl(KERN_PROCARGS2), and for a process
+# that is exiting its C extension can raise SystemError instead of a
+# psutil.Error.
+PROC_READ_ERRORS = (psutil.Error, OSError, SystemError)
 
 
 def _carries_marker(proc: psutil.Process, marker: str) -> bool:
     try:
         return proc.environ().get(SESSION_MARKER_ENV) == marker
-    except (psutil.Error, OSError):
+    except PROC_READ_ERRORS:
         return False
 
 
@@ -34,7 +39,7 @@ def _is_helper_of(proc: psutil.Process, root: psutil.Process) -> bool:
         if proc.ppid() != root.pid:
             return False
         command = " ".join(proc.cmdline())
-    except psutil.Error:
+    except PROC_READ_ERRORS:
         return False
     return any(helper in command for helper in MULTIPROCESSING_HELPERS)
 
@@ -88,7 +93,7 @@ def kill_if_running(proc: psutil.Process) -> bool:
 def _describe(proc: psutil.Process) -> str:
     try:
         return f"pid {proc.pid}: {' '.join(proc.cmdline())}"
-    except psutil.Error:
+    except PROC_READ_ERRORS:
         return f"pid {proc.pid}"
 
 
