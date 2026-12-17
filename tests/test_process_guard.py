@@ -284,6 +284,76 @@ def test_reap_omits_a_process_that_exits_before_the_kill(monkeypatch, marker):
     assert reap_leaks(marker, psutil.Process(), grace_seconds=0) == []
 
 
+class _ProcArgsUnreadable(psutil.Process):
+    """A process whose argument block cannot be read. On macOS psutil reads
+    both environ and cmdline through sysctl(KERN_PROCARGS2); for a process
+    that is exiting the C extension raises SystemError instead of a
+    psutil.Error."""
+
+    def _unreadable(self):
+        try:
+            raise PermissionError(13, "force permission denied")
+        except PermissionError as error:
+            raise SystemError(
+                "<built-in function proc_environ> returned a result with an exception set"
+            ) from error
+
+    def environ(self):
+        self._unreadable()
+
+    def cmdline(self):
+        self._unreadable()
+
+
+def test_leak_scan_skips_a_process_whose_environment_is_unreadable(monkeypatch, marker):
+    """An unreadable process cannot be shown to carry the marker, so the scan
+    skips it instead of failing the session."""
+    unreadable = _ProcArgsUnreadable(os.getppid())
+    monkeypatch.setattr(psutil, "process_iter", lambda: iter([unreadable]))
+
+    assert leaked_processes(marker, psutil.Process()) == []
+
+
+class _CmdlineUnreadable(_ProcArgsUnreadable):
+    """A process whose environment reads but whose command line raises
+    SystemError, as when it starts exiting between the two reads."""
+
+    environ = psutil.Process.environ
+
+
+def test_leak_scan_keeps_a_child_whose_command_line_is_unreadable(monkeypatch, marker):
+    """A marked child of the root whose command line cannot be read cannot be
+    shown to be a multiprocessing helper, so it stays a leak candidate."""
+    env = {**os.environ, SESSION_MARKER_ENV: marker}
+    child = subprocess.Popen(
+        [sys.executable, "-c", SLEEPER, str(SLEEP_SECONDS)], env=env
+    )
+    try:
+        root = psutil.Process()
+        leak = _CmdlineUnreadable(child.pid)
+        assert leak.ppid() == root.pid
+        monkeypatch.setattr(psutil, "process_iter", lambda: iter([leak]))
+
+        assert leaked_processes(marker, root) == [leak]
+    finally:
+        child.kill()
+        child.wait(timeout=KILL_WAIT_SECONDS)
+
+
+def test_reap_reports_a_leak_whose_command_line_is_unreadable(
+    monkeypatch, spawned, marker
+):
+    """A leak whose command line cannot be read is still killed and reported,
+    by pid."""
+    pid = _start_orphan(marker)
+    spawned.append(pid)
+    leak = _ProcArgsUnreadable(pid)
+    monkeypatch.setattr(process_guard, "_running_leaks", lambda *_args: [leak])
+
+    assert reap_leaks(marker, psutil.Process(), grace_seconds=0) == [f"pid {pid}"]
+    assert not process_guard.is_alive(leak)
+
+
 def _exited_unreaped_child():
     """A child that has exited but that this process has not reaped, so it
     stays a zombie: an orphan between exiting and init reaping it."""
