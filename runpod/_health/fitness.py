@@ -1,7 +1,7 @@
 """
 Fitness check system for worker startup validation.
 
-Fitness checks run before handler initialization on the actual RunPod serverless
+Fitness checks run before handler initialization on the actual Runpod serverless
 platform to validate the worker environment. Any check failure force-kills the
 worker via os._exit(1), signaling unhealthy state to the container orchestrator.
 
