@@ -305,15 +305,39 @@ class _ProcArgsUnreadable(psutil.Process):
         self._unreadable()
 
 
-def test_leak_scan_skips_a_process_whose_environment_is_unreadable(
-    monkeypatch, marker
-):
+def test_leak_scan_skips_a_process_whose_environment_is_unreadable(monkeypatch, marker):
     """An unreadable process cannot be shown to carry the marker, so the scan
     skips it instead of failing the session."""
     unreadable = _ProcArgsUnreadable(os.getppid())
     monkeypatch.setattr(psutil, "process_iter", lambda: iter([unreadable]))
 
     assert leaked_processes(marker, psutil.Process()) == []
+
+
+class _CmdlineUnreadable(_ProcArgsUnreadable):
+    """A process whose environment reads but whose command line raises
+    SystemError, as when it starts exiting between the two reads."""
+
+    environ = psutil.Process.environ
+
+
+def test_leak_scan_keeps_a_child_whose_command_line_is_unreadable(monkeypatch, marker):
+    """A marked child of the root whose command line cannot be read cannot be
+    shown to be a multiprocessing helper, so it stays a leak candidate."""
+    env = {**os.environ, SESSION_MARKER_ENV: marker}
+    child = subprocess.Popen(
+        [sys.executable, "-c", SLEEPER, str(SLEEP_SECONDS)], env=env
+    )
+    try:
+        root = psutil.Process()
+        leak = _CmdlineUnreadable(child.pid)
+        assert leak.ppid() == root.pid
+        monkeypatch.setattr(psutil, "process_iter", lambda: iter([leak]))
+
+        assert leaked_processes(marker, root) == [leak]
+    finally:
+        child.kill()
+        child.wait(timeout=KILL_WAIT_SECONDS)
 
 
 def test_reap_reports_a_leak_whose_command_line_is_unreadable(
