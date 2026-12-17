@@ -75,6 +75,11 @@ async def _handle_result(
                 job_data, ensure_ascii=False, allow_nan=False
             )
         except (TypeError, ValueError, RecursionError) as err:
+            if job_data.get("status") == "IN_PROGRESS":
+                # a progress update must never end the job
+                log.error(f"Error while sending progress update. | {err}", job["id"])
+                return
+
             error = {
                 "error_type": "SerializationError",
                 "error_message": str(err),

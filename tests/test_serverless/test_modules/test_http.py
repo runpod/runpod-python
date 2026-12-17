@@ -138,6 +138,38 @@ class TestHTTP(unittest.IsolatedAsyncioTestCase):
                 "Error while returning job result. | Forced exception", "test_id"
             )  # pylint: disable=line-too-long
 
+    async def test_progress_update_not_serializable(self):
+        """
+        A progress update that cannot be serialized is dropped and never
+        posted to the job done URL.
+        """
+        for value in (float("nan"), object()):
+            with (
+                self.subTest(value=value),
+                patch("runpod.serverless.modules.rp_http.log") as mock_log,
+                patch("runpod.serverless.modules.rp_http.RetryClient") as mock_retry,
+            ):
+
+                job_data = {"status": "IN_PROGRESS", "output": value}
+
+                await rp_http.send_result(AsyncMock(), job_data, self.job)
+
+                assert mock_retry.return_value.post.call_count == 0
+                assert mock_log.error.call_count == 1
+                assert mock_log.info.call_count == 0
+
+    async def test_send_result_not_serializable(self):
+        """
+        A final result that cannot be serialized still reports an error.
+        """
+        with patch("runpod.serverless.modules.rp_http.RetryClient") as mock_retry:
+            mock_retry.return_value.post.return_value = AsyncMock()
+
+            await rp_http.send_result(AsyncMock(), {"output": float("nan")}, self.job)
+
+            _, kwargs = mock_retry.return_value.post.call_args
+            assert "SerializationError" in kwargs["data"]
+
     async def test_stream_result(self):
         """
         Test stream_result function.
