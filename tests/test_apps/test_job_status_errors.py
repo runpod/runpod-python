@@ -1,8 +1,13 @@
 """job-status diagnostics and propagation retries after admission."""
 
+import asyncio
+import contextlib
 import json
+import re
 import threading
 import traceback
+import urllib.error
+import urllib.request
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import AsyncMock, patch
@@ -11,6 +16,9 @@ import pytest
 
 from runpod.apps import AppError, JobStatusError
 from runpod.apps.targets import JOB_PROPAGATION_ATTEMPTS, QueueClient
+
+# The paths QueueClient calls: submit a job (run, runsync), poll its status.
+CLIENT_PATH = re.compile(r"/[^/]+/(run|runsync\?wait=\d+|status/[^/?]+)")
 
 
 @pytest.fixture
@@ -21,6 +29,10 @@ def admitted_job_server(monkeypatch):
         def _respond(self):
             length = int(self.headers.get("Content-Length") or 0)
             self.rfile.read(length)
+            if not CLIENT_PATH.fullmatch(self.path):
+                # another process calling a port it used to own
+                self.send_error(404)
+                return
             state["requests"].append((self.command, self.path))
             if self.command == "POST":
                 status = 200
@@ -132,6 +144,28 @@ async def test_job_status_http_failures(admitted_job_server, status, attempts):
     assert raised.value.status == status
     assert raised.value.job_id == job["id"]
     assert len(state["requests"]) == 1 + attempts
+
+
+async def test_job_status_server_ignores_requests_from_other_processes(
+    admitted_job_server,
+):
+    """The server listens on a random localhost port, which another process
+    on the machine may still be calling (a heartbeat left running by an
+    earlier test run). Its requests must not use up the queued statuses."""
+    state, base_url = admitted_job_server
+    state["statuses"] = [503] * JOB_PROPAGATION_ATTEMPTS
+    client = QueueClient("endpoint", lambda: {})
+    job = await client.run({"input": {}})
+    stray = f"{base_url}/v2/test-endpoint/ping/pod-1?gpu=test"
+    with contextlib.suppress(urllib.error.HTTPError):
+        await asyncio.to_thread(urllib.request.urlopen, stray, timeout=5)
+    with patch("runpod.apps.targets.asyncio.sleep", AsyncMock()):
+        with pytest.raises(JobStatusError) as raised:
+            await client.status(job["id"])
+    assert raised.value.status == 503
+    assert state["requests"] == [("POST", "/endpoint/run")] + [
+        ("GET", "/endpoint/status/admitted-job")
+    ] * JOB_PROPAGATION_ATTEMPTS
 
 
 def test_job_status_error_sanitizes_request_url():
