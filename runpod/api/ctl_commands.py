@@ -139,6 +139,7 @@ def create_pod(
     min_download=None,
     min_upload=None,
     instance_id: str | None = None,
+    registry_auth_id: str | None = None,
 ) -> dict:
     """Create a GPU or CPU pod."""
     if not image_name and not template_id:
@@ -173,6 +174,8 @@ def create_pod(
         body["image"] = image_name
     if template_id:
         body["templateId"] = template_id
+    if registry_auth_id is not None:
+        body["registry"] = registry_auth_id
     if cloud_type != "ALL":
         body["cloud"] = cloud_type
     if data_center_id:
