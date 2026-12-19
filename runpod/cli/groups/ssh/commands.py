@@ -5,7 +5,7 @@ Runpod | CLI | SSH | Commands
 import click
 from prettytable import PrettyTable
 
-from .functions import generate_ssh_key_pair, get_user_pub_keys
+from .functions import add_ssh_key, generate_ssh_key_pair, get_user_pub_keys
 
 
 class SSHGroup(click.Group):
@@ -62,14 +62,27 @@ def list_keys():
 @ssh_cli.command("add")
 @click.option("--key", default=None, help="The public key to add.")
 @click.option(
-    "--key-file", default=None, help="The file containing the public key to add."
+    "--key-file",
+    type=click.File("r", encoding="utf-8"),
+    default=None,
+    help="The file containing the public key to add.",
 )
 def add_key(key, key_file):
     """
     Adds an SSH key to the current user account.
     If no key is provided, one will be generated.
     """
-    if not key and not key_file:
+    if key and key_file:
+        raise click.UsageError("use either --key or --key-file")
+
+    if key_file:
+        key = key_file.read()
+        if not key.strip():
+            raise click.ClickException(f"{key_file.name} is empty")
+
+    if key:
+        add_ssh_key(key.strip())
+    else:
         click.confirm("Would you like to add an SSH key to your account?", abort=True)
         key_name = click.prompt(
             "Please enter a name for this key", default="RunPod-Key", type=str
