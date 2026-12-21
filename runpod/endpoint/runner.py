@@ -199,7 +199,14 @@ class Job:
         return self._fetch_job(timeout=request_timeout)["status"]
 
     def stream(self) -> Any:
-        """Returns a generator that yields the output of the job request."""
+        """Yield output chunks until the terminal job response is drained.
+
+        Iterator exhaustion occurs for both successful and unsuccessful jobs.
+        After consuming the iterator, call `status()` and check for
+        `COMPLETED` before treating the chunks as a complete result. For an
+        unsuccessful terminal status, `output()` raises `JobError` with
+        the available error details.
+        """
         while True:
             time.sleep(1)
             stream_partial = self._fetch_job(source="stream")
