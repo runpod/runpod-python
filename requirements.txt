@@ -7,7 +7,7 @@ certifi >= 2026.11.20
 click >= 8.5.1
 colorama >= 0.4.6, < 0.4.7
 cryptography >= 51.0.1
-fastapi >= 0.162.5
+fastapi >= 0.168.3
 # fastapi.telemetry imports opentelemetry._logs, deprecated in opentelemetry-api
 # 1.46. Drop this pin once fastapi imports opentelemetry.logs instead.
 opentelemetry-api < 1.46
