@@ -24,4 +24,4 @@ tomlkit >= 0.15.3
 tqdm-loggable >= 0.4.1
 urllib3 >= 2.8.0
 uvicorn >= 0.30
-watchdog >= 6.0.0
+watchdog >= 7.1.1
