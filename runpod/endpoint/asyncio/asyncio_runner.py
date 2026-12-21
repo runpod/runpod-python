@@ -104,7 +104,14 @@ class Job:
         return job_data.get("output", None)
 
     async def stream(self) -> Any:
-        """Returns a generator that yields the output of the job request."""
+        """Yield output chunks until the terminal job response is drained.
+
+        Iterator exhaustion occurs for both successful and unsuccessful jobs.
+        After consuming the iterator, call `await status()` and check for
+        `COMPLETED` before treating the chunks as a complete result. For an
+        unsuccessful terminal status, `await output()` raises `JobError` with
+        the available error details.
+        """
         while True:
             await asyncio.sleep(1)
             stream_partial = await self._fetch_job(source="stream")
