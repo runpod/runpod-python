@@ -14,7 +14,7 @@ opentelemetry-api < 1.46
 packaging >= 26.4
 paramiko >= 5.1.0
 pathspec >= 1.1.1
-prettytable >= 3.18.0
+prettytable >= 3.19.0
 psutil >= 7.2.2
 py-cpuinfo >= 9.0.0
 inquirerpy == 0.3.4
