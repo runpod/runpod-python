@@ -10,7 +10,7 @@ cryptography >= 51.0.1
 fastapi >= 0.162.5
 # fastapi.telemetry imports opentelemetry._logs, deprecated in opentelemetry-api
 # 1.46. Drop this pin once fastapi imports opentelemetry.logs instead.
-opentelemetry-api < 1.46
+opentelemetry-api < 1.47
 packaging >= 26.4
 paramiko >= 5.1.0
 pathspec >= 1.1.1
