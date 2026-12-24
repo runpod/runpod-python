@@ -6,6 +6,7 @@ Provides the functionality for scaling the runpod serverless worker.
 import asyncio
 import inspect
 import json
+import os
 import signal
 import sys
 import traceback
@@ -36,6 +37,7 @@ PRESTART_FAILURE_REPORT_TIMEOUT_SECONDS = 15
 # wait so one long job can't hold the other slots idle, and so set_scale still
 # runs as often as it did under the old fixed sleep.
 FULL_WAIT_SECONDS = 1
+TAKE_AHEAD_ENV = "RUNPOD_TAKE_AHEAD"
 # Cap the result uploads that may overlap new work. The shared HTTP client sets
 # no connection limit (TCPConnector(limit=0)) and a 600 s timeout, so without a
 # ceiling a stalled result endpoint would let a worker retain unbounded results
@@ -48,6 +50,33 @@ MAX_PENDING_RESULT_UPLOADS = 50
 def _handle_uncaught_exception(exc_type, exc_value, exc_traceback):
     exc = traceback.format_exception(exc_type, exc_value, exc_traceback)
     log.error(f"Uncaught exception | {exc}")
+
+
+def _take_ahead_from(config: dict[str, Any]) -> int:
+    """Read the optional number of extra jobs a busy worker may hold."""
+    value = config.get("take_ahead")
+    if value is None:
+        value = os.environ.get(TAKE_AHEAD_ENV, "0")
+
+    try:
+        if isinstance(value, bool) or not isinstance(value, (int, str)):
+            raise TypeError
+        take_ahead = int(value)
+    except (TypeError, ValueError):
+        log.warn(
+            f"JobScaler | Ignoring invalid take_ahead {value!r}; expected an integer >= 0."
+        )
+        return 0
+
+    if take_ahead < 0:
+        log.warn(f"JobScaler | Ignoring negative take_ahead {take_ahead}.")
+        return 0
+
+    if take_ahead and config.get("refresh_worker", False):
+        log.warn("JobScaler | take_ahead is disabled when refresh_worker is set.")
+        return 0
+
+    return take_ahead
 
 
 def _default_concurrency_modifier(current_concurrency: int) -> int:
@@ -76,6 +105,9 @@ class JobScaler:
         self._jobs_available = asyncio.Event()
         # Set when a job leaves the worker so a full get_jobs re-checks for room.
         self._slot_freed = asyncio.Event()
+        # Set when run_jobs dequeues a held job, so intake can refill the buffer
+        # only after its previous batch has been dispatched.
+        self._job_dequeued = asyncio.Event()
         self._prestart_ready = asyncio.Event()
         self._prestart_succeeded = False
         self._prestart_error: dict[str, Any] | None = None
@@ -102,7 +134,10 @@ class JobScaler:
         self.stop_signals_fetcher = get_stop_signals
         self.stop_signals_fetcher_timeout = 90
 
-        self.jobs_queue = asyncio.Queue(maxsize=self.current_concurrency)
+        self.take_ahead = _take_ahead_from(config)
+        self._queue_is_deep = False
+        self._queued_job_ids: set[str] = set()
+        self.jobs_queue = asyncio.Queue(maxsize=self._queue_size())
 
         self.concurrency_modifier = _default_concurrency_modifier
         self.jobs_fetcher = get_job
@@ -138,7 +173,7 @@ class JobScaler:
     async def set_scale(self):
         self.current_concurrency = self.concurrency_modifier(self.current_concurrency)
 
-        if self.jobs_queue and (self.current_concurrency == self.jobs_queue.maxsize):
+        if self.jobs_queue and (self._queue_size() == self.jobs_queue.maxsize):
             # no need to resize
             return
 
@@ -148,10 +183,13 @@ class JobScaler:
             await asyncio.sleep(1)
             continue
 
-        self.jobs_queue = asyncio.Queue(maxsize=self.current_concurrency)
+        self.jobs_queue = asyncio.Queue(maxsize=self._queue_size())
         log.debug(
             f"JobScaler.set_scale | New concurrency set to: {self.current_concurrency}"
         )
+
+    def _queue_size(self) -> int:
+        return self.current_concurrency + self.take_ahead
 
     def start(self):
         """
@@ -339,7 +377,14 @@ class JobScaler:
                 break
             await self.set_scale()
 
+            if self.take_ahead and self._queue_is_deep and not self.jobs_queue.empty():
+                log.debug("JobScaler.get_jobs | Holding jobs. Waiting for a slot.")
+                await self._wait_until_queue_drained()
+                continue
+
             jobs_needed = self.current_concurrency - self.current_occupancy()
+            if self.take_ahead and self._queue_is_deep and self.current_concurrency > 0:
+                jobs_needed += self.take_ahead
             if jobs_needed <= 0:
                 log.debug("JobScaler.get_jobs | Queue is full. Waiting to drain.")
                 await self._wait_until_drained()
@@ -353,6 +398,8 @@ class JobScaler:
                     self.jobs_fetcher(session, jobs_needed),
                     timeout=self.jobs_fetcher_timeout,
                 )
+
+                self._queue_is_deep = len(acquired_jobs or []) >= jobs_needed
 
                 if not acquired_jobs:
                     log.debug("JobScaler.get_jobs | No jobs acquired.")
@@ -371,6 +418,8 @@ class JobScaler:
 
                 for job in acquired_jobs:
                     await self.jobs_queue.put(job)
+                    if self.take_ahead:
+                        self._queued_job_ids.add(job["id"])
                     self.job_progress.add(job)
                     log.debug("Job Queued", job["id"])
                 self._jobs_available.set()
@@ -396,6 +445,22 @@ class JobScaler:
             finally:
                 # Yield control back to the event loop
                 await asyncio.sleep(0)
+
+    async def _wait_until_queue_drained(self) -> None:
+        """Wait for held jobs to leave the buffer or for worker shutdown."""
+        while self.is_alive() and not self.jobs_queue.empty():
+            self._job_dequeued.clear()
+            if self.jobs_queue.empty():
+                return
+            dequeued = asyncio.create_task(self._job_dequeued.wait())
+            stopping = asyncio.create_task(self._shutdown_event.wait())
+            try:
+                await asyncio.wait(
+                    {dequeued, stopping}, return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                dequeued.cancel()
+                stopping.cancel()
 
     async def _wait_until_drained(self) -> None:
         """Block until no job is in progress, shutdown begins, or FULL_WAIT_SECONDS pass."""
@@ -445,6 +510,8 @@ class JobScaler:
                 and not self.jobs_queue.empty()
             ):
                 job = await self.jobs_queue.get()
+                self._queued_job_ids.discard(job["id"])
+                self._job_dequeued.set()
                 # Create a new task for each job and track it by job id
                 task = asyncio.create_task(self.handle_job(session, job))
                 tasks.add(task)
@@ -550,17 +617,20 @@ class JobScaler:
 
     async def stop_job(self, job_id: str) -> bool:
         """
-        Stop a single in-progress job by cancelling its running task.
+        Stop a running job or mark a held job to be skipped before it starts.
 
         Args:
             job_id: The id of the job to stop.
 
         Returns:
-            True if a matching in-progress job was found and stopped,
-            False otherwise.
+            True if a matching job was found and stopped, False otherwise.
         """
         task = self.jobs_tasks.get(job_id)
         if task is None:
+            if self.take_ahead and job_id in self._queued_job_ids:
+                log.info("Stopping queued job.", job_id)
+                self._stopped_jobs.add(job_id)
+                return True
             log.debug(f"JobScaler.stop_job | No in-progress job for {job_id}.")
             return False
         if job_id in self._sending_stop_pod:
