@@ -27,6 +27,11 @@ STATUS_REQUEST_TIMEOUT_SECONDS = 10
 _status_poll: ContextVar[tuple["RunPodClient", str, float] | None] = ContextVar(
     "status_poll", default=None
 )
+# Retry context must not extend into requests' response hooks, which execute
+# after HTTPAdapter.send() returns and may make independent session requests.
+_status_retry_deadline: ContextVar[float | None] = ContextVar(
+    "status_retry_deadline", default=None
+)
 
 
 class _StatusPollExpired(Exception):
@@ -56,8 +61,8 @@ def _time_left(deadline: float) -> float:
 
 class _StatusRetry(Retry):
     def sleep(self, response=None):
-        poll = _status_poll.get()
-        if poll is None:
+        deadline = _status_retry_deadline.get()
+        if deadline is None:
             return super().sleep(response)
 
         # urllib3 calls sleep after discarding/draining the failed response.
@@ -68,12 +73,30 @@ class _StatusRetry(Retry):
             delay = self.get_retry_after(response)
         if not delay:
             delay = self.get_backoff_time()
-        remaining = _time_left(poll[2])
+        remaining = _time_left(deadline)
         if delay >= remaining:
             time.sleep(remaining)
             raise _StatusPollExpired
         if delay > 0:
             time.sleep(delay)
+
+
+class _StatusAdapter(HTTPAdapter):
+    def send(self, request, stream=False, timeout=None, verify=True, cert=None, proxies=None):
+        # A status timeout marks the specific HTTP attempt. Scope the retry
+        # deadline to the adapter call, never to Session.request() as a whole.
+        deadline = timeout._deadline if isinstance(timeout, _StatusTimeout) else None
+        token = (
+            _status_retry_deadline.set(deadline)
+            if _status_retry_deadline.get() != deadline else None
+        )
+        try:
+            return super().send(
+                request, stream=stream, timeout=timeout, verify=verify, cert=cert, proxies=proxies
+            )
+        finally:
+            if token is not None:
+                _status_retry_deadline.reset(token)
 
 
 # ---------------------------------------------------------------------------- #
@@ -107,7 +130,7 @@ class RunPodClient:
 
         self.rp_session = requests.Session()
         retries = _StatusRetry(total=5, backoff_factor=1, status_forcelist=[408, 429])
-        adapter = HTTPAdapter(max_retries=retries)
+        adapter = _StatusAdapter(max_retries=retries)
         # Endpoint URLs are https in production; mount both schemes.
         self.rp_session.mount("http://", adapter)
         self.rp_session.mount("https://", adapter)

@@ -238,6 +238,29 @@ def test_untimed_request_from_response_hook_keeps_its_own_retry_policy():
         assert calls[other] == 2
 
 
+def test_raw_session_request_from_response_hook_keeps_its_own_retry_policy():
+    path = "/fixture/status/job"
+    other = "/fixture/status/other"
+    responses = {path: [COMPLETE], other: [(0, 429, {"Retry-After": "1"}, {}), COMPLETE]}
+    with status_fixture(responses) as (endpoint, calls):
+        results = []
+
+        def hook(response, *_args, **_kwargs):
+            if response.request.url.endswith(path):
+                result = endpoint.rp_client.rp_session.get(
+                    endpoint.rp_client.endpoint_url_base + other, timeout=2
+                )
+                result.raise_for_status()
+                results.append(result.json()["status"])
+
+        endpoint.rp_client.rp_session.hooks["response"] = [hook]
+        with pytest.raises(TimeoutError, match="Job timed out"):
+            job_for(endpoint).output(timeout=0.25)
+        assert results == ["COMPLETED"]
+        assert calls[path] == 1
+        assert calls[other] == 2
+
+
 def test_timeout_does_not_turn_early_retry_exhaustion_into_job_timeout():
     path = "/fixture/status/job"
     with status_fixture({path: [(0, 429, {}, {})]}) as (endpoint, calls):
