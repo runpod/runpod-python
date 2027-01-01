@@ -3,10 +3,12 @@ Runpod | Python | Endpoint Runner
 """
 
 import time
+from contextvars import ContextVar
 from typing import Any
 
 import requests
 from requests.adapters import HTTPAdapter, Retry
+from urllib3.util import Timeout
 
 from runpod.endpoint.helpers import (
     API_KEY_NOT_SET_MSG,
@@ -19,6 +21,82 @@ from runpod.endpoint.helpers import (
 POLL_INTERVAL_SECONDS = 1
 # Per-request cap on a status poll; the caller's remaining budget can be lower.
 STATUS_REQUEST_TIMEOUT_SECONDS = 10
+
+# Only one status request is bounded by a job's deadline. The request-local
+# context avoids changing the shared session/adapter or unrelated jobs.
+_status_poll: ContextVar[tuple["RunPodClient", str, float] | None] = ContextVar(
+    "status_poll", default=None
+)
+# Retry context must not extend into requests' response hooks, which execute
+# after HTTPAdapter.send() returns and may make independent session requests.
+_status_retry_deadline: ContextVar[float | None] = ContextVar(
+    "status_retry_deadline", default=None
+)
+
+
+class _StatusPollExpired(Exception):
+    """Internal signal that passes through requests without being wrapped."""
+
+
+class _StatusTimeout(Timeout):
+    """Recompute the timeout whenever urllib3 starts another attempt."""
+
+    def __init__(self, timeout: float, deadline: float):
+        super().__init__(connect=timeout, read=timeout, total=_time_left(deadline))
+        self._cap = timeout
+        self._deadline = deadline
+
+    def clone(self):
+        # urllib3 clones the original timeout for each retry; a fixed timeout
+        # would allow the retry to spend the same budget again.
+        return Timeout(connect=self._cap, read=self._cap, total=_time_left(self._deadline))
+
+
+def _time_left(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise _StatusPollExpired
+    return remaining
+
+
+class _StatusRetry(Retry):
+    def sleep(self, response=None):
+        deadline = _status_retry_deadline.get()
+        if deadline is None:
+            return super().sleep(response)
+
+        # urllib3 calls sleep after discarding/draining the failed response.
+        # Preserve its Retry-After precedence and exponential backoff, but
+        # never sleep beyond the job's deadline to schedule another request.
+        delay = None
+        if self.respect_retry_after_header and response:
+            delay = self.get_retry_after(response)
+        if not delay:
+            delay = self.get_backoff_time()
+        remaining = _time_left(deadline)
+        if delay >= remaining:
+            time.sleep(remaining)
+            raise _StatusPollExpired
+        if delay > 0:
+            time.sleep(delay)
+
+
+class _StatusAdapter(HTTPAdapter):
+    def send(self, request, stream=False, timeout=None, verify=True, cert=None, proxies=None):
+        # A status timeout marks the specific HTTP attempt. Scope the retry
+        # deadline to the adapter call, never to Session.request() as a whole.
+        deadline = timeout._deadline if isinstance(timeout, _StatusTimeout) else None
+        token = (
+            _status_retry_deadline.set(deadline)
+            if _status_retry_deadline.get() != deadline else None
+        )
+        try:
+            return super().send(
+                request, stream=stream, timeout=timeout, verify=verify, cert=cert, proxies=proxies
+            )
+        finally:
+            if token is not None:
+                _status_retry_deadline.reset(token)
 
 
 # ---------------------------------------------------------------------------- #
@@ -51,8 +129,8 @@ class RunPodClient:
             raise RuntimeError(API_KEY_NOT_SET_MSG)
 
         self.rp_session = requests.Session()
-        retries = Retry(total=5, backoff_factor=1, status_forcelist=[408, 429])
-        adapter = HTTPAdapter(max_retries=retries)
+        retries = _StatusRetry(total=5, backoff_factor=1, status_forcelist=[408, 429])
+        adapter = _StatusAdapter(max_retries=retries)
         # Endpoint URLs are https in production; mount both schemes.
         self.rp_session.mount("http://", adapter)
         self.rp_session.mount("https://", adapter)
@@ -85,9 +163,22 @@ class RunPodClient:
             requests.HTTPError: If the response contains an unsuccessful status code.
         """
         url = f"{self.endpoint_url_base}/{endpoint}"
-        response = self.rp_session.request(
-            method, url, headers=self.headers, json=data, timeout=timeout
-        )
+        poll = _status_poll.get()
+        token = None
+        request_timeout: int | float | Timeout = timeout
+        if poll is not None:
+            if poll[0] is self and poll[1] == endpoint and method == "GET":
+                request_timeout = _StatusTimeout(timeout, poll[2])
+            # Consume the poll marker before entering requests, since a
+            # response hook can make an independent request to this exact URL.
+            token = _status_poll.set(None)
+        try:
+            response = self.rp_session.request(
+                method, url, headers=self.headers, json=data, timeout=request_timeout
+            )
+        finally:
+            if token is not None:
+                _status_poll.reset(token)
 
         if response.status_code == 401:
             raise RuntimeError(UNAUTHORIZED_MSG)
@@ -159,6 +250,7 @@ class Job:
             TimeoutError: The job did not finish within timeout.
             JobError: The job ended FAILED, TIMED_OUT or CANCELLED.
         """
+        deadline = None
         if timeout > 0:
             # Count elapsed wall-clock time, not sleeps: status requests
             # take time too and must not extend the caller's budget.
@@ -175,13 +267,19 @@ class Job:
                 time.sleep(min(POLL_INTERVAL_SECONDS, remaining))
 
         if self.job_status is None:
-            job_state = self._fetch_job()
+            job_state = (
+                self._fetch_job() if deadline is None else self._fetch_status_before_deadline(deadline)
+            )
             if not is_completed(job_state["status"]):
                 return job_state.get("output", None)
         elif self.job_status == "COMPLETED" and self.job_output is None:
             # stream() caches a terminal status without the aggregate
-            # output; fetch it from /status before returning the result
-            self._fetch_job()
+            # output; fetch it from /status before returning the result.
+            # A timed output() call must keep its remaining budget here too.
+            if deadline is None:
+                self._fetch_job()
+            else:
+                self._fetch_status_before_deadline(deadline)
 
         raise_for_job_state(self.job_id, self.job_status, self.job_error)
         return self.job_output
@@ -191,12 +289,32 @@ class Job:
         if self.job_status is not None:
             return self.job_status
 
+        return self._fetch_status_before_deadline(deadline)["status"]
+
+    def _fetch_status_before_deadline(self, deadline: float) -> dict[str, Any]:
+        """Fetch a status response, including retries, within the job budget."""
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Job timed out.")
 
         request_timeout = min(STATUS_REQUEST_TIMEOUT_SECONDS, remaining)
-        return self._fetch_job(timeout=request_timeout)["status"]
+        status_url = f"{self.endpoint_id}/status/{self.job_id}"
+        token = _status_poll.set((self.rp_client, status_url, deadline))
+        try:
+            job_state = self._fetch_job(timeout=request_timeout)
+        except _StatusPollExpired:
+            raise TimeoutError("Job timed out.") from None
+        except requests.RequestException as exc:
+            # A final failed HTTP attempt may consume the remaining budget.
+            # Preserve genuine transport errors that occur before expiry.
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Job timed out.") from exc
+            raise
+        finally:
+            _status_poll.reset(token)
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Job timed out.")
+        return job_state
 
     def stream(self) -> Any:
         """Returns a generator that yields the output of the job request."""
