@@ -238,6 +238,61 @@ def test_untimed_request_from_response_hook_keeps_its_own_retry_policy():
         assert calls[other] == 2
 
 
+def test_same_job_untimed_request_from_response_hook_has_its_own_retry_policy():
+    path = "/fixture/status/job"
+    responses = {path: [COMPLETE, (0, 429, {"Retry-After": "1"}, {}), COMPLETE]}
+    with status_fixture(responses) as (endpoint, calls):
+        results = []
+        entered = False
+
+        def hook(response, *_args, **_kwargs):
+            nonlocal entered
+            if not entered and response.request.url.endswith(path):
+                entered = True
+                results.append(job_for(endpoint).status())
+
+        endpoint.rp_client.rp_session.hooks["response"] = [hook]
+        with pytest.raises(TimeoutError, match="Job timed out"):
+            job_for(endpoint).output(timeout=0.25)
+        assert results == ["COMPLETED"]
+        assert calls[path] == 3
+
+
+def test_same_job_timed_request_from_response_hook_has_its_own_deadline():
+    path = "/fixture/status/job"
+    responses = {path: [COMPLETE, (0, 429, {"Retry-After": "1"}, {}), COMPLETE]}
+    with status_fixture(responses) as (endpoint, calls):
+        results = []
+        entered = False
+
+        def hook(response, *_args, **_kwargs):
+            nonlocal entered
+            if not entered and response.request.url.endswith(path):
+                entered = True
+                results.append(job_for(endpoint).output(timeout=3))
+
+        endpoint.rp_client.rp_session.hooks["response"] = [hook]
+        with pytest.raises(TimeoutError, match="Job timed out"):
+            job_for(endpoint).output(timeout=0.25)
+        assert results == ["done"]
+        assert calls[path] == 3
+
+
+def test_response_hook_exception_does_not_leak_poll_context():
+    path = "/fixture/status/job"
+    responses = {path: [COMPLETE, (0, 429, {"Retry-After": "1"}, {}), COMPLETE]}
+    with status_fixture(responses) as (endpoint, calls):
+        def failing_hook(*_args, **_kwargs):
+            raise requests.HTTPError("fixture hook error")
+
+        endpoint.rp_client.rp_session.hooks["response"] = [failing_hook]
+        with pytest.raises(requests.HTTPError, match="fixture hook error"):
+            job_for(endpoint).output(timeout=0.25)
+        endpoint.rp_client.rp_session.hooks["response"] = []
+        assert job_for(endpoint).status() == "COMPLETED"
+        assert calls[path] == 3
+
+
 def test_raw_session_request_from_response_hook_keeps_its_own_retry_policy():
     path = "/fixture/status/job"
     other = "/fixture/status/other"

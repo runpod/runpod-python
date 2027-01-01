@@ -169,10 +169,9 @@ class RunPodClient:
         if poll is not None:
             if poll[0] is self and poll[1] == endpoint and method == "GET":
                 request_timeout = _StatusTimeout(timeout, poll[2])
-            else:
-                # For example, a user-installed response hook may make
-                # another request via the same session.
-                token = _status_poll.set(None)
+            # Consume the poll marker before entering requests, since a
+            # response hook can make an independent request to this exact URL.
+            token = _status_poll.set(None)
         try:
             response = self.rp_session.request(
                 method, url, headers=self.headers, json=data, timeout=request_timeout
