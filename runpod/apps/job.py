@@ -67,7 +67,11 @@ class Job:
         return self
 
     async def _retry_async(self) -> "Job":
-        self._update(await self._target.retry_job(self.id))
+        job_id = self.id
+        data = await self._target.retry_job(job_id)
+        # A retry starts a new attempt. Old output and error fields must
+        # not survive into its status/result cache.
+        self._data = {"id": job_id, **data}
         return self
 
     async def _stream_async(

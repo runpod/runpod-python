@@ -293,6 +293,53 @@ async def test_sync_wait_hands_off_the_same_job(local_endpoint, invocation_targe
     assert len(submissions) == 1
 
 
+@pytest.mark.parametrize("poll_status_first", [False, True])
+async def test_job_retry_discards_previous_attempt(
+    local_endpoint, invocation_target, poll_status_first
+):
+    import runpod
+
+    target, endpoint = invocation_target
+    responses = local_endpoint.state["responses"]
+    status_path = f"/{endpoint}/status/j1"
+    retry_path = f"/{endpoint}/retry/j1"
+    responses[status_path] = {
+        "id": "j1",
+        "status": "FAILED",
+        "error": "old attempt failed",
+        "output": {"partial": "old generation"},
+    }
+    responses[retry_path] = {"status": "IN_QUEUE"}
+
+    if endpoint == SENTINEL_ID:
+        # Reconnect through the public Queue stub for a deployed resource.
+        job = await runpod.Queue(app="demo", env="production", name="chat").job.aio(
+            "j1"
+        )
+    else:
+        job = runpod.Job({"id": "j1", "status": "UNKNOWN"}, target)
+    assert await job.status.aio() == "FAILED"
+    with pytest.raises(RemoteExecutionError, match="old attempt failed"):
+        await job.result.aio()
+    assert await job.retry.aio() is job
+    assert job.id == "j1"
+    assert not job.done
+
+    responses[status_path] = {
+        "id": "j1",
+        "status": "COMPLETED",
+        "output": {"answer": 42},
+    }
+    if poll_status_first:
+        assert await job.status.aio() == "COMPLETED"
+    assert await job.result.aio() == {"answer": 42}
+    assert job.done
+    # Repeated result() must use the new cached attempt, not its old error.
+    request_count = len(local_endpoint.state["requests"])
+    assert await job.result.aio() == {"answer": 42}
+    assert len(local_endpoint.state["requests"]) == request_count
+
+
 class TestSentinelTarget:
 
     async def test_submit_and_wait(self, local_endpoint):
