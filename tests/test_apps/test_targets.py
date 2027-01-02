@@ -337,6 +337,36 @@ class TestSentinelTarget:
         ]
         assert requests[0]["headers"]["X-Flash-Environment"] == "production"
 
+    async def test_job_result_after_retry_uses_new_attempt(self, local_endpoint):
+        import runpod
+
+        responses = local_endpoint.state["responses"]
+        status_path = f"/{SENTINEL_ID}/status/j1"
+        responses[status_path] = {
+            "id": "j1",
+            "status": "FAILED",
+            "error": "first attempt failed",
+        }
+        responses[f"/{SENTINEL_ID}/retry/j1"] = {"id": "j1", "status": "IN_QUEUE"}
+        job = await runpod.Queue(app="demo", name="chat").job.aio("j1")
+
+        with pytest.raises(RemoteExecutionError, match="first attempt failed"):
+            await job.result.aio()
+
+        assert await job.retry.aio() is job
+        assert job.id == "j1"
+        assert not job.done
+        responses[status_path] = {"id": "j1", "status": "COMPLETED", "output": 42}
+
+        assert await job.result.aio() == 42
+        assert job.done
+        assert await job.result.aio() == 42
+        assert [request["path"] for request in local_endpoint.state["requests"]] == [
+            status_path,
+            f"/{SENTINEL_ID}/retry/j1",
+            status_path,
+        ]
+
     async def test_stream_job(self, local_endpoint):
         local_endpoint.state["responses"][f"/{SENTINEL_ID}/stream/j1"] = {
             "status": "COMPLETED",
